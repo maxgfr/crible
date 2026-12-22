@@ -1720,8 +1720,27 @@ def test_a_preferred_share_is_not_priced_as_the_common(symbol) -> None:
     assert set(common.index) == set(preferred.index)
 
 
-@pytest.mark.parametrize("symbol", ["HCO-P.V", "GRF-P.MC", "PUK-P", "BRK-B", "PBR-A", "SPG", "REI-UN.TO"])
-def test_other_dashed_listings_are_not_preferred_shares(symbol) -> None:
+@pytest.mark.parametrize(
+    "symbol",
+    ["JPM-PD", "ENB-PA.TO", "BN-PFM.TO", "PVF-PV.V", "BTC-PA.CN"]
+    + ["CORE-PREF.ST", "NP3-PREF.ST", "BESQAB-PREF-B.ST", "CPHCAP-PREF32.CO"]
+    # New York writes a company's only series without a letter: ETI-P is
+    # « Entergy Texas Inc 5.375% Series », published at a P/E of 2.9
+    + ["ETI-P", "PUK-P"],
+)
+def test_every_spelling_of_a_preferred_share(symbol) -> None:
+    from crible.compute.snapshot import is_preferred
+
+    assert is_preferred(symbol)
+
+
+@pytest.mark.parametrize(
+    "symbol",
+    # capital pool companies on the TSX Venture, and companies' own letter
+    ["HCO-P.V", "R-P.V", "GRF-P.MC", "EM-P.AQ"]
+    + ["BRK-B", "PBR-A", "SPG", "REI-UN.TO", "PREF", "CORE-B.ST", "PFD.L", "SBB-D.ST", "P-P.V", "BBD-B.TO"],
+)
+def test_other_listings_are_not_preferred_shares(symbol) -> None:
     from crible.compute.snapshot import is_preferred
 
     assert not is_preferred(symbol)

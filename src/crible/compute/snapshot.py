@@ -553,10 +553,12 @@ def derivative_listings(universe: set[str]) -> set[str]:
     return out
 
 
-# Yahoo's spelling of a preferred series: JPM-PD in New York, ENB-PA.TO in
-# Toronto. (On the TSX Venture « -P » is a capital pool company, in London and
-# Madrid it belongs to the company: HCO-P.V, GRF-P.MC.)
-_PREFERRED = re.compile(r"[A-Z]+-P[A-Z](\.TO)?")
+# Yahoo's spellings of a preferred series: JPM-PD in New York (ETI-P when the
+# company has only one), ENB-PA.TO, BN-PFM.TO, PVF-PV.V and BTC-PA.CN in Canada,
+# CORE-PREF.ST and CPHCAP-PREF32.CO in the Nordics. Elsewhere a bare « -P »
+# belongs to the company: a capital pool on the TSX Venture (HCO-P.V), a share
+# class in Madrid (GRF-P.MC).
+_PREFERRED = re.compile(r"[A-Z0-9]+-P(|F?[A-Z](\.(TO|V|CN))?|REF(\d+|-[A-Z])?\.(ST|CO))")
 
 
 def is_preferred(symbol: str) -> bool:
