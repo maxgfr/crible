@@ -54,6 +54,11 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      - name: Complete or undo an interrupted publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/release-assets.py recover
+
       # any failure stops the job: there is nothing to import prices into
       - name: Restore last-good data from the data-latest release
         env:

@@ -119,6 +119,11 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      - name: Complete or undo an interrupted publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/release-assets.py recover
+
       # Any failure stops the job, on purpose: a marathon without the last-good
       # dataset has no crawl queue and no budget state to resume, failing
       # loudly beats crawling from scratch.

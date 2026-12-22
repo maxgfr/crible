@@ -11,10 +11,9 @@
 #      dataset is there and could not be read: going on without it would put
 #      an empty site or a thin dataset in place of the good one.
 #
-# A 404 on the asset alone proves nothing: `gh release upload --clobber`
-# DELETES an asset before uploading it again, so it is missing for the whole
-# upload. --retry-all-errors waits through a short window, the release lookup
-# tells a longer one from a first deploy.
+# A 404 on the asset alone proves nothing: a publish renames the old asset away
+# before it gives its name to the new one (release-assets.py). --retry-all-errors
+# waits through that second, the release lookup tells it from a first deploy.
 #
 # GH_TOKEN (optional) raises the API rate limit of the release lookup.
 set -euo pipefail

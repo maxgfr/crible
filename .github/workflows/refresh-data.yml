@@ -55,6 +55,11 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      - name: Complete or undo an interrupted publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/release-assets.py recover
+
       # only a repository that never published (exit code 3) starts from
       # scratch: over any other failure that would throw away the whole crawl
       # queue and rebuild a thin dataset

@@ -16,12 +16,12 @@
 #   snapshot.parquet
 #   prices-*.parquet     the OHLCV series shards (when series exist)
 #
-# The upload is NOT atomic (assets go up one by one): a crash mid-upload, or
-# two publishers overlapping, can leave a mixed-generation release — observed
-# live on 2026-07-15 (site-data.tar.gz 8h newer than crible-data.tar.gz). The
-# post-upload verification below fails the run loudly when any expected asset
-# is missing or predates this publish, and prunes orphan prices-NN-ID.parquet
-# shards that --clobber (replace-only, never delete) would leave behind.
+# GitHub cannot replace an asset, only delete it and upload another. The new
+# assets are uploaded under other names, checked, then renamed in a few seconds
+# (scripts/release-assets.py): a reader never waits for an upload, and a failed
+# publish leaves the previous generation complete. Two generations on one
+# release were observed live on 2026-07-15 (site-data.tar.gz 8h newer than
+# crible-data.tar.gz). Price shards of earlier publishes are pruned.
 # The existence check distinguishes a confirmed 404 from transient API errors
 # — a flaky `gh release view` once read as "missing" and the blind create
 # died on HTTP 422 tag_name-already-exists (2026-07-17 incident).
@@ -87,9 +87,6 @@ release_exists() {
   exit 1
 }
 
-# 60 s of slack absorbs GitHub-side clock skew on updatedAt
-started_epoch="$(( $(date -u +%s) - 60 ))"
-
 if [ ! -f site-data/manifest.json ]; then
   echo "refusing to release: site-data/manifest.json missing — run \`crible export-site\` first" >&2
   exit 1
@@ -106,13 +103,17 @@ trap 'rm -rf "$workdir"' EXIT
 # ---- pre-publish guards (see header) ----------------------------------------
 live_exists=0
 if release_exists; then live_exists=1; fi
+guarded=() # the live manifest the guards ran against, when there is one
 
 if [ "$live_exists" = 1 ]; then
+  # end what a killed publish left BEFORE comparing anything with the release
+  python3 scripts/release-assets.py recover
   live_assets="$(retry 3 gh release view data-latest --json assets --jq '.assets[].name')"
   if grep -qx "manifest.json" <<<"$live_assets"; then
     mkdir -p "$workdir/live"
     retry 3 gh release download data-latest --pattern manifest.json \
       --dir "$workdir/live" --clobber
+    guarded=(--guarded "$workdir/live/manifest.json")
     python3 - "$workdir/live/manifest.json" site-data/manifest.json "$restored_record" <<'PY'
 import json
 import os
@@ -203,7 +204,7 @@ for shard in site-data/prices-*.parquet; do
   [ -f "$shard" ] && assets+=("$shard")
 done
 
-# a rolling release: created once, assets clobbered nightly; --latest=false so
+# a rolling release: created once, assets replaced nightly; --latest=false so
 # it never shadows the versioned application releases. Only create after a
 # CONFIRMED 404 (checked once, above); a create that loses a race to a
 # concurrent publisher is fine.
@@ -219,47 +220,7 @@ if [ "$live_exists" = 0 ]; then
     fi
   fi
 fi
-retry 3 gh release upload data-latest "${assets[@]}" --clobber
-
-# ---- post-publish consistency check + orphan-shard prune -------------------
-expected=()
-for asset in "${assets[@]}"; do expected+=("$(basename "$asset")"); done
-
-assets_json="$(retry 3 gh release view data-latest --json assets)"
-verify_output="$(ASSETS_JSON="$assets_json" python3 - "$started_epoch" "${expected[@]}" <<'PY'
-import datetime as dt
-import json
-import os
-import sys
-
-cutoff = int(sys.argv[1])
-expected = set(sys.argv[2:])
-assets = {
-    a["name"]: dt.datetime.fromisoformat(a["updatedAt"].replace("Z", "+00:00")).timestamp()
-    for a in json.loads(os.environ["ASSETS_JSON"])["assets"]
-}
-stale = sorted(n for n in expected if assets.get(n, 0) < cutoff)
-orphans = sorted(
-    n for n in assets
-    if n.startswith("prices-") and n.endswith(".parquet") and n not in expected
-)
-print("STALE=" + ",".join(stale))
-print("ORPHANS=" + ",".join(orphans))
-PY
-)"
-stale="$(sed -n 's/^STALE=//p' <<<"$verify_output")"
-orphans="$(sed -n 's/^ORPHANS=//p' <<<"$verify_output")"
-
-if [ -n "$stale" ]; then
-  echo "release verification FAILED — assets missing or from an older generation: $stale" >&2
-  echo "the release may be mixed-generation; re-run the publish" >&2
-  exit 1
-fi
-
-for orphan in ${orphans//,/ }; do
-  gh release delete-asset data-latest "$orphan" --yes
-  echo "pruned orphan shard $orphan"
-done
+python3 scripts/release-assets.py replace ${guarded[@]+"${guarded[@]}"} "${assets[@]}"
 
 # verified single-generation: the local data dir now matches the live release
 cp site-data/manifest.json "$restored_record"
