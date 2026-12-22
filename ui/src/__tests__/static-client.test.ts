@@ -406,40 +406,83 @@ describe("static client — one query per screen", () => {
 });
 
 describe("static client — a dataset redeployed under an open page", () => {
+  // what duckdb-wasm raises for a file that is a 404
+  const gone = (file: string) =>
+    new Error(`Invalid Error: Opening file '${file}' failed with error: Failed to open file`);
+  const before = FILES["manifest.json"];
+  const after = {
+    ...before,
+    prices: { ...PRICES_BLOCK, shards: [{ ...PRICES_BLOCK.shards[0], file: "prices-00-ef.parquet" }] },
+    browser: { ...BROWSER, latest: "latest-ef.parquet", history: { prefix: "history-ef-", first_symbols: ["A"] } },
+  };
+
+  /** A site whose HTTP cache keeps answering with the old manifest. */
+  function site() {
+    const state = { deployed: false, inits: [] as (RequestInit | undefined)[] };
+    const fetchImpl = (async (_url: string, init?: RequestInit) => {
+      state.inits.push(init);
+      const fresh = init?.cache === "no-cache";
+      return { ok: true, status: 200, json: async () => (state.deployed && fresh ? after : before) };
+    }) as unknown as typeof fetch;
+    return { state, fetchImpl };
+  }
+
   it("reads the new manifest past the cache and answers from the new files", async () => {
     // file names carry the content: after a deploy the old ones are a 404
     const { runner, calls } = scriptedRunner();
-    const before = FILES["manifest.json"];
-    const after = {
-      ...before,
-      browser: { ...BROWSER, history: { prefix: "history-ef-", first_symbols: ["A"] } },
-    };
-    let deployed = false;
-    const inits: (RequestInit | undefined)[] = [];
-    const fetchImpl = (async (_url: string, init?: RequestInit) => {
-      inits.push(init);
-      // the HTTP cache still answers with the old manifest
-      const fresh = init?.cache === "no-cache";
-      return { ok: true, status: 200, json: async () => (deployed && fresh ? after : before) };
-    }) as unknown as typeof fetch;
+    const { state, fetchImpl } = site();
     const redeployed: QueryRunner = {
       async query(sql, params, files) {
-        if (deployed && files?.some((f) => f.startsWith("history-ab-"))) {
-          throw new Error("IO Error: Range request for history-ab-001.parquet: 404");
-        }
+        const old = files?.find((f) => f.startsWith("history-ab-"));
+        if (state.deployed && old) throw gone(old);
         if (sql.includes("history-ef-")) return [{ symbol: "AIR.PA", period: "2026" }];
         return runner.query(sql, params, files);
       },
     };
     const client = createStaticClient({ runner: async () => redeployed, fetchImpl, baseUrl: "/" });
     await client.screen("", null, 1, 10);
-    deployed = true;
+    state.deployed = true;
     const detail = await client.company("AIR.PA");
     expect(detail?.periods).toEqual([{ symbol: "AIR.PA", period: "2026" }]);
-    expect(inits.map((i) => i?.cache)).toEqual([undefined, "no-cache"]);
+    expect(state.inits.map((i) => i?.cache)).toEqual([undefined, "no-cache"]);
     // the schema is read again too: the new dataset may have other columns
     await client.screen("", null, 1, 10);
     expect(calls.filter((c) => c.sql.startsWith("DESCRIBE"))).toHaveLength(2);
+  });
+
+  it("starts for a visitor whose cached manifest names files that are gone", async () => {
+    const { runner } = scriptedRunner();
+    const { state, fetchImpl } = site();
+    state.deployed = true;
+    let boots = 0;
+    const client = createStaticClient({
+      runner: async () => {
+        boots += 1;
+        if (boots === 1) throw gone("latest-ab.parquet");
+        return runner;
+      },
+      fetchImpl,
+      baseUrl: "/",
+    });
+    expect((await client.screen("piotroski_f >= 7", null, 1, 10)).total).toBe(2);
+    expect((await client.manifest())?.browser?.latest).toBe("latest-ef.parquet");
+    expect(state.inits.map((i) => i?.cache)).toEqual([undefined, "no-cache"]);
+  });
+
+  it("reads the prices from the shard of the new dataset", async () => {
+    const { runner } = scriptedRunner();
+    const { state, fetchImpl } = site();
+    const redeployed: QueryRunner = {
+      async query(sql, params, files) {
+        if (state.deployed && files?.includes("prices-00.parquet")) throw gone("prices-00.parquet");
+        if (files?.includes("prices-00-ef.parquet")) return [{ date: "2026-12-22", close: 2 }];
+        return runner.query(sql, params, files);
+      },
+    };
+    const client = createStaticClient({ runner: async () => redeployed, fetchImpl, baseUrl: "/" });
+    await client.screen("", null, 1, 10);
+    state.deployed = true;
+    expect(await client.prices("AIR.PA")).toEqual([{ date: "2026-12-22", close: 2 }]);
   });
 });
 

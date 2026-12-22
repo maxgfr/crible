@@ -14,8 +14,8 @@ const ok: Answer = async (sql) => [{ sql }];
 function scripted(...answers: (Answer | Error)[]) {
   const closed: number[] = [];
   const signals: AbortSignal[] = [];
-  const boot = vi.fn(async (signal: AbortSignal, attempt: number): Promise<EngineRunner> => {
-    signals.push(signal);
+  const boot = vi.fn(async (signal: AbortSignal): Promise<EngineRunner> => {
+    const attempt = signals.push(signal) - 1;
     const answer = answers[Math.min(attempt, answers.length - 1)];
     if (answer instanceof Error) throw answer;
     return { query: (sql) => answer(sql), close: () => closed.push(attempt) };
@@ -142,6 +142,36 @@ describe("engine — failures carry a reason", () => {
     const { err, boot } = await failing("Range request for https://x/latest.parquet failed with error: NetworkError");
     expect(err).toMatchObject({ kind: "network" });
     expect(boot).toHaveBeenCalledTimes(2);
+  });
+
+  // the engine's own words for a 404, not "IO Error" nor a status code
+  const MISSING = "Invalid Error: Opening file 'history-ab-001.parquet' failed with error: Failed to open file";
+
+  it("a file a redeploy took away is a network failure: tried again on a fresh engine", async () => {
+    const { err, boot } = await failing(MISSING);
+    expect(err).toMatchObject({ kind: "network" });
+    expect(boot).toHaveBeenCalledTimes(2);
+  });
+
+  it("a neighbour of the query that failed on the network is run again too", async () => {
+    const { engine, boot } = scripted((sql) => (sql === "missing" ? Promise.reject(new Error(MISSING)) : never(sql)), ok);
+    const answers = Promise.all([ask(engine, "missing"), ask(engine, "neighbour")]);
+    await settle();
+    expect(await answers).toEqual([[{ sql: "missing" }], [{ sql: "neighbour" }]]);
+    expect(boot).toHaveBeenCalledTimes(2); // one new engine for both
+  });
+
+  it.each([
+    ["network", MISSING],
+    ["memory", "Out of Memory Error: could not allocate block of size 256.0 KiB"],
+  ])("a neighbour that cannot run either gives the real reason: %s", async (kind, message) => {
+    const fails: Answer = async () => {
+      throw new Error(message);
+    };
+    const { engine } = scripted((sql) => (sql === "a" ? fails(sql) : never(sql)), fails);
+    const outcomes = Promise.allSettled([ask(engine, "a"), ask(engine, "neighbour")]);
+    await settle();
+    expect(await outcomes).toMatchObject([{ reason: { kind } }, { reason: { kind } }]);
   });
 
   it.each([

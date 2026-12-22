@@ -13,7 +13,7 @@
 import * as duckdb from "@duckdb/duckdb-wasm";
 import wasmEh from "@duckdb/duckdb-wasm/dist/duckdb-eh.wasm?url";
 import workerEh from "@duckdb/duckdb-wasm/dist/duckdb-browser-eh.worker.js?url";
-import { setBootProgress } from "./boot-progress";
+import { setBootProgress, type BootProgress } from "./boot-progress";
 import type { EngineRunner } from "./engine";
 import type { BrowserFiles } from "./types";
 
@@ -90,6 +90,13 @@ export async function createDuckDbRunner(
   browser: BrowserFiles | null = null,
   signal?: AbortSignal,
 ): Promise<EngineRunner> {
+  // abandoned while the manifest or this chunk was downloading: an abort that
+  // already happened fires no event, and a second engine would start
+  if (signal?.aborted) throw new Error("the boot was abandoned");
+  // the progress on screen is the current boot's, never an abandoned one's
+  const progress = (next: BootProgress | null) => {
+    if (!signal?.aborted) setBootProgress(next);
+  };
   const worker = startWorker();
   const crashed = new Promise<never>((_, reject) => {
     // a script that failed to load gives an event without a message
@@ -97,17 +104,20 @@ export async function createDuckDbRunner(
   });
   crashed.catch(() => {}); // only the instantiation below waits for it
   // terminate() also interrupts a boot nobody waits for any more
-  signal?.addEventListener("abort", () => worker.terminate());
+  signal?.addEventListener("abort", () => {
+    worker.terminate();
+    setBootProgress(null);
+  });
   try {
     const db = new duckdb.AsyncDuckDB(new duckdb.VoidLogger(), worker);
-    setBootProgress({ step: "engine", loaded: 0, total: 0 });
+    progress({ step: "engine", loaded: 0, total: 0 });
     await Promise.race([
       crashed,
       db.instantiate(new URL(wasmEh, document.baseURI).href, null, (p) =>
-        setBootProgress({ step: "engine", loaded: p.bytesLoaded, total: p.bytesTotal }),
+        progress({ step: "engine", loaded: p.bytesLoaded, total: p.bytesTotal }),
       ),
     ]);
-    setBootProgress({ step: "data", loaded: 0, total: 0 });
+    progress({ step: "data", loaded: 0, total: 0 });
     await db.open({ filesystem: RANGE_READS });
 
     const url = (name: string) => new URL(`${base}data/${name}`, document.baseURI).href;
@@ -160,6 +170,6 @@ export async function createDuckDbRunner(
     worker.terminate();
     throw err;
   } finally {
-    setBootProgress(null);
+    progress(null);
   }
 }

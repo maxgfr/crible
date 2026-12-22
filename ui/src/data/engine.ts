@@ -19,24 +19,29 @@ export interface Engine extends QueryRunner {
   restart(): void;
 }
 
-export type Boot = (signal: AbortSignal, attempt: number) => Promise<EngineRunner>;
+export type Boot = (signal: AbortSignal) => Promise<EngineRunner>;
 
 const PING_TIMEOUT_MS = 5_000;
 
-/** The engine stopped under the query — `again`: nobody asked it to. */
+/** The engine stopped under the query — `again`: nobody asked it to. `reason`:
+ *  the failure of ANOTHER query stopped it. */
 class EngineLost extends Error {
-  constructor(readonly again: boolean) {
+  constructor(
+    readonly again: boolean,
+    readonly reason?: EngineError,
+  ) {
     super("the query engine stopped");
   }
 }
 
 const MEMORY = /out of memory|memory access out of bounds|enlarge memory|allocation fail|array buffer allocation|WebAssembly\.Memory/i;
-const NETWORK = /IO Error|HTTP|Range request|Reading file|network ?(connection|error)|Failed to fetch|Load failed|magic bytes|No files found/i;
+// "Opening file '…' failed with error": what duckdb-wasm says of a 404
+const NETWORK = /IO Error|Opening file|HTTP|Range request|Reading file|network ?(connection|error)|Failed to fetch|Load failed|magic bytes|No files found/i;
 
 function failure(err: unknown): unknown {
   if (err instanceof EngineError) return err;
   const text = err instanceof Error ? err.message : String(err);
-  if (err instanceof EngineLost) return new EngineError("engine", text);
+  if (err instanceof EngineLost) return err.reason ?? new EngineError("engine", text);
   if (MEMORY.test(text)) return new EngineError("memory", text);
   if (NETWORK.test(text) || err instanceof TypeError) return new EngineError("network", text);
   return err; // a SQL error is the query's own
@@ -58,14 +63,15 @@ function visible(): Promise<void> {
 interface Session {
   runner: Promise<EngineRunner>;
   lost: Promise<never>;
-  stop(again: boolean): void;
+  stop(again: boolean, reason?: EngineError): void;
   ready: boolean;
   busy: number;
 }
 
-export function superviseEngine(boot: Boot): Engine {
+/** `onLost` runs when an engine is gone, before anything is tried again: what
+ *  was read along with it (the names of its files) may be out of date too. */
+export function superviseEngine(boot: Boot, onLost: () => void = () => {}): Engine {
   let session: Session | null = null;
-  let boots = 0;
 
   const start = (): Session => {
     const abort = new AbortController();
@@ -75,15 +81,16 @@ export function superviseEngine(boot: Boot): Engine {
     });
     lost.catch(() => {}); // only the queries racing it care
     const next: Session = {
-      runner: boot(abort.signal, boots++),
+      runner: boot(abort.signal),
       lost,
       ready: false,
       busy: 0,
-      stop(again) {
+      stop(again, reason) {
         if (session === next) session = null;
+        onLost();
         abort.abort();
         next.runner.then((r) => r.close?.(), () => {});
-        lose(new EngineLost(again));
+        lose(new EngineLost(again, reason));
       },
     };
     next.runner.then(
@@ -93,6 +100,7 @@ export function superviseEngine(boot: Boot): Engine {
       () => {
         // a failed boot is never kept: the next query tries again
         if (session === next) session = null;
+        onLost();
       },
     );
     return next;
@@ -107,8 +115,10 @@ export function superviseEngine(boot: Boot): Engine {
     } catch (err) {
       const reason = failure(err);
       // the WASM heap never shrinks and a file that failed to open stays
-      // cached: neither engine is worth keeping
-      if (reason instanceof EngineError && reason.kind !== "engine") current.stop(false);
+      // cached: neither engine is worth keeping. The other queries it was
+      // running fail with it, for the same reason, and like this one they are
+      // worth another try only if the network was at fault.
+      if (reason instanceof EngineError && reason.kind !== "engine") current.stop(reason.kind === "network", reason);
       throw err instanceof EngineLost ? err : reason;
     } finally {
       current.busy -= 1;

@@ -119,17 +119,14 @@ export function createStaticClient(options: StaticClientOptions = {}): DataClien
       return createDuckDbRunner(base, m?.browser, signal);
     });
 
-  // A second boot may be there because the dataset was redeployed under the
-  // page (its file names are gone): ask for the manifest again, past the HTTP
+  // The engine may be gone because the dataset was redeployed under the page
+  // (its file names are gone): ask for the manifest again, past the HTTP
   // cache, and forget what was read from the old one.
-  const engine = superviseEngine((signal, attempt) => {
-    if (attempt > 0) {
-      init = { cache: "no-cache" };
-      loadManifest.forget();
-      schema.forget();
-      companies.clear();
-    }
-    return boot(signal, attempt);
+  const engine = superviseEngine(boot, () => {
+    init = { cache: "no-cache" };
+    loadManifest.forget();
+    schema.forget();
+    companies.clear();
   });
 
   // one DESCRIBE feeds both the DSL whitelist and the query builder's field

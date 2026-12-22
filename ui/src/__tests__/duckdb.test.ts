@@ -4,6 +4,7 @@
 // leaks its worker.
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { bootProgress, setBootProgress } from "../data/boot-progress";
 import duckdbSource from "../data/duckdb.ts?raw";
 
 const state = vi.hoisted(() => ({
@@ -131,6 +132,25 @@ describe("createDuckDbRunner", () => {
     abort.abort();
     expect(state.terminated).toBe(1);
     await boot;
+  });
+
+  it("starts nothing when it was abandoned before the engine, during the manifest", async () => {
+    const { createDuckDbRunner } = await import("../data/duckdb");
+    await expect(createDuckDbRunner("/", BROWSER, AbortSignal.abort())).rejects.toThrow();
+    expect(state.workers).toHaveLength(0);
+  });
+
+  it("an abandoned boot no longer touches the progress of the one that replaced it", async () => {
+    state.hangInstantiate = true;
+    const { createDuckDbRunner } = await import("../data/duckdb");
+    const abort = new AbortController();
+    const old = createDuckDbRunner("/", BROWSER, abort.signal);
+    abort.abort();
+    expect(bootProgress()).toBeNull(); // nothing is loading any more
+    setBootProgress({ step: "engine", loaded: 1, total: 2 });
+    state.workers[0].dispatchEvent(new ErrorEvent("error", { message: "network error" }));
+    await expect(old).rejects.toThrow();
+    expect(bootProgress()).toEqual({ step: "engine", loaded: 1, total: 2 });
   });
 
   it("terminates the worker when init fails", async () => {
