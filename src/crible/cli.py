@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import signal
 import sys
 from pathlib import Path
 
@@ -306,10 +307,15 @@ def bootstrap(
     from crible import config
     from crible.bootstrap import BootstrapError, bootstrap_data
 
+    # a caller's timeout ends the process with SIGTERM: unwind like Ctrl-C
+    # does, so that the gigabytes being unpacked are removed
+    previous = signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
     try:
         report = bootstrap_data(config.data_dir(), repo=repo, force=force)
     except BootstrapError as exc:
         _fail(str(exc))
+    finally:
+        signal.signal(signal.SIGTERM, previous)
     typer.echo(f"bootstrapped {report.files} files from the {report.source} into {config.data_dir()}")
     # the release carries no reference data: without the ECB rates and the
     # filers' statement currencies a local compute drops every *_eur column
