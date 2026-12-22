@@ -8,9 +8,14 @@ watchdog is the crawler's job, not ours.
 
 from __future__ import annotations
 
+import logging
+from collections.abc import Callable
+
 import pandas as pd
 
 from crible.providers.base import FetchResult, RateLimitedError, StatementPayload
+
+log = logging.getLogger("crible.providers.yfinance")
 
 RATE_LIMIT_MARKERS = ("429", "too many requests", "rate limit", "crumb")
 
@@ -23,6 +28,37 @@ def is_rate_limited(exc: Exception, symbol: str = "") -> bool:
     if symbol:
         text = text.replace(symbol.lower(), "")
     return any(marker in text for marker in RATE_LIMIT_MARKERS)
+
+
+def _yfinance():
+    """yfinance, with its errors visible. By default it answers a timeout, a
+    refused connection or a 5xx on a statement with an empty frame and a log
+    line, exactly like a company without that statement: the crawl then
+    counted it as fetched for 90 days."""
+    import yfinance as yf
+
+    yf.config.debug.hide_exceptions = False
+    return yf
+
+
+def _or_none(get: Callable[[], pd.DataFrame | None]) -> pd.DataFrame | None:
+    """The frame, or None when Yahoo ANSWERED that it has none: a 404, no
+    price for the ticker, or an empty statement (yfinance has no class of its
+    own for that one, it is a bare YFException)."""
+    from yfinance.exceptions import YFException, YFTickerMissingError
+
+    try:
+        return get()
+    except YFTickerMissingError:
+        return None
+    except YFException as exc:
+        if type(exc) is not YFException:  # rate limited, Yahoo down
+            raise
+        return None
+    except Exception as exc:  # noqa: BLE001 — the HTTP client's class varies with yfinance
+        if getattr(getattr(exc, "response", None), "status_code", None) != 404:
+            raise
+        return None
 
 
 def _normalise(frame: pd.DataFrame | None) -> pd.DataFrame | None:
@@ -45,10 +81,8 @@ class YFinanceProvider:
         return True
 
     def fetch_statements(self, symbol: str) -> FetchResult:
-        import yfinance as yf
-
         try:
-            ticker = yf.Ticker(symbol)
+            ticker = _yfinance().Ticker(symbol)
             statements: list[StatementPayload] = []
             getters = {
                 "income": ticker.get_income_stmt,
@@ -57,7 +91,7 @@ class YFinanceProvider:
             }
             for statement_type, getter in getters.items():
                 for freq in ("yearly", "quarterly"):
-                    frame = _normalise(getter(freq=freq))
+                    frame = _normalise(_or_none(lambda: getter(freq=freq)))
                     if frame is not None:
                         statements.append(
                             StatementPayload(
@@ -66,7 +100,13 @@ class YFinanceProvider:
                                 frame=frame,
                             )
                         )
-            prices = ticker.history(period="1y", auto_adjust=False)
+            try:
+                prices = _or_none(lambda: ticker.history(period="1y", auto_adjust=False))
+            except Exception as exc:  # noqa: BLE001 — the statements in hand are worth keeping
+                if not statements or is_rate_limited(exc, symbol):
+                    raise
+                log.warning("%s: no price bars (%s) — the price refresh will bring them", symbol, exc)
+                prices = None
             prices = prices.reset_index() if prices is not None and not prices.empty else None
         except Exception as exc:  # noqa: BLE001 — classify then re-raise
             if is_rate_limited(exc, symbol):

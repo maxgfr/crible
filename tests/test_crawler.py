@@ -240,3 +240,27 @@ def test_a_budget_below_one_fetch_stops_the_cycle_instead_of_crashing(tmp_path) 
     assert provider.calls == [] and clock.slept == []
     # the symbols were not charged a failure: still first in line
     assert queue.next_batch(clock.now(), 10) == ["A", "B"]
+
+
+def test_a_day_of_outage_does_not_take_a_company_out_of_the_crawl() -> None:
+    """Eight failures an hour apart parked a symbol, and nothing ever took it
+    back: « parked » is a quarter's rest, like after a success."""
+    from crible.ingest.queue import PARK_AFTER_FAILURES, QUARTER_SECONDS
+
+    queue = _queue(["A"])
+    now = 1_000.0
+    for _ in range(PARK_AFTER_FAILURES):
+        assert queue.next_batch(now, 5) == ["A"]
+        queue.mark_failed("A", now)
+        now += 3600
+    assert queue.next_batch(now, 5) == []  # not every hour any more
+    assert queue.con.execute("SELECT status FROM crawl_tasks").fetchone() == ("parked",)
+    now += QUARTER_SECONDS
+    assert queue.next_batch(now, 5) == ["A"]
+    queue.mark_failed("A", now)
+    assert queue.next_batch(now + 7200, 5) == []  # one try, then another quarter
+    queue.mark_done("A", now)
+    assert queue.con.execute("SELECT status, consecutive_failures FROM crawl_tasks").fetchone() == (
+        "pending",
+        0,
+    )
