@@ -36,6 +36,10 @@ _CORE = ["revenue", "net_income", "operating_cashflow"]
 # today's price would misprice the TTM multiples
 MAX_STALENESS_DAYS = 200
 
+# a fiscal year ending this long after the window's last quarter is a later
+# period, not the same one under another label (month end vs 52/53-week date)
+LATER_PERIOD_DAYS = 45
+
 
 def ttm_window(
     frames: dict[tuple[str, str], pd.DataFrame] | None,
@@ -78,19 +82,40 @@ def ttm_from_quarterly(frames: dict[tuple[str, str], pd.DataFrame]) -> dict[str,
     return ttm_window(frames)[0]
 
 
+def _last_year(annual: pd.DataFrame | None) -> tuple[dict[str, float], pd.Timestamp | None]:
+    """The latest fiscal year's flows and end date — ({}, None) without a
+    dated year or with a core flow missing."""
+    if annual is None or annual.empty:
+        return {}, None
+    end = pd.to_datetime(str(annual.index[-1]), format="%Y-%m-%d", errors="coerce")
+    row = annual.iloc[-1]
+    if pd.isna(end) or row[_CORE].isna().any():
+        return {}, None
+    return {f"ttm_{flow}": float(row[flow]) for flow in (*_CORE, "free_cash_flow")}, end
+
+
 def select_ttm(
     audited: dict[tuple[str, str], pd.DataFrame] | None,
     scraped: dict[tuple[str, str], pd.DataFrame] | None,
     price_asof: str | None = None,
+    annual: pd.DataFrame | None = None,
 ) -> dict[str, float]:
     """The TTM window to publish: the source whose last quarter is the most
     recent (audited on a tie — a window is never source-mixed), and none at
-    all when it ends more than MAX_STALENESS_DAYS before the price date."""
+    all when it ends more than MAX_STALENESS_DAYS before the price date.
+
+    ``annual`` is the canonical annual frame: a 10-K has no figures for the
+    fourth quarter alone, so for three months after each year end the last
+    four quarters are OLDER than the year just filed. That year is then the
+    trailing twelve months."""
     candidates = [window for window in (ttm_window(audited), ttm_window(scraped)) if window[0]]
     if not candidates:
         return {}
     # max() keeps the first maximum → audited wins a same-quarter tie
     flows, end = max(candidates, key=lambda window: window[1])
+    year, year_end = _last_year(annual)
+    if year and (year_end - end).days > LATER_PERIOD_DAYS:
+        flows, end = year, year_end
     priced = pd.to_datetime(price_asof, errors="coerce") if price_asof else pd.NaT
     if pd.notna(priced) and (priced - end).days > MAX_STALENESS_DAYS:
         return {}

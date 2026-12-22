@@ -335,7 +335,7 @@ def _overlay_latest(
     last = len(out) - 1
     for col in MOMENTUM_COLUMNS:
         out.iloc[last, out.columns.get_loc(col)] = features.get(col, float("nan"))
-    ttm = select_ttm(audited_frames, frames, price_asof)
+    ttm = select_ttm(audited_frames, frames, price_asof, annual=canonical)
     latest_price = price.iloc[-1] if price is not None else float("nan")
     latest_shares = price_shares(canonical).iloc[-1]
     market_cap_latest = (
@@ -960,7 +960,8 @@ BASE_REFERENCE_NAME = "base-reference.parquet"
 #     gross_margin_stability, net_cash_to_market_cap, ev_to_fcf; values:
 #     Ohlson's size term in millions, net_debt_to_ebitda without a price,
 #     split de-duplication across sources, the newest positive close
-ENGINE_SCHEMA_VERSION = 13
+# 17: values only — a fiscal year newer than the last four quarters is the TTM
+ENGINE_SCHEMA_VERSION = 17
 
 
 def publish_incremental(
