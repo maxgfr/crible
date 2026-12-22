@@ -9,6 +9,8 @@ pure ratio functions directly.
 
 from __future__ import annotations
 
+from datetime import date
+
 import pandas as pd
 
 # canonical field -> candidate provider column names, first match wins
@@ -99,6 +101,23 @@ def period_dates(index: pd.Index) -> pd.Series:
     return pd.to_datetime(labels, format="%Y-%m-%d", errors="coerce")
 
 
+# the same fiscal year end under two labels: Yahoo writes the month end, FSDS
+# rounds to it, the filing has the 52/53-week date
+SAME_PERIOD_DAYS = 15
+
+
+def same_fiscal_year(label: str, other: str) -> bool:
+    """Whether two annual period labels name one fiscal year. Two dates do when
+    they are days apart — never because they share a calendar year: a 52/53-week
+    year can end on January 2, a day after the « December 31 » of the year
+    before and 364 days before the one it shares its digits with. A bare year
+    (ESEF) says no more than the year."""
+    try:
+        return abs((date.fromisoformat(label) - date.fromisoformat(other)).days) <= SAME_PERIOD_DAYS
+    except ValueError:
+        return label[:4] == other[:4]
+
+
 def prior_period(obj: pd.Series | pd.DataFrame, periods: int = 1) -> pd.Series | pd.DataFrame:
     """``obj.shift(periods)`` where the earlier period really is ``periods``
     fiscal years back, NaN across a calendar gap. Labels that are not dates
@@ -144,6 +163,31 @@ def price_shares(canonical: pd.DataFrame) -> pd.Series:
     ratio = end / average_shares
     plausible = ratio.isna() | ratio.between(1 / END_SHARES_MAX_FACTOR, END_SHARES_MAX_FACTOR)
     return end.where(plausible).fillna(average_shares)
+
+
+# what a fiscal year is made of: a row without any of these is a date some
+# single fact mentions, not a year
+CORE_FLOWS = ("revenue", "operating_income", "income_before_tax", "net_income", "operating_cashflow")
+
+
+def drop_partial_periods(canonical: pd.DataFrame) -> pd.DataFrame:
+    """Drop the annual rows that are not a fiscal year: no core flow, and
+    closer to a row that has one than two year ends can be. A share count at a
+    filing date or an opening balance at an accounting change creates them, and
+    each one costs the next REAL year its year-over-year figures (prior_period
+    sees a gap) — or, last of all, takes the price and blanks the company.
+
+    A balance sheet a full year away from any flow stays (an opening year, a
+    filer that publishes no income statement for it), and so does every row of
+    a company with no flow at all."""
+    has_flow = canonical[list(CORE_FLOWS)].notna().any(axis=1).to_numpy()
+    if has_flow.all() or not has_flow.any():
+        return canonical
+    days = (period_dates(canonical.index) - pd.Timestamp("1970-01-01")).dt.days.to_numpy(dtype=float)
+    # NaN (a label that is no date) compares false: the row stays
+    distance = abs(days[:, None] - days[has_flow][None, :])
+    partial = ~has_flow & (distance < PRIOR_GAP_DAYS[0]).any(axis=1)
+    return canonical[~partial]
 
 
 def build_canonical(frames: dict[tuple[str, str], pd.DataFrame], freq: str = "annual") -> pd.DataFrame:
@@ -199,4 +243,5 @@ def build_canonical(frames: dict[tuple[str, str], pd.DataFrame], freq: str = "an
     for share_column in SHARE_FIELDS:
         out[share_column] = scrub_share_scale(out[share_column])
 
-    return out.sort_index()
+    out = out.sort_index()
+    return drop_partial_periods(out) if freq == "annual" else out
