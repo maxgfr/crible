@@ -47,8 +47,9 @@ ASSETS = {
 
 
 class _GitHub:
-    """Each answer is an HTTP status, or "cut": half the body, then nothing.
-    The last answer of a list repeats."""
+    """Each answer is an HTTP status, or "cut": half the body, then nothing
+    ("cut, no length": nor any sign that half is missing). The last answer of
+    a list repeats."""
 
     def __init__(self, asset: list, release: int = 200) -> None:
         self.seen: list[str] = []
@@ -63,10 +64,12 @@ class _GitHub:
                 else:
                     answer = answers.pop(0) if len(answers) > 1 else answers[0]
                     body = ASSETS[self.path.rsplit("/", 1)[1]]
-                self.send_response(200 if answer == "cut" else answer)
-                self.send_header("Content-Length", str(len(body)))
+                cut = str(answer).startswith("cut")
+                self.send_response(200 if cut else answer)
+                if answer != "cut, no length":
+                    self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
-                self.wfile.write(body[: len(body) // 2] if answer == "cut" else body)
+                self.wfile.write(body[: len(body) // 2] if cut else body)
 
             def log_message(self, *args) -> None:
                 pass
@@ -130,6 +133,7 @@ BROKEN = {
     "HTTP 500": ([500], 200),
     "HTTP 403": ([403], 200),
     "connection cut": (["cut"], 200),
+    "connection cut, no length announced": (["cut, no length"], 200),
     "asset being replaced": ([404], 200),
     "asset 404, release lookup down": ([404], 500),
     "asset 404, release lookup rate limited": ([404], 403),
@@ -194,12 +198,31 @@ def test_a_passing_failure_is_retried(github, tmp_path, first) -> None:
     assert server.seen == ["/owner/repo/releases/download/data-latest/site-data.tar.gz"] * 2
 
 
-def test_a_failed_download_leaves_no_file(github, tmp_path) -> None:
+@pytest.mark.parametrize("answer", ["cut", "cut, no length"])
+def test_a_failed_download_leaves_no_file(github, tmp_path, answer) -> None:
     target = tmp_path / "asset"
     target.write_text("older download")
-    done = _run(["bash", str(ROOT / SCRIPT), "site-data.tar.gz", str(target)], github(["cut"]).url, tmp_path)
-    assert done.returncode == 1
+    done = _run(["bash", str(ROOT / SCRIPT), "site-data.tar.gz", str(target)], github([answer]).url, tmp_path)
+    assert done.returncode == 1, done.stderr
     assert not target.exists() and not target.with_name("asset.part").exists()
+
+
+@pytest.mark.parametrize(
+    ("megabytes", "code", "says"),
+    [(1, 0, "Site size: 1 MB"), (3, 0, "::warning::"), (5, 1, "::error::")],
+)
+def test_a_site_near_the_pages_limit_is_said_then_refused(
+    tmp_path, monkeypatch, megabytes, code, says
+) -> None:
+    """GitHub Pages stops at 1 GB, and only says « might fail » past it."""
+    monkeypatch.setenv("SITE_WARN_MB", "3")
+    monkeypatch.setenv("SITE_MAX_MB", "5")
+    (tmp_path / "ui/dist/data").mkdir(parents=True)
+    (tmp_path / "ui/dist/data/a.parquet").write_bytes(b"x" * (megabytes * 1_000_000 + 1000))
+    done = _run_step("pages.yml", "Check the size of the site", "http://127.0.0.1:1", tmp_path)
+    assert done.returncode == code, done.stdout + done.stderr
+    assert says in done.stdout
+    assert "Site size" in (tmp_path / "summary.md").read_text()
 
 
 @pytest.fixture(scope="module")

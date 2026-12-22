@@ -42,6 +42,12 @@ if [ "$rc" = 16 ] || [ "$rc" = 92 ]; then
   echo "HTTP/2 failed (curl exit $rc), trying again on a new HTTP/1.1 connection" >&2
   fetch --http1.1 && rc=0 || rc=$?
 fi
+# without a Content-Length, a connection cut half-way is a success for curl
+if [ "$rc" = 0 ] && [[ "$asset" == *.gz ]] && ! gzip -t "$file.part"; then
+  rm -f "$file.part"
+  echo "::error::could not download $asset from the data-latest release: it arrived damaged or incomplete" >&2
+  exit 1
+fi
 if [ "$rc" = 0 ]; then
   mv "$file.part" "$file"
   exit 0
