@@ -196,7 +196,11 @@ cross-listings; ~40 country slugs probed live, ~100k listings total).
   Europe, Asia, the long tail) + the **cap census**
   (`data/caps/tradingview.parquet`, published) that ranks the top-10k global
   companies — unmatched listings are kept with `symbol=NULL` so the census
-  can reveal what the universe lacks.
+  can reveal what the universe lacks. Its `subtype` (common / preferred) is
+  what tells a preferred share whose symbol says nothing (`METAM`, `LANDP`):
+  such a line gets no price-based figure when it is listed on a US exchange or
+  issued by a US or Canadian company. Elsewhere « preferred » is equity
+  without a vote and keeps its multiples (`VOW3.DE`, `PETR4.SA`).
 - Degradable enrichment: per-country failures are counted and skipped
   (heartbeat `imports.tradingview.countries_failed`), never fatal; last-good
   = the data-latest restore cycle.

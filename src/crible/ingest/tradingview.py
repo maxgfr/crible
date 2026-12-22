@@ -386,6 +386,7 @@ def import_tradingview(
             "symbol",
             "tv_symbol",
             "description",
+            "subtype",
             "isin",
             "market_cap_basic",
             "currency",

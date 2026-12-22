@@ -84,6 +84,7 @@ def build_symbol_snapshot(
     quote_features: dict | None = None,
     currency: tuple[str | None, str | None, dict | None] | None = None,
     splits: list[tuple[str, float]] | None = None,
+    preferred: bool = False,
 ) -> pd.DataFrame:
     """One symbol's rows: merged canonical fields → price → per-period blocks
     → latest-row overlays (momentum, TTM) → provenance. ±inf never leaves:
@@ -91,7 +92,9 @@ def build_symbol_snapshot(
 
     ``currency`` = (quote currency, reporting currency, ECB rates): the price
     is expressed in the currency the statements are in before any multiple
-    (pence → pounds, a EUR quote of a USD filer → USD); no rate → no price."""
+    (pence → pounds, a EUR quote of a USD filer → USD); no rate → no price.
+
+    ``preferred``: known to be a preferred share otherwise than by its symbol."""
     canonical, audited_fields = _merge_audited(build_canonical(frames), audited_frames, symbol)
     if canonical.empty:
         return pd.DataFrame()
@@ -106,7 +109,7 @@ def build_symbol_snapshot(
     if price is not None and price_asof and _stale_period(canonical.index[-1], price_asof):
         # a 2015 fiscal year priced at today's close is no P/E at all
         price = pd.Series(float("nan"), index=price.index)
-    if price is not None and is_preferred(symbol):
+    if price is not None and (preferred or is_preferred(symbol)):
         price = pd.Series(float("nan"), index=price.index)
     reporting = currency[1] if currency else None
     if price is not None and currency:
@@ -572,6 +575,33 @@ def is_preferred(symbol: str) -> bool:
     return _PREFERRED.fullmatch(symbol) is not None
 
 
+US_EXCHANGES = ("NYSE", "NASDAQ", "AMEX")
+
+
+def _census_preferred(data_dir: Path | str) -> dict[str, bool]:
+    """symbol → is it a preferred share, for the listings the cap census types:
+    Nasdaq and the OTC market write them without a dash (METAM, LANDP, FITBI,
+    FNMAS), like any common stock.
+
+    « Preferred » is a fixed coupon on a par value in North America only. In
+    Europe, Brazil or Korea it is equity without a vote, priced like the
+    ordinary share, and its multiples mean something (VOW3.DE, PETR4.SA; on
+    the OTC market VLKPF, HENOF). So: listed on a US exchange, or issued by a
+    US or Canadian company. Empty for a census older than the type column."""
+    path = Path(data_dir) / "caps" / "tradingview.parquet"
+    try:
+        census = pd.read_parquet(path, columns=["symbol", "subtype", "exchange"])
+        issuers = pd.read_parquet(Path(data_dir) / "universe.parquet", columns=["symbol", "country"])
+    except (OSError, ValueError, KeyError):
+        return {}
+    census = census[census["symbol"].notna() & census["subtype"].notna()]
+    north_american = set(issuers.loc[issuers["country"].isin(["US", "CA"]), "symbol"])
+    preferred = census["subtype"].eq("preferred") & (
+        census["exchange"].isin(US_EXCHANGES) | census["symbol"].isin(north_american)
+    )
+    return preferred.groupby(census["symbol"].astype(str)).any().to_dict()
+
+
 def _universe_symbols(data_dir: Path | str) -> set[str]:
     path = Path(data_dir) / "universe.parquet"
     if not path.exists():
@@ -738,6 +768,7 @@ def build_symbol_rows(
     # the raw layer's own symbols count as bases too: a warrant the SEC
     # directory maps to its parent's CIK (DAVEW) is not in the universe
     derivatives = derivative_listings(_universe_symbols(data_dir) | set(symbols) | (census or set()))
+    typed_preferred = _census_preferred(data_dir)
     # ONE scan of the raw layer for the whole build (it used to be 8 globs
     # per symbol — the dominant cost at 20k symbols)
     inventory = inventory if inventory is not None else RawInventory.scan(data_dir)
@@ -745,11 +776,16 @@ def build_symbol_rows(
     for symbol in symbols:
         if should_stop is not None and should_stop():
             raise ComputeStopped(symbol)
+        # a country whose scan failed is missing from the census: what the rows
+        # were built with still holds
+        known = (reference or {}).get(symbol, {}).get("preferred")
+        preferred = is_preferred(symbol) or bool(typed_preferred.get(symbol, known))
         record = _reference_record(
             listing_currency=quote_currencies.get(symbol),
             statement_currency=statement_currencies.get(symbol),
             splits=splits.get(symbol),
             derivative=symbol in derivatives,
+            preferred=preferred,
         )
         if reference is not None:
             reference[symbol] = record
@@ -806,6 +842,7 @@ def build_symbol_rows(
             quote_features=quote,
             currency=(quote_currency, reporting, rates),
             splits=splits.get(symbol),
+            preferred=preferred,
         )
         if not part.empty:
             parts.append(part)
@@ -816,7 +853,8 @@ def build_symbol_rows(
 # A row is rebuilt when its raw files or its price distillate move. It is
 # also built FROM reference data that moves no raw stamp: the listing
 # currency (universe), the statements' currency (SEC mirror), the split
-# events, the ECB rates and the warrant/unit census. Each symbol's inputs are
+# events, the ECB rates, the warrant/unit census and the listings the cap
+# census types as preferred. Each symbol's inputs are
 # recorded next to the base; a symbol whose inputs moved is dirty.
 
 REFERENCE_COLUMNS = [
@@ -828,7 +866,11 @@ REFERENCE_COLUMNS = [
     "quote_currency",
     "reporting_currency",
     "factor",
+    "preferred",
 ]
+# absent from the bases written before it existed: read as « not preferred », so
+# that only the shares it concerns are rebuilt
+OPTIONAL_REFERENCE_COLUMNS = {"preferred"}
 # rates move every day: a row is rebuilt once the price factor it was built
 # with is this far from today's (rebuilding every cross-currency row nightly
 # would cost a tenth of a full build for a fraction of a percent)
@@ -845,6 +887,7 @@ def _reference_record(
     statement_currency: str | None,
     splits: list[tuple[str, float]] | None,
     derivative: bool,
+    preferred: bool,
 ) -> dict:
     """The reference inputs of one symbol; the currencies actually used and
     the resulting price factor are filled in once its frames are read."""
@@ -856,6 +899,7 @@ def _reference_record(
         "quote_currency": None,
         "reporting_currency": None,
         "factor": None,
+        "preferred": bool(preferred),
     }
 
 
@@ -864,7 +908,9 @@ def _reference_frame(records: dict[str, dict]) -> pd.DataFrame:
     if frame.empty:
         return pd.DataFrame({column: pd.Series(dtype=object) for column in REFERENCE_COLUMNS})
     frame["factor"] = pd.to_numeric(frame["factor"], errors="coerce")
-    return frame[REFERENCE_COLUMNS]
+    frame = frame.reindex(columns=REFERENCE_COLUMNS)
+    frame["preferred"] = frame["preferred"].eq(True)
+    return frame
 
 
 def _load_reference(data_dir: Path) -> dict[str, dict] | None:
@@ -874,7 +920,7 @@ def _load_reference(data_dir: Path) -> dict[str, dict] | None:
         frame = pd.read_parquet(data_dir / "snapshot" / BASE_REFERENCE_NAME)
     except (OSError, ValueError):
         return None
-    if not set(REFERENCE_COLUMNS) <= set(frame.columns):
+    if not set(REFERENCE_COLUMNS) - OPTIONAL_REFERENCE_COLUMNS <= set(frame.columns):
         return None
     frame = frame.astype(object).where(frame.notna(), None)
     return {str(row["symbol"]): row for row in frame.to_dict("records")}
@@ -899,6 +945,7 @@ def _stale_reference(
     splits = _load_splits(data_dir)
     rates = load_rates(data_dir)
     derivatives = derivative_listings(_universe_symbols(data_dir) | census)
+    typed_preferred = _census_preferred(data_dir)
     stale: set[str] = set()
     for symbol in symbols:
         was = stored.get(symbol)
@@ -911,6 +958,10 @@ def _stale_reference(
             (listing and was["listing_currency"] != listing.get(symbol))
             or (statements_present and was["statement_currency"] != statements.get(symbol))
             or (splits_present and was["splits"] != _splits_key(splits.get(symbol)))
+            or (
+                symbol in typed_preferred
+                and bool(was.get("preferred")) != (typed_preferred[symbol] or is_preferred(symbol))
+            )
         ):
             stale.add(symbol)
             continue
