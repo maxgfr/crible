@@ -35,7 +35,7 @@ from crible.ingest.enrichment import (  # re-exported for the CLI/tests/site_exp
 )
 from crible.ingest.queue import CrawlQueue
 from crible.ingest.state import connect as _connect
-from crible.ingest.state import update_heartbeat
+from crible.ingest.state import register_frame, update_heartbeat
 from crible.providers.yfinance_provider import YFinanceProvider
 from crible.universe import BootstrapReport, UniverseSourceError, refresh_universe
 
@@ -222,7 +222,7 @@ def defer_covered_symbols(
     if not covered:
         return 0
     frame = pd.DataFrame({"symbol": covered})
-    con.register("covered_symbols", frame)
+    register_frame(con, "covered_symbols", frame)
     changed = con.execute(
         """
         UPDATE crawl_tasks SET next_due = ?
@@ -435,7 +435,7 @@ def restore_queue_from_raw(con: duckdb.DuckDBPyConnection, data_dir, inventory=N
     if not rows:
         return 0
     # one batched UPDATE (a row-by-row loop cost ~15 s at 20k symbols)
-    con.register("restored_stamps", pd.DataFrame(rows, columns=["symbol", "crawled_at"]))
+    register_frame(con, "restored_stamps", pd.DataFrame(rows, columns=["symbol", "crawled_at"]))
     try:
         con.execute(
             """

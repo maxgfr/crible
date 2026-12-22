@@ -15,6 +15,8 @@ from typing import Callable
 import duckdb
 import pandas as pd
 
+from crible.ingest.state import register_frame
+
 REQUIRED_COLUMNS = {"symbol", "name", "country", "sector", "industry", "exchange", "currency"}
 
 # EU-27 + EEA + UK + CH — full country names as used by FinanceDatabase.
@@ -263,7 +265,7 @@ def bootstrap_universe(con: duckdb.DuckDBPyConnection, frame: pd.DataFrame) -> B
 
     con.execute(SCHEMA)
     ensure_cap_columns(con)
-    con.register("staged_universe", staged)
+    register_frame(con, "staged_universe", staged)
     con.execute("BEGIN")
     try:
         con.execute(
