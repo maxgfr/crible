@@ -20,6 +20,7 @@ __all__ = [
     "ensure_esef_schema",
     "EDGAR_REFRESH_SECONDS",
     "EDGAR_SCHEMA",
+    "EDGAR_BULK_MAX_AGE",
     "FSDS_MAX_AGE",
     "CH_MAX_AGE",
     "CVM_MAX_AGE",
@@ -61,6 +62,10 @@ CREATE TABLE IF NOT EXISTS edgar_tasks (
 )
 """
 
+# under the loop's weekly interval: at exactly a week, a run starting seven days
+# after the last one would find the archive minutes too young and skip its turn
+EDGAR_BULK_MAX_AGE = 6 * 24 * 3600
+
 FSDS_MAX_AGE = 7 * 24 * 3600
 
 CH_MAX_AGE = 30 * 24 * 3600
@@ -70,9 +75,10 @@ CVM_MAX_AGE = 7 * 24 * 3600  # the current-year DFP/FCA refresh weekly
 TWSE_MAX_AGE = 24 * 3600  # daily snapshot endpoints — mirror for replayability
 
 
-def entry_error(exc: BaseException) -> bool:
+def entry_error(exc: BaseException, refusals: tuple[int, ...] = ()) -> bool:
     """True when ``exc`` concerns ONE filing / CIK — an HTTP 4xx other than
-    429, or an unparseable body — and not the source as a whole. Such an
+    429 and the ``refusals`` of the source (how it says no to the CALLER), or
+    an unparseable body — and not the source as a whole. Such an
     entry is stamped and skipped; aborting the stage on it left it at the
     head of the next run (newest-first index, NULLS FIRST) forever, so the
     filers behind it were never reached. 429, 5xx, network and index errors
@@ -81,7 +87,7 @@ def entry_error(exc: BaseException) -> bool:
 
     status = getattr(getattr(exc, "response", None), "status_code", None)
     if isinstance(status, int):
-        return 400 <= status < 500 and status != 429
+        return 400 <= status < 500 and status != 429 and status not in refusals
     return isinstance(exc, json.JSONDecodeError)
 
 
