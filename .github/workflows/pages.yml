@@ -1,8 +1,9 @@
 # GitHub Pages — the hosted screener, the SPA built in static mode (DSL
 # compiled in the browser, DuckDB-WASM over the published Parquet). Data comes
 # from the site-data.tar.gz asset on the rolling data-latest release
-# (maintained by refresh-data.yml); deploying without it just shows the
-# "not published yet" state. Hash routing → no 404 fallback.
+# (maintained by refresh-data.yml); a first deploy, before anything was
+# published, shows the "not published yet" state. Hash routing → no 404
+# fallback.
 
 name: pages
 
@@ -49,28 +50,29 @@ jobs:
           VITE_DATA_MODE: static
           VITE_BASE: /crible/
 
+      # a download that fails must fail the deploy: the site online keeps its
+      # data. Only a repository that never published (exit code 3) goes on.
       - name: Attach the published data artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           mkdir -p ui/dist/data
-          # --retry-all-errors so --retry also covers the HTTP 404 window a
-          # concurrent `gh release upload --clobber` opens: without it a
-          # transient 404 takes the else-branch and DEPLOYS A DATA-LESS SITE
-          # over a perfectly good one.
-          if curl -fsSL --retry 5 --retry-all-errors --retry-delay 15 \
-              -o /tmp/site-data.tar.gz \
-              "https://github.com/${{ github.repository }}/releases/download/data-latest/site-data.tar.gz"; then
-            tar -xzf /tmp/site-data.tar.gz -C /tmp
-            cp -R /tmp/site-data/. ui/dist/data/
-            echo "attached $(find /tmp/site-data -mindepth 1 -maxdepth 1 | wc -l) data artifacts"
+          bash scripts/download-data-asset.sh site-data.tar.gz "$RUNNER_TEMP/site-data.tar.gz" && rc=0 || rc=$?
+          if [ "$rc" = 0 ]; then
+            tar -xzf "$RUNNER_TEMP/site-data.tar.gz" -C "$RUNNER_TEMP"
+            cp -R "$RUNNER_TEMP/site-data/." ui/dist/data/
+            echo "attached $(find "$RUNNER_TEMP/site-data" -mindepth 1 -maxdepth 1 | wc -l) data artifacts"
             # generation stamp in the run summary: which dataset this deploy ships
             {
               echo "### Dataset generation"
               echo '```json'
-              python3 -c "import json; m=json.load(open('/tmp/site-data/manifest.json')); print(json.dumps({k: m.get(k) for k in ('schema','generated_at','snapshot_symbols','commit')}, indent=2))"
+              python3 -c "import json, sys; m=json.load(open(sys.argv[1])); print(json.dumps({k: m.get(k) for k in ('schema','generated_at','snapshot_symbols','commit')}, indent=2))" "$RUNNER_TEMP/site-data/manifest.json"
               echo '```'
             } >> "$GITHUB_STEP_SUMMARY"
-          else
+          elif [ "$rc" = 3 ]; then
             echo "no published dataset yet — the site will show 'not published yet'"
+          else
+            exit "$rc"
           fi
           touch ui/dist/.nojekyll
 
