@@ -21,6 +21,7 @@ from crible.compute.canonical import (
     CANONICAL_FIELDS,
     OUTFLOW_FIELDS,
     build_canonical,
+    drop_partial_periods,
     price_shares,
     yoy_growth,
 )
@@ -144,7 +145,9 @@ def _merge_audited(
     if audited.empty:
         return canonical, {}
     result = reconcile(canonical, align_periods(audited, canonical.index), symbol=symbol)
-    return result.merged, result.audited_fields
+    # again on the union: a source with no flow of its own kept all its dates
+    merged = drop_partial_periods(result.merged)
+    return merged, {p: f for p, f in result.audited_fields.items() if p in merged.index}
 
 
 def _fill_features(primary: dict, fallback: dict | None) -> dict:
@@ -960,7 +963,8 @@ BASE_REFERENCE_NAME = "base-reference.parquet"
 #     gross_margin_stability, net_cash_to_market_cap, ev_to_fcf; values:
 #     Ohlson's size term in millions, net_debt_to_ebitda without a price,
 #     split de-duplication across sources, the newest positive close
-ENGINE_SCHEMA_VERSION = 13
+# 14: values only — one row per fiscal year (52/53-week year ends, stray dates)
+ENGINE_SCHEMA_VERSION = 14
 
 
 def publish_incremental(

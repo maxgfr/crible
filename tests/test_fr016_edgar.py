@@ -435,10 +435,12 @@ def test_fr016_audited_periods_align_to_dated_scraped_periods() -> None:
 
 
 def test_fr016_align_periods_leaves_ambiguous_years_untouched() -> None:
-    audited = pd.DataFrame({"revenue": [1.0]}, index=["2024-09-28"])
+    # a bare year (ESEF) says nothing about which of the two it is; a full date
+    # would (tests/test_fiscal_years.py)
+    audited = pd.DataFrame({"revenue": [1.0]}, index=["2024"])
     scraped_index = pd.Index(["2024-03-31", "2024-09-30"])  # two scraped periods in 2024
     aligned = align_periods(audited, scraped_index)
-    assert list(aligned.index) == ["2024-09-28"]  # ambiguous — conservative
+    assert list(aligned.index) == ["2024"]  # ambiguous — conservative
 
 
 def test_fr016_align_periods_never_collapses_two_audited_periods_onto_one_label() -> None:
