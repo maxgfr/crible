@@ -68,7 +68,7 @@ class CrawlQueue:
         rows = self.con.execute(
             """
             SELECT symbol FROM crawl_tasks
-            WHERE next_due <= ? AND status <> 'parked'
+            WHERE next_due <= ?
             ORDER BY priority ASC, next_due ASC, symbol ASC
             LIMIT ?
             """,
@@ -87,13 +87,22 @@ class CrawlQueue:
         )
 
     def mark_failed(self, symbol: str, now: float, retry_in_seconds: float = 3600.0) -> None:
+        """Retry in an hour; after PARK_AFTER_FAILURES in a row, in a quarter
+        like any other symbol — eight hours of outage must not take a company
+        out of the crawl for good."""
         self.con.execute(
             """
             UPDATE crawl_tasks
             SET consecutive_failures = consecutive_failures + 1,
-                next_due = ?,
+                next_due = CASE WHEN consecutive_failures + 1 >= ? THEN ? ELSE ? END,
                 status = CASE WHEN consecutive_failures + 1 >= ? THEN 'parked' ELSE 'pending' END
             WHERE symbol = ?
             """,
-            [now + retry_in_seconds, PARK_AFTER_FAILURES, symbol],
+            [
+                PARK_AFTER_FAILURES,
+                now + QUARTER_SECONDS,
+                now + retry_in_seconds,
+                PARK_AFTER_FAILURES,
+                symbol,
+            ],
         )
