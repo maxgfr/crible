@@ -55,20 +55,21 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      # --retry-all-errors so --retry also covers the HTTP 404 window a
-      # concurrent `gh release upload --clobber` opens (see crawl-marathon.yml).
-      # It matters MORE here than the else-branch suggests: falling through to
-      # "start from scratch" over a transient 404 would throw away the whole
-      # crawl queue and rebuild a thin dataset.
+      # only a repository that never published (exit code 3) starts from
+      # scratch: over any other failure that would throw away the whole crawl
+      # queue and rebuild a thin dataset
       - name: Restore last-good data from the data-latest release
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          if curl -fsSL --retry 5 --retry-all-errors --retry-delay 15 \
-              -o /tmp/crible-data.tar.gz \
-              "https://github.com/${{ github.repository }}/releases/download/data-latest/crible-data.tar.gz"; then
-            tar -xzf /tmp/crible-data.tar.gz
+          bash scripts/download-data-asset.sh crible-data.tar.gz "$RUNNER_TEMP/crible-data.tar.gz" && rc=0 || rc=$?
+          if [ "$rc" = 0 ]; then
+            tar -xzf "$RUNNER_TEMP/crible-data.tar.gz"
             echo "restored last-good data/"
-          else
+          elif [ "$rc" = 3 ]; then
             echo "no data-latest release yet — first refresh starts from scratch"
+          else
+            exit "$rc"
           fi
 
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
