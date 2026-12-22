@@ -32,8 +32,9 @@ current directory** — outside the repo, ALWAYS pass `--data-dir` (or export
 uv run crible status        # universe count, coverage, snapshot present?
 ```
 
-If there is no snapshot yet, pull the published open dataset (zero crawl,
-~30 s) instead of crawling:
+If there is no snapshot yet, pull the published open dataset instead of
+crawling (a 2 GB download, 4.5 GB once unpacked: several minutes on a home
+connection — give the command a timeout of at least 15 minutes):
 
 ```bash
 uv run crible bootstrap     # refuses to overwrite an existing data/; --force to re-pull
@@ -157,7 +158,7 @@ Every command below is keyless. Pick the path that matches the setup.
 
 **Consume-only (fastest — no crawl):** pull the published open dataset.
 ```bash
-uv run crible bootstrap                 # ~30 s; refuses to overwrite an existing data/
+uv run crible bootstrap                 # 2 GB to download; refuses to overwrite an existing data/
 uv run crible bootstrap --force         # re-pull the latest layer
 uv run crible bootstrap --repo owner/name   # pull from a fork's published dataset
 ```

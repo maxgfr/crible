@@ -61,10 +61,12 @@ def _resolve_query(query: str | None, preset: str | None) -> str:
 
 @app.command()
 def screen(
-    query: str = typer.Argument(None, help="Filter DSL, e.g. \"roe > 15 AND country IN ('FR','DE')\""),
+    query: str = typer.Argument(
+        None, help="Filter DSL, e.g. \"return_on_equity > 0.15 AND country IN ('FR','DE')\""
+    ),
     preset: str = typer.Option(None, "--preset", help="Run a named preset instead of a query"),
     fmt: str = typer.Option("table", "--format", help="table | csv | json"),
-    sort: str = typer.Option(None, "--sort", help="e.g. -roe or country,-piotroski_f"),
+    sort: str = typer.Option(None, "--sort", help="e.g. -return_on_equity or country,-piotroski_f"),
     limit: int = typer.Option(50, "--limit", min=0, help="Rows to print (0 = count only)"),
     offset: int = typer.Option(0, "--offset", min=0),
 ) -> None:
@@ -290,7 +292,10 @@ def ingest(
     if once:
         targeted = [s.strip() for s in symbols.split(",") if s.strip()] or None
         outcome = run_once(limit=limit, symbols=targeted)
-        typer.echo(f"crawled: {len(outcome.fetched)} ok, {len(outcome.failed)} failed")
+        stopped = f", stopped: {outcome.aborted}" if outcome.aborted else ""
+        typer.echo(f"crawled: {len(outcome.fetched)} ok, {len(outcome.failed)} failed{stopped}")
+        if not outcome.fetched and (outcome.failed or outcome.aborted):
+            _fail("nothing was crawled — the source refused or failed every request (see the log)")
     if loop:
         run_loop()
     if not (bootstrap or once or loop or fetch_gleif):
