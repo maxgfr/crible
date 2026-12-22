@@ -346,6 +346,76 @@ def test_fr016_bulk_without_archive_and_download_disabled_skips(tmp_path, monkey
     assert list(tmp_path.glob("raw/provider=edgar/**/*.parquet")) == []
 
 
+@pytest.mark.parametrize(("age_days", "downloads"), [(1, 0), (7, 1)])
+def test_fr016_bulk_downloads_a_new_archive_every_week(tmp_path, monkeypatch, age_days, downloads) -> None:
+    """The archive was downloaded once and never again: a self-hosted loop read
+    the same one every week, and stamping each issuer as fetched kept the
+    per-CIK cycle away too — no new 10-K ever came in."""
+    import os
+    import time as _time
+
+    from crible.ingest.service import run_edgar_bulk
+
+    _seed_universe(tmp_path, monkeypatch)
+    fresh = _bulk_zip(tmp_path, {"CIK0000320193.json": COMPANYFACTS}).read_bytes()
+    archive = _bulk_zip(tmp_path, {})  # what the first run kept
+    then = _time.time() - age_days * 86400
+    os.utime(archive, (then, then))
+    calls = []
+
+    class Client:
+        def download_bulk(self, dest):
+            calls.append(dest)
+            dest.write_bytes(fresh)
+
+    outcome = run_edgar_bulk(client=Client(), ticker_map={"AAPL": 320193})
+    assert len(calls) == downloads
+    assert outcome["enriched"] == downloads
+
+
+def test_fr016_bulk_never_ages_an_archive_the_caller_gave(tmp_path, monkeypatch) -> None:
+    import os
+
+    from crible.ingest.service import run_edgar_bulk
+
+    _seed_universe(tmp_path, monkeypatch)
+    archive = _bulk_zip(tmp_path, {"CIK0000320193.json": COMPANYFACTS})
+    os.utime(archive, (0, 0))
+
+    class Client:
+        def download_bulk(self, dest):
+            raise AssertionError("the caller's own archive")
+
+    outcome = run_edgar_bulk(zip_path=archive, client=Client(), ticker_map={"AAPL": 320193})
+    assert outcome["enriched"] == 1
+
+
+def test_fr016_bulk_a_refused_refresh_is_an_outage(tmp_path, monkeypatch) -> None:
+    """Never the old archive read again as if it were today's."""
+    import os
+
+    import duckdb as _duckdb
+
+    from crible.ingest.service import run_edgar_bulk
+
+    _seed_universe(tmp_path, monkeypatch)
+    archive = _bulk_zip(tmp_path, {"CIK0000320193.json": COMPANYFACTS})
+    os.utime(archive, (0, 0))
+
+    class Client:
+        def download_bulk(self, dest):
+            raise _http_error(403)
+
+    outcome = run_edgar_bulk(client=Client(), ticker_map={"AAPL": 320193})
+    assert "companyfacts.zip" in outcome["outage"] and outcome["enriched"] == 0
+    assert archive.exists()
+    con = _duckdb.connect(str(tmp_path / "crible.duckdb"))
+    assert con.execute("SELECT count(*) FROM edgar_tasks WHERE last_fetched_at IS NOT NULL").fetchone() == (
+        0,
+    )
+    con.close()
+
+
 def test_fr016_facts_cap_at_eight_fiscal_years() -> None:
     facts = {
         "facts": {
@@ -738,8 +808,11 @@ def test_fr016_a_4xx_on_one_cik_skips_it_instead_of_stalling_the_cycle(tmp_path,
     assert stamped is not None  # not due again next run
 
 
-@pytest.mark.parametrize("status", [429, 503])
+@pytest.mark.parametrize("status", [401, 403, 429, 503])
 def test_fr016_rate_limit_or_server_error_still_stops_the_cycle(tmp_path, monkeypatch, status) -> None:
+    """403 is how the SEC turns away a client it does not accept (measured on
+    2026-12-22: www.sec.gov, a User-Agent without a contact). Each refusal
+    counted as « this CIK has no facts », fetched for the next 90 days."""
     from crible.ingest.service import run_edgar_cycle
 
     from tests.test_fsds import _us_universe
