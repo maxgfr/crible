@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import inspect
+import re
 import time
 
 import duckdb
@@ -210,6 +212,47 @@ def test_cli_ingest_symbols_targets_exactly_that_set(data_dir, monkeypatch) -> N
     assert result.exit_code == 0, result.output
     assert calls["symbols"] == ["OVH.PA", "MC.PA"]
     assert "2 ok" in result.output
+
+
+@pytest.mark.parametrize(
+    ("fetched", "failed", "aborted", "code"),
+    [
+        ([], ["OVH.PA"], None, 1),
+        ([], [], "rate-limited", 1),
+        (["MC.PA"], ["OVH.PA"], None, 0),  # part of the work is done
+        ([], [], None, 0),  # nothing was due
+    ],
+)
+def test_cli_ingest_once_says_when_nothing_came_back(
+    data_dir, monkeypatch, fetched, failed, aborted, code
+) -> None:
+    """« crawled: 0 ok, 1 failed » exited 0, and a 429 on the first request
+    printed « 0 ok, 0 failed »: a script read both as a cycle well done."""
+    from crible.ingest.crawler import CrawlOutcome
+
+    monkeypatch.setattr(
+        "crible.ingest.service.run_once",
+        lambda **_: CrawlOutcome(fetched=fetched, failed=failed, aborted=aborted),
+    )
+    result = runner.invoke(app, ["ingest", "--once"])
+    assert result.exit_code == code, result.output
+    assert (aborted or "") in result.output
+
+
+def test_cli_screen_help_shows_fields_that_exist() -> None:
+    """The example was « roe > 15 »: no such field, and ratios are decimals."""
+    from crible.dsl.parser import parse
+
+    from tests.test_engine_schema import published_columns
+
+    screen = next(c for c in app.registered_commands if c.callback.__name__ == "screen")
+    options = inspect.signature(screen.callback).parameters
+    query = options["query"].default.help.split('"')[1]
+    assert parse(query)
+    known = {*published_columns(), "country"}
+    assert {word for word in re.findall(r"[a-z_]{3,}", query)} <= known
+    sort = options["sort"].default.help.removeprefix("e.g. ").replace(" or ", ",")
+    assert {key.lstrip("-") for key in sort.split(",")} <= known
 
 
 def test_fr005_export_warns_when_the_result_is_truncated(tmp_path, monkeypatch) -> None:
