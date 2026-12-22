@@ -3,7 +3,7 @@
 // detail — over an injected query runner (no wasm in jsdom) and static JSON.
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { createStaticClient } from "../data/static-client";
+import { createStaticClient, historyShard } from "../data/static-client";
 import type { QueryRunner } from "../data/static-client";
 import { DslApiError } from "../data/types";
 
@@ -22,10 +22,10 @@ const ROWS = [
 const PROFILE = { symbol: "AIR.PA", name: "Airbus", country: "FR", region: "europe", sector: "Industrials" };
 
 function scriptedRunner() {
-  const calls: { sql: string; params: unknown[] }[] = [];
+  const calls: { sql: string; params: unknown[]; files: string[] }[] = [];
   const runner: QueryRunner = {
-    async query(sql: string, params: unknown[] = []) {
-      calls.push({ sql, params });
+    async query(sql: string, params: unknown[] = [], files: string[] = []) {
+      calls.push({ sql, params, files });
       if (sql.startsWith("DESCRIBE")) {
         return WHITELIST.map((c) => ({ column_name: c, column_type: SCHEMA[c] }));
       }
@@ -33,16 +33,16 @@ function scriptedRunner() {
       // carries the full match count
       if (sql.includes("count(*) OVER ()")) return ROWS.map((r) => ({ ...r, __total: 2n }));
       if (sql.includes("count(*)")) return [{ total: 2n }];
-      if (sql.includes("FROM snapshot_all")) {
+      if (sql.includes("history-ab-") || sql.includes("'snapshot.parquet'")) {
         return params[0] === "AIR.PA" ? [{ symbol: "AIR.PA", period: "2025", piotroski_f: 8 }] : [];
       }
-      if (sql.includes("FROM universe") && sql.includes("ILIKE")) {
+      if (sql.includes("ILIKE")) {
         return [{ symbol: "AIR.PA", name: "Airbus", country: "FR", sector: "Industrials" }];
       }
       if (sql.includes("FROM universe")) {
         return params[0] === "AIR.PA" || params[0] === "NOFIN.PA" ? [PROFILE] : [];
       }
-      if (sql.includes("FROM prices")) {
+      if (sql.includes("prices-00.parquet")) {
         return params[0] === "AIR.PA"
           ? [
               { date: "2026-03-02", open: 100, high: 101, low: 99, close: 100.5,
@@ -69,8 +69,14 @@ const PRICES_BLOCK = {
   symbols: 1, bars: 1, window_days: 400, max_date: "2026-03-02",
   shards: [{ file: "prices-00.parquet", rows: 1, bytes: 512, min_symbol: "AIR.PA", max_symbol: "AIR.PA" }],
 };
+const BROWSER = {
+  latest: "latest-ab.parquet",
+  columns: WHITELIST,
+  universe: "universe-cd.parquet",
+  history: { prefix: "history-ab-", first_symbols: ["0001.HK", "AIR.PA", "NVDA"] },
+};
 const FILES = {
-  "manifest.json": { schema: 2, generated_at: 1e9, snapshot_symbols: 2, prices: PRICES_BLOCK },
+  "manifest.json": { schema: 2, generated_at: 1e9, snapshot_symbols: 2, prices: PRICES_BLOCK, browser: BROWSER },
   "presets.json": [{ id: "quality", name: "Quality", description: "d", dsl: "piotroski_f >= 7" }],
   "status.json": { universe: 8, snapshot: true, ingest: { coverage_pct: 1.2 } },
   "providers.json": [{ id: "yfinance", kind: "keyless", key_env_var: null, enabled: true }],
@@ -156,27 +162,47 @@ describe("static client — company / search", () => {
     const detail = await client.company("AIR.PA");
     expect(detail?.profile.symbol).toBe("AIR.PA");
     expect(detail?.periods).toHaveLength(1);
-    const periods = calls.find((c) => c.sql.includes("FROM snapshot_all"));
+    const periods = calls.find((c) => c.sql.includes("history-ab-"));
     expect(periods?.sql).toContain("ORDER BY period DESC");
     expect(periods?.params).toEqual(["AIR.PA"]);
+    // one shard of the history, never the complete snapshot
+    expect(periods?.files).toEqual(["history-ab-001.parquet"]);
+    expect(periods?.sql).toContain("read_parquet('history-ab-001.parquet')");
+  });
+
+  it("finds the shard of any symbol from the first symbol of each", () => {
+    const shard = (symbol: string) => historyShard(BROWSER.history, symbol);
+    expect(shard("0001.HK")).toBe("history-ab-000.parquet");
+    expect(shard("AAPL")).toBe("history-ab-000.parquet");
+    expect(shard("AIR.PA")).toBe("history-ab-001.parquet");
+    expect(shard("NVD")).toBe("history-ab-001.parquet");
+    expect(shard("ZZZ")).toBe("history-ab-002.parquet");
+    expect(shard("0000.HK")).toBeNull(); // before every shard: no history
+  });
+
+  it("reads the complete snapshot on a dataset without history shards", async () => {
+    const { runner, calls } = scriptedRunner();
+    const { browser: _none, ...older } = FILES["manifest.json"];
+    const detail = await makeClient(runner, { ...FILES, "manifest.json": older }).company("AIR.PA");
+    expect(detail?.periods).toHaveLength(1);
+    expect(calls.find((c) => c.sql.includes("ORDER BY period DESC"))?.files).toEqual(["snapshot.parquet"]);
   });
 
   it("reads one company's history over HTTP once, not on every drawer open", async () => {
-    // snapshot_all stays a view over the remote Parquet (materialising every
-    // period of every company would hold the whole history in browser
-    // memory): the answer for a symbol is kept instead — the published
-    // dataset does not change while the page is open
+    // the shard is read again for every symbol, never held: the answer for a
+    // symbol is kept instead — the dataset does not change under a page
     const { runner, calls } = scriptedRunner();
     const client = makeClient(runner);
     const first = await client.company("AIR.PA");
     const again = await client.company("AIR.PA");
     expect(again).toEqual(first);
-    expect(calls.filter((c) => c.sql.includes("FROM snapshot_all"))).toHaveLength(1);
+    expect(calls.filter((c) => c.sql.includes("history-ab-"))).toHaveLength(1);
   });
 
   it("a network blip on the manifest never keeps a company « not found »", async () => {
     // a deep link opened during a blip: the manifest fetch throws, company()
-    // answers null — that null must not be kept once the network is back
+    // must say so (a null reads as "this company does not exist"), and must
+    // work once the network is back
     const { runner } = scriptedRunner();
     const ok = stubFetch(FILES);
     let blip = true;
@@ -185,7 +211,8 @@ describe("static client — company / search", () => {
       return ok(url);
     }) as unknown as typeof fetch;
     const client = createStaticClient({ runner: async () => runner, fetchImpl: flaky, baseUrl: "/" });
-    expect(await client.company("AIR.PA")).toBeNull();
+    await expect(client.company("AIR.PA")).rejects.toMatchObject({ kind: "network" });
+    await expect(client.screen("", null, 1, 10)).rejects.toMatchObject({ kind: "network" });
     blip = false;
     expect((await client.company("AIR.PA"))?.profile.symbol).toBe("AIR.PA");
   });
@@ -205,6 +232,11 @@ describe("static client — company / search", () => {
     expect(hits).toEqual([{ symbol: "AIR.PA", name: "Airbus", country: "FR", sector: "Industrials" }]);
     const search = calls.find((c) => c.sql.includes("ILIKE"));
     expect(search?.params).toEqual(["%air%", "%air%", 20]);
+    // the searched columns are read when somebody searches, not at boot
+    expect(calls.map((c) => c.sql.split(" AS ")[0])).toEqual([
+      "CREATE TEMP TABLE IF NOT EXISTS search_names",
+      search?.sql,
+    ]);
   });
 
   it("searches a literal substring: % and _ are not wildcards (the API's rule)", async () => {
@@ -272,7 +304,7 @@ describe("static client — fields", () => {
 });
 
 describe("static client — prices", () => {
-  it("queries the prices view and normalizes BigInt volume", async () => {
+  it("queries the one shard that can hold the symbol and normalizes BigInt volume", async () => {
     const { runner, calls } = scriptedRunner();
     const client = makeClient(runner);
     const bars = await client.prices("AIR.PA");
@@ -280,7 +312,7 @@ describe("static client — prices", () => {
       { date: "2026-03-02", open: 100, high: 101, low: 99, close: 100.5,
         adj_close: 100.4, volume: 1000, source: "yfinance" },
     ]);
-    const query = calls.find((c) => c.sql.includes("FROM prices"));
+    const query = calls.find((c) => c.sql.includes("prices-00.parquet"));
     expect(query?.sql).toContain("ORDER BY date");
     expect(query?.params).toEqual(["AIR.PA"]);
   });
@@ -296,7 +328,7 @@ describe("static client — prices", () => {
     const noPrices = { ...FILES, "manifest.json": { schema: 2, generated_at: 1e9, snapshot_symbols: 2, prices: null } };
     const client = makeClient(runner, noPrices);
     expect(await client.prices("AIR.PA")).toEqual([]);
-    expect(calls.find((c) => c.sql.includes("FROM prices"))).toBeUndefined();
+    expect(calls.find((c) => c.sql.includes("prices-00.parquet"))).toBeUndefined();
   });
 });
 
@@ -373,6 +405,87 @@ describe("static client — one query per screen", () => {
   });
 });
 
+describe("static client — a dataset redeployed under an open page", () => {
+  // what duckdb-wasm raises for a file that is a 404
+  const gone = (file: string) =>
+    new Error(`Invalid Error: Opening file '${file}' failed with error: Failed to open file`);
+  const before = FILES["manifest.json"];
+  const after = {
+    ...before,
+    prices: { ...PRICES_BLOCK, shards: [{ ...PRICES_BLOCK.shards[0], file: "prices-00-ef.parquet" }] },
+    browser: { ...BROWSER, latest: "latest-ef.parquet", history: { prefix: "history-ef-", first_symbols: ["A"] } },
+  };
+
+  /** A site whose HTTP cache keeps answering with the old manifest. */
+  function site() {
+    const state = { deployed: false, inits: [] as (RequestInit | undefined)[] };
+    const fetchImpl = (async (_url: string, init?: RequestInit) => {
+      state.inits.push(init);
+      const fresh = init?.cache === "no-cache";
+      return { ok: true, status: 200, json: async () => (state.deployed && fresh ? after : before) };
+    }) as unknown as typeof fetch;
+    return { state, fetchImpl };
+  }
+
+  it("reads the new manifest past the cache and answers from the new files", async () => {
+    // file names carry the content: after a deploy the old ones are a 404
+    const { runner, calls } = scriptedRunner();
+    const { state, fetchImpl } = site();
+    const redeployed: QueryRunner = {
+      async query(sql, params, files) {
+        const old = files?.find((f) => f.startsWith("history-ab-"));
+        if (state.deployed && old) throw gone(old);
+        if (sql.includes("history-ef-")) return [{ symbol: "AIR.PA", period: "2026" }];
+        return runner.query(sql, params, files);
+      },
+    };
+    const client = createStaticClient({ runner: async () => redeployed, fetchImpl, baseUrl: "/" });
+    await client.screen("", null, 1, 10);
+    state.deployed = true;
+    const detail = await client.company("AIR.PA");
+    expect(detail?.periods).toEqual([{ symbol: "AIR.PA", period: "2026" }]);
+    expect(state.inits.map((i) => i?.cache)).toEqual([undefined, "no-cache"]);
+    // the schema is read again too: the new dataset may have other columns
+    await client.screen("", null, 1, 10);
+    expect(calls.filter((c) => c.sql.startsWith("DESCRIBE"))).toHaveLength(2);
+  });
+
+  it("starts for a visitor whose cached manifest names files that are gone", async () => {
+    const { runner } = scriptedRunner();
+    const { state, fetchImpl } = site();
+    state.deployed = true;
+    let boots = 0;
+    const client = createStaticClient({
+      runner: async () => {
+        boots += 1;
+        if (boots === 1) throw gone("latest-ab.parquet");
+        return runner;
+      },
+      fetchImpl,
+      baseUrl: "/",
+    });
+    expect((await client.screen("piotroski_f >= 7", null, 1, 10)).total).toBe(2);
+    expect((await client.manifest())?.browser?.latest).toBe("latest-ef.parquet");
+    expect(state.inits.map((i) => i?.cache)).toEqual([undefined, "no-cache"]);
+  });
+
+  it("reads the prices from the shard of the new dataset", async () => {
+    const { runner } = scriptedRunner();
+    const { state, fetchImpl } = site();
+    const redeployed: QueryRunner = {
+      async query(sql, params, files) {
+        if (state.deployed && files?.includes("prices-00.parquet")) throw gone("prices-00.parquet");
+        if (files?.includes("prices-00-ef.parquet")) return [{ date: "2026-12-22", close: 2 }];
+        return runner.query(sql, params, files);
+      },
+    };
+    const client = createStaticClient({ runner: async () => redeployed, fetchImpl, baseUrl: "/" });
+    await client.screen("", null, 1, 10);
+    state.deployed = true;
+    expect(await client.prices("AIR.PA")).toEqual([{ date: "2026-12-22", close: 2 }]);
+  });
+});
+
 describe("static client — failures are not cached", () => {
   it("a runner that failed to boot is retried on the next call", async () => {
     const { runner } = scriptedRunner();
@@ -390,12 +503,12 @@ describe("static client — failures are not cached", () => {
     expect((await client.screen("piotroski_f >= 7", null, 1, 10)).total).toBe(2);
   });
 
-  it("a DESCRIBE that failed once is retried", async () => {
+  it("a DESCRIBE that failed is retried", async () => {
     const { runner } = scriptedRunner();
     let describes = 0;
     const flaky: QueryRunner = {
       async query(sql, params) {
-        if (sql.startsWith("DESCRIBE") && ++describes === 1) throw new Error("range request failed");
+        if (sql.startsWith("DESCRIBE") && ++describes <= 2) throw new Error("range request failed");
         return runner.query(sql, params);
       },
     };
@@ -416,7 +529,8 @@ describe("static client — failures are not cached", () => {
       return files(url);
     }) as unknown as typeof fetch;
     const client = createStaticClient({ runner: async () => runner, fetchImpl, baseUrl: "/" });
-    expect(await client.manifest()).toBeNull();
+    // null means "not published", the banner would say so: a blip is an error
+    await expect(client.manifest()).rejects.toMatchObject({ kind: "network" });
     expect(await client.manifest()).not.toBeNull();
   });
 });

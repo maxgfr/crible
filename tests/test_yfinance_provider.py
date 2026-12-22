@@ -218,3 +218,105 @@ def test_a_price_refresh_keeps_the_crawled_quote_currency(tmp_path) -> None:
     row = build_snapshot(tmp_path, ["CCEP.L"]).iloc[-1]
     assert row["price_asof"] == "2026-10-12"
     assert row["market_cap"] == pytest.approx(68.10 / 0.85 * 456e6)
+
+
+# ------------------------------------------------- an outage is not an answer
+
+
+def _yahoo(monkeypatch, answer) -> None:
+    """yfinance's own code over a scripted transport: ``answer(url)`` returns
+    the JSON body or raises."""
+    import json
+    from types import SimpleNamespace
+
+    import yfinance.data
+
+    def get(self, url, *_, **__):
+        text = json.dumps(answer(url))
+        return SimpleNamespace(
+            text=text, json=lambda: json.loads(text), status_code=200, raise_for_status=lambda: None
+        )
+
+    monkeypatch.setattr(yfinance.data.YfData, "get", get)
+    monkeypatch.setattr(yfinance.data.YfData, "cache_get", get)
+    monkeypatch.setattr("yfinance.base.TickerBase._get_ticker_tz", lambda self, timeout: "America/New_York")
+
+
+_NO_CHART = {"chart": {"result": None, "error": {"code": "Not Found", "description": "No data found"}}}
+
+
+def _statement(url: str) -> dict:
+    kind = "annual" if "type=annual" in url else "quarterly"
+    field = (
+        "TotalRevenue"
+        if "TotalRevenue" in url
+        else "TotalAssets"
+        if "TotalAssets" in url
+        else "OperatingCashFlow"
+    )
+    values = [{"asOfDate": "2025-12-31", "reportedValue": {"raw": 100.0}}]
+    return {"timeseries": {"result": [{"meta": {}, "timestamp": [1767139200], kind + field: values}]}}
+
+
+def test_an_outage_is_not_a_company_without_statements(monkeypatch) -> None:
+    """Yahoo unreachable: every statement came back empty, the symbol got its
+    « nothing there » marker and was left alone for a quarter."""
+
+    def down(url):
+        raise ConnectionError("Network is unreachable")
+
+    _yahoo(monkeypatch, down)
+    with pytest.raises(ConnectionError):
+        YFinanceProvider().fetch_statements("AAPL")
+
+
+def test_one_statement_timing_out_is_not_a_missing_statement(monkeypatch) -> None:
+    def answer(url):
+        if "TotalAssets" in url:
+            raise TimeoutError("timed out")
+        return _statement(url) if "timeseries" in url else _NO_CHART
+
+    _yahoo(monkeypatch, answer)
+    with pytest.raises(TimeoutError):
+        YFinanceProvider().fetch_statements("AAPL")
+
+
+def test_a_company_yahoo_knows_nothing_about_is_still_an_answer(monkeypatch) -> None:
+    _yahoo(monkeypatch, lambda url: {"timeseries": {"result": []}} if "timeseries" in url else _NO_CHART)
+    result = YFinanceProvider().fetch_statements("DEAD")
+    assert result.statements == [] and result.prices is None
+
+
+def test_a_404_is_an_answer_too_and_a_502_is_not(monkeypatch) -> None:
+    """What Yahoo says to an unknown ticker, seen live on COUD.BE."""
+    from types import SimpleNamespace
+
+    class HTTPError(Exception):
+        def __init__(self, status: int) -> None:
+            super().__init__(f"HTTP Error {status}: ")
+            self.response = SimpleNamespace(status_code=status)
+
+    def answering(status: int):
+        def answer(url):
+            if "timeseries" in url:
+                return {"timeseries": {"result": []}}
+            raise HTTPError(status)
+
+        return answer
+
+    _yahoo(monkeypatch, answering(404))
+    assert YFinanceProvider().fetch_statements("COUD.BE").statements == []
+    _yahoo(monkeypatch, answering(502))
+    with pytest.raises(HTTPError):
+        YFinanceProvider().fetch_statements("COUD.BE")
+
+
+def test_statements_survive_a_failed_price_request(monkeypatch) -> None:
+    def answer(url):
+        if "timeseries" in url:
+            return _statement(url)
+        raise ConnectionError("reset")
+
+    _yahoo(monkeypatch, answer)
+    result = YFinanceProvider().fetch_statements("AAPL")
+    assert len(result.statements) == 6 and result.prices is None

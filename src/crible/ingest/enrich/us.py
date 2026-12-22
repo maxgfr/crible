@@ -10,6 +10,7 @@ from crible.ingest.enrich._base import (
     FSDS_MAX_AGE,
     _connect,
     config,
+    EDGAR_BULK_MAX_AGE,
     entry_error,
     log,
     seed_tasks_from_raw,
@@ -161,7 +162,10 @@ def run_edgar_cycle(limit: int = 5, client=None, ticker_map: dict[str, int] | No
                         int(cik),
                     )
             except Exception as exc:  # noqa: BLE001 — outage: record, resume next cycle
-                if entry_error(exc):
+                # the SEC answers 403 to a client it does not accept or that
+                # went too fast, never about one CIK: stamping it would call
+                # every issuer « fetched » for 90 days with nothing read
+                if entry_error(exc, refusals=(401, 403)):
                     # this CIK's own problem (no companyfacts, a broken body):
                     # stamp it and move on to the next one
                     log.warning("edgar: skipping %s (CIK %s): %s", symbol, cik, exc)
@@ -241,7 +245,13 @@ def run_edgar_bulk(
         update_heartbeat(edgar_unmatched=len(unmatched), edgar_resolved=len(resolved))
 
         archive = Path(zip_path) if zip_path is not None else data / "companyfacts.zip"
-        if not archive.exists():
+        # the kept copy is a cache, a caller's zip_path is not ours to replace
+        stale = (
+            zip_path is None
+            and archive.exists()
+            and time.time() - archive.stat().st_mtime > EDGAR_BULK_MAX_AGE
+        )
+        if not archive.exists() or (stale and download):
             if not download:
                 outcome["skipped"] = f"no bulk archive at {archive}"
                 return outcome
@@ -251,6 +261,8 @@ def run_edgar_bulk(
             except Exception as exc:  # noqa: BLE001
                 outcome["outage"] = f"companyfacts.zip download: {exc}"
                 log.warning("edgar bulk: %s", outcome["outage"])
+                # an old copy was ingested when it was new; reading it again
+                # would stamp every issuer as fetched today
                 return outcome
 
         by_cik = symbols_by_cik(resolved)

@@ -358,6 +358,7 @@ DIO = 365 · average_inventory / cost_of_goods_sold
 DSO = 365 · average_accounts_receivable / revenue
 DPO = 365 · average_accounts_payable / cost_of_goods_sold
 cash_conversion_cycle = DIO + DSO − DPO          operating_cycle = DIO + DSO
+receivables_turnover = revenue / average_accounts_receivable = 365 / DSO
 ```
 
 **EN** — How many days cash is trapped in the working-capital loop: inventory sits, customers
@@ -715,8 +716,9 @@ recompute ships them):
   the ECB cross rate; a minor-unit quote (GBp/GBX pence, ZAc, ILA) is always taken to its major
   unit. No rate → the price-based columns are `NaN` (`reporting_currency` records the currency
   used). Listings crawled before this change carry no currency until their next crawl.
-- **TTM**: the source (audited 10-Q or scraped) whose last quarter is the most recent wins; a
-  window ending more than 200 days before the price date is dropped.
+- **TTM**: the source (audited 10-Q or scraped) whose last quarter is the most recent wins; once
+  the annual report is out, the fiscal year replaces an older window (a 10-K has no separate
+  fourth quarter); a window ending more than 200 days before the price date is dropped.
 - **Prices that cannot apply are not applied.** A latest fiscal period ending more than 550
   days before the price date gets no price-based column (a 2015 year at today's close is no
   P/E). A split after the period end (crawled bars' `Stock Splits`, the dump's split events)
@@ -777,7 +779,8 @@ en 10 (un recalcul complet les applique) :
   (`reporting_currency` indique la devise utilisée). Les valeurs crawlées avant ce changement
   n'ont pas de devise avant leur prochain crawl.
 - **TTM** : la source (10-Q audité ou scrapé) dont le dernier trimestre est le plus récent
-  l'emporte ; une fenêtre close plus de 200 jours avant la date du prix est écartée.
+  l'emporte ; dès le rapport annuel publié, l'exercice remplace une fenêtre plus ancienne (un
+  10-K n'a pas de quatrième trimestre isolé) ; une fenêtre close plus de 200 jours avant la date du prix est écartée.
 - **Un prix qui ne peut pas s'appliquer n'est pas appliqué.** Une dernière période close plus
   de 550 jours avant la date du prix ne reçoit aucune colonne dépendant du prix. Une division
   d'actions après la clôture (colonne `Stock Splits` des barres crawlées, événements du dump)

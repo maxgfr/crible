@@ -1142,6 +1142,23 @@ def test_fr003_compute_ratios_column_set_is_pinned() -> None:
     ]
 
 
+def test_fr003_receivables_turn_over_as_many_times_as_the_sales_cover_them() -> None:
+    """Published as receivables / sales, the inverse: Apple's receivables
+    « turned over » 0.09 times a year next to a DSO of 32 days."""
+    from crible.compute.ratios import compute_ratios
+
+    canonical = canonical_from(
+        {
+            "income": {"TotalRevenue": [900.0, 1000.0], "CostOfRevenue": [500.0, 600.0]},
+            "balance": {"AccountsReceivable": [80.0, 120.0]},
+        },
+        ["2024-12-31", "2025-12-31"],
+    )
+    row = compute_ratios(canonical).loc["2025-12-31"]
+    assert row["receivables_turnover"] == pytest.approx(1000 / 100)
+    assert row["receivables_turnover"] == pytest.approx(365 / row["days_of_sales_outstanding"])
+
+
 def test_fr003_capex_ratios_read_capex_as_a_magnitude() -> None:
     from crible.compute.ratios import compute_ratios
 
@@ -1716,6 +1733,56 @@ def test_derivatives_need_a_four_letter_base() -> None:
         *("DAVE", "DAVEW", "TDGM", "TDGMW", "ABCD", "ABCDU"),
     }
     assert derivative_listings(universe) == {"DAVEW", "TDGMW", "ABCDU"}
+
+
+@pytest.mark.parametrize("symbol", ["JPM-PD", "ENB-PA.TO"])
+def test_a_preferred_share_is_not_priced_as_the_common(symbol) -> None:
+    """JPM-PD: $24.6 over JPMorgan's $20 of earnings per COMMON share, a
+    published P/E of 1.0 (JPM itself: 14.9)."""
+    frames = {
+        ("income", "annual"): income_frame({"TotalRevenue": [182.4], "NetIncome": [57.0]}, ["2025-12-31"]),
+        ("balance", "annual"): income_frame(
+            {"StockholdersEquity": [362.4], "OrdinarySharesNumber": [2.7]}, ["2025-12-31"]
+        ),
+    }
+
+    def row(ticker: str) -> pd.Series:
+        return build_symbol_snapshot(
+            ticker, frames, price_quote=(24.6, "2026-02-13"), quote_features={"return_6m": 0.02}
+        ).iloc[-1]
+
+    common, preferred = row("JPM"), row(symbol)
+    priced = ["market_cap", "price_to_book_ratio"]
+    assert common[priced].notna().all() and preferred[priced].isna().all()
+    # the company's own figures and the line's own momentum stay
+    assert preferred["net_income"] == 57.0 and preferred["return_6m"] == 0.02
+    assert set(common.index) == set(preferred.index)
+
+
+@pytest.mark.parametrize(
+    "symbol",
+    ["JPM-PD", "ENB-PA.TO", "BN-PFM.TO", "PVF-PV.V", "BTC-PA.CN"]
+    + ["CORE-PREF.ST", "NP3-PREF.ST", "BESQAB-PREF-B.ST", "CPHCAP-PREF32.CO"]
+    # New York writes a company's only series without a letter: ETI-P is
+    # « Entergy Texas Inc 5.375% Series », published at a P/E of 2.9
+    + ["ETI-P", "PUK-P"],
+)
+def test_every_spelling_of_a_preferred_share(symbol) -> None:
+    from crible.compute.snapshot import is_preferred
+
+    assert is_preferred(symbol)
+
+
+@pytest.mark.parametrize(
+    "symbol",
+    # capital pool companies on the TSX Venture, and companies' own letter
+    ["HCO-P.V", "R-P.V", "GRF-P.MC", "EM-P.AQ"]
+    + ["BRK-B", "PBR-A", "SPG", "REI-UN.TO", "PREF", "CORE-B.ST", "PFD.L", "SBB-D.ST", "P-P.V", "BBD-B.TO"],
+)
+def test_other_listings_are_not_preferred_shares(symbol) -> None:
+    from crible.compute.snapshot import is_preferred
+
+    assert not is_preferred(symbol)
 
 
 def test_derivatives_spelled_with_a_separator() -> None:

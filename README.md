@@ -154,6 +154,8 @@ uv run crible bootstrap                      # data/ restored from the published
 uv run crible screen "piotroski_f >= 7"     # rows, right now — no crawl needed
 ```
 
+It downloads 2 GB and unpacks 4.5 GB, in the data directory: 7 GB free are checked first.
+
 The normal ingest loop then extends the dataset from wherever the bootstrap left it.
 
 **Keeping the data fresh** — pick one:

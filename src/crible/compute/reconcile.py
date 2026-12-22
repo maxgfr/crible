@@ -12,6 +12,8 @@ from dataclasses import dataclass, field
 
 import pandas as pd
 
+from crible.compute.canonical import same_fiscal_year
+
 log = logging.getLogger("crible.compute.reconcile")
 
 DISCREPANCY_THRESHOLD = 0.05
@@ -24,10 +26,10 @@ def align_periods(audited: pd.DataFrame, scraped_index: pd.Index) -> pd.DataFram
     ("2024"), EDGAR and yfinance by end date ("2024-09-28" vs "2024-09-30") —
     and ``reconcile`` skips audited periods absent from the scraped index, so
     without alignment the audited layer never overrides anything. Matching is
-    by the 4-digit year prefix; an audited period is left untouched when it
-    already matches, when the year is ambiguous (several scraped periods),
-    when the target label is already taken, or when SEVERAL audited periods
-    would claim it — conservative by design.
+    ``same_fiscal_year``; an audited period is left untouched when it already
+    matches, when it is ambiguous (several scraped periods), when the target
+    label is already taken, or when SEVERAL audited periods would claim it —
+    conservative by design.
 
     That last guard is the mirror of the ambiguous-year one: an audited frame
     carrying two annual labels inside one fiscal year (an amended filing under
@@ -38,15 +40,14 @@ def align_periods(audited: pd.DataFrame, scraped_index: pd.Index) -> pd.DataFram
     on the 2026-07-29 nightly. Ambiguity in EITHER direction means no rename.
     """
     scraped_labels = {str(label) for label in scraped_index}
-    by_year: dict[str, list[str]] = {}
-    for label in scraped_labels:
-        by_year.setdefault(label[:4], []).append(label)
     audited_labels = {str(label) for label in audited.index}
     claims: dict[str, list] = {}  # scraped target → audited labels claiming it
     for label in audited.index:
         text = str(label)
-        candidates = by_year.get(text[:4], [])
-        if text in scraped_labels or len(candidates) != 1:
+        if text in scraped_labels:
+            continue
+        candidates = [scraped for scraped in scraped_labels if same_fiscal_year(text, scraped)]
+        if len(candidates) != 1:
             continue
         target = candidates[0]
         if target not in audited_labels:

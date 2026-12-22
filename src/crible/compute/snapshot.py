@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import contextlib
 import logging
+import re
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -21,6 +22,7 @@ from crible.compute.canonical import (
     CANONICAL_FIELDS,
     OUTFLOW_FIELDS,
     build_canonical,
+    drop_partial_periods,
     price_shares,
     yoy_growth,
 )
@@ -104,6 +106,8 @@ def build_symbol_snapshot(
     if price is not None and price_asof and _stale_period(canonical.index[-1], price_asof):
         # a 2015 fiscal year priced at today's close is no P/E at all
         price = pd.Series(float("nan"), index=price.index)
+    if price is not None and is_preferred(symbol):
+        price = pd.Series(float("nan"), index=price.index)
     reporting = currency[1] if currency else None
     if price is not None and currency:
         factor = price_factor(*currency)
@@ -144,7 +148,9 @@ def _merge_audited(
     if audited.empty:
         return canonical, {}
     result = reconcile(canonical, align_periods(audited, canonical.index), symbol=symbol)
-    return result.merged, result.audited_fields
+    # again on the union: a source with no flow of its own kept all its dates
+    merged = drop_partial_periods(result.merged)
+    return merged, {p: f for p, f in result.audited_fields.items() if p in merged.index}
 
 
 def _fill_features(primary: dict, fallback: dict | None) -> dict:
@@ -335,7 +341,7 @@ def _overlay_latest(
     last = len(out) - 1
     for col in MOMENTUM_COLUMNS:
         out.iloc[last, out.columns.get_loc(col)] = features.get(col, float("nan"))
-    ttm = select_ttm(audited_frames, frames, price_asof)
+    ttm = select_ttm(audited_frames, frames, price_asof, annual=canonical)
     latest_price = price.iloc[-1] if price is not None else float("nan")
     latest_shares = price_shares(canonical).iloc[-1]
     market_cap_latest = (
@@ -548,6 +554,22 @@ def derivative_listings(universe: set[str]) -> set[str]:
                 out.add(symbol)
                 break
     return out
+
+
+# Yahoo's spellings of a preferred series: JPM-PD in New York (ETI-P when the
+# company has only one), ENB-PA.TO, BN-PFM.TO, PVF-PV.V and BTC-PA.CN in Canada,
+# CORE-PREF.ST and CPHCAP-PREF32.CO in the Nordics. Elsewhere a bare « -P »
+# belongs to the company: a capital pool on the TSX Venture (HCO-P.V), a share
+# class in Madrid (GRF-P.MC).
+_PREFERRED = re.compile(r"[A-Z0-9]+-P(|F?[A-Z](\.(TO|V|CN))?|REF(\d+|-[A-Z])?\.(ST|CO))")
+
+
+def is_preferred(symbol: str) -> bool:
+    """A preferred share: Yahoo serves it the company's statements, but its
+    $25 par price says nothing about the common equity those describe —
+    JPM-PD had a P/E of 1.0 and a value rank of 98.5, a tenth of the US
+    screens « P/E < 6 » were such lines. The row stays, without a price."""
+    return _PREFERRED.fullmatch(symbol) is not None
 
 
 def _universe_symbols(data_dir: Path | str) -> set[str]:
@@ -960,7 +982,11 @@ BASE_REFERENCE_NAME = "base-reference.parquet"
 #     gross_margin_stability, net_cash_to_market_cap, ev_to_fcf; values:
 #     Ohlson's size term in millions, net_debt_to_ebitda without a price,
 #     split de-duplication across sources, the newest positive close
-ENGINE_SCHEMA_VERSION = 13
+# 14: values only — one row per fiscal year (52/53-week year ends, stray dates)
+# 15: values only — receivables_turnover the right way up (sales / receivables)
+# 16: values only — no price-based figure on a preferred share
+# 17: values only — a fiscal year newer than the last four quarters is the TTM
+ENGINE_SCHEMA_VERSION = 17
 
 
 def publish_incremental(

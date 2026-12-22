@@ -29,6 +29,13 @@ describe("CoverageBanner", () => {
     expect(rtl.getByRole("note")).toHaveTextContent("2026-11-");
   });
 
+  it("says nothing when the manifest could not be downloaded", async () => {
+    manifestMock.mockRejectedValue(new Error("network down"));
+    const { container } = render(<CoverageBanner />);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(container).toBeEmptyDOMElement(); // not « Dataset not published yet »
+  });
+
   it("a manifest missing its date or counts still renders, never throws", async () => {
     // new Date(undefined * 1000).toISOString() threw a RangeError, and the
     // banner sits at the top of the app: the whole screener went down

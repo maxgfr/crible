@@ -4,6 +4,7 @@
 // self-hosted bundle is byte-for-byte unaffected.
 
 import { apiClient } from "./api-client";
+import { EngineError } from "./types";
 import type {
   CompanyDetail,
   CsvExport,
@@ -27,7 +28,14 @@ function getClient(): Promise<DataClient> {
   if (clientPromise === null) {
     clientPromise =
       import.meta.env.VITE_DATA_MODE === "static"
-        ? import("./static-client").then((m) => m.createStaticClient())
+        ? import("./static-client").then(
+            (m) => m.createStaticClient(),
+            (err: unknown) => {
+              // a chunk that failed to download is asked for again next call
+              clientPromise = null;
+              throw new EngineError("network", String(err));
+            },
+          )
         : Promise.resolve(apiClient);
   }
   return clientPromise;
@@ -91,7 +99,11 @@ export async function requestFetch(symbol: string) {
   return (await getClient()).requestFetch(symbol);
 }
 
-export { DslApiError } from "./types";
+export async function restart(): Promise<void> {
+  (await getClient()).restart?.();
+}
+
+export { DslApiError, EngineError } from "./types";
 export type {
   CompanyDetail,
   CsvExport,

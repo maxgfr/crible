@@ -13,6 +13,7 @@ range-request friendly and every shard clears GitHub's 100 MB file wall.
 
 from __future__ import annotations
 
+import hashlib
 from pathlib import Path
 
 import pandas as pd
@@ -38,6 +39,14 @@ SOURCE_PRIORITY = {"yfinance": 0, "defeatbeta": 1, "stooq": 2, "huggingface": 3}
 SHARD_PATTERN = "prices-*.parquet"
 MAX_SHARD_BYTES = 95 * 1024 * 1024  # git refuses files >100 MB — fail early
 SHARD_ROW_GROUP = 50_000  # small row groups keep WASM range requests small
+
+
+def content_id(path: Path) -> str:
+    """What a published file is named after when a page reads it by range: a
+    page opened before a deploy then gets a 404 and starts over, never the
+    byte ranges of two versions."""
+    with path.open("rb") as handle:
+        return hashlib.file_digest(handle, "sha256").hexdigest()[:12]
 
 
 class ShardSizeError(RuntimeError):
@@ -206,7 +215,7 @@ def export_price_shards(
     series = series.set_index("symbol", drop=False)
     shards = []
     for index, symbols in enumerate(batches):
-        file = out / f"prices-{index:02d}.parquet"
+        file = out / f"prices-{index:02d}.parquet"  # named after its content below
         part = series.loc[symbols].reset_index(drop=True)
         part["date"] = part["date"].dt.date
         part.to_parquet(file, index=False, row_group_size=SHARD_ROW_GROUP)
@@ -216,6 +225,7 @@ def export_price_shards(
                 f"{file.name} is {size} bytes (> {MAX_SHARD_BYTES}) — lower"
                 " max_rows_per_shard before this hits GitHub's 100 MB wall"
             )
+        file = file.rename(out / f"prices-{index:02d}-{content_id(file)}.parquet")
         shards.append(
             {
                 "file": file.name,

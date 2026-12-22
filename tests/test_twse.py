@@ -72,6 +72,20 @@ def test_frames_pin_the_ground_rules() -> None:
     assert frames_from_reports(income, balance, "9999") == {}
 
 
+def test_net_income_is_the_parents_share_as_equity_is() -> None:
+    """Far Eastern New Century (1402), third quarter of 2026: 7.6 of its 16.6
+    billion belong to other shareholders. Read here as a fourth quarter."""
+    row = _income_row(code="1402", net="16645058.00")
+    row["淨利（淨損）歸屬於母公司業主"] = "9014600.00"
+    row["淨利（淨損）歸屬於非控制權益"] = "7630458.00"
+    annual = frames_from_reports([row], [], "1402")[("income", "annual")]
+    assert annual.iloc[-1]["NetIncome"] == 9_014_600e3
+
+    row["淨利（淨損）歸屬於母公司業主"] = ""  # no minority: the split is left blank
+    annual = frames_from_reports([row], [], "1402")[("income", "annual")]
+    assert annual.iloc[-1]["NetIncome"] == 16_645_058e3
+
+
 class _JsonHttp:
     def __init__(self, by_url: dict[str, list]) -> None:
         self.by_url = by_url

@@ -4,8 +4,16 @@ extraction, and never clobbering an existing layer without --force."""
 
 from __future__ import annotations
 
+import errno
 import io
+import os
+import shutil
+import signal
+import subprocess
+import sys
 import tarfile
+import textwrap
+from pathlib import Path
 
 import pandas as pd
 import pytest
@@ -69,6 +77,7 @@ class FakeResponse:
 
     def __init__(self, status_code: int, body: bytes = b"", chunk: int = 1 << 16) -> None:
         self.status_code = status_code
+        self.headers = {"content-length": str(len(body))}
         self._body = body
         self._chunk = chunk
 
@@ -241,3 +250,135 @@ def test_bootstrap_keeps_the_archived_mtimes(tmp_path) -> None:
         _extract_data_layer(archive, tmp_path)
     assert (tmp_path / "prices-latest.parquet").stat().st_mtime == 1_900_000_000
     assert (tmp_path / "snapshot" / "base.parquet").stat().st_mtime == 2_000_000_000
+
+
+# ------------------------------------------------------------ the user's disk
+
+
+def _staged(root: Path) -> list[str]:
+    return sorted(p.name for p in root.rglob(".crible-bootstrap-*"))
+
+
+def test_bootstrap_checks_the_free_space_before_downloading(tmp_path, monkeypatch) -> None:
+    """The archive and the files unpacked from it are on disk together, more
+    than three times the size of the download: say so before it starts."""
+    usage = shutil.disk_usage(tmp_path)
+    monkeypatch.setattr(
+        "crible.bootstrap.shutil.disk_usage", lambda path: usage._replace(free=3 * len(RELEASE_TAR))
+    )
+    response = FakeResponse(200, RELEASE_TAR)
+    monkeypatch.setattr(response, "iter_bytes", lambda size=0: pytest.fail("downloaded without room for it"))
+    with pytest.raises(BootstrapError, match="not enough disk space"):
+        bootstrap_data(tmp_path / "data", repo=REPO, http=FakeHttp({release_asset_url(REPO): response}))
+    assert not (tmp_path / "data").exists()
+
+
+@pytest.mark.parametrize("stage", ["download", "unpack"])
+def test_bootstrap_says_that_the_disk_is_full(tmp_path, monkeypatch, stage) -> None:
+    """It read « no published dataset found » (download) or ended in a
+    traceback (unpack)."""
+
+    def full(*_, **__):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    response = FakeResponse(200, RELEASE_TAR)
+    if stage == "download":
+        monkeypatch.setattr(response, "iter_bytes", full)
+    else:
+        monkeypatch.setattr("crible.bootstrap.shutil.copyfileobj", full)
+    with pytest.raises(BootstrapError, match="is full"):
+        bootstrap_data(tmp_path / "data", repo=REPO, http=FakeHttp({release_asset_url(REPO): response}))
+    assert not (tmp_path / "data").exists()
+
+
+def test_bootstrap_tells_a_refusal_from_a_dataset_that_does_not_exist(tmp_path) -> None:
+    http = FakeHttp({release_asset_url(REPO): FakeResponse(503)})
+    with pytest.raises(BootstrapError, match="could not be downloaded — HTTP 503"):
+        bootstrap_data(tmp_path / "data", repo=REPO, http=http)
+
+
+def test_bootstrap_refuses_a_truncated_archive(tmp_path) -> None:
+    http = FakeHttp({release_asset_url(REPO): FakeResponse(200, RELEASE_TAR[: len(RELEASE_TAR) // 2])})
+    with pytest.raises(BootstrapError, match="unreadable archive"):
+        bootstrap_data(tmp_path / "data", repo=REPO, http=http)
+    assert not (tmp_path / "data").exists()
+
+
+def test_bootstrap_works_on_the_disk_of_the_dataset(tmp_path, monkeypatch) -> None:
+    """The system temp directory is often a RAM disk, and never the one the
+    user chose with --data-dir."""
+    elsewhere = tmp_path / "tmp"
+    elsewhere.mkdir()
+    monkeypatch.setattr("tempfile.tempdir", str(elsewhere))
+    seen: list[list[str]] = []
+    response = FakeResponse(200, RELEASE_TAR)
+    body = response.iter_bytes
+
+    def watched(size: int = 0):
+        seen.append(_staged(tmp_path / "data"))
+        assert list(elsewhere.iterdir()) == []
+        yield from body(size)
+
+    monkeypatch.setattr(response, "iter_bytes", watched)
+    bootstrap_data(tmp_path / "data", repo=REPO, http=FakeHttp({release_asset_url(REPO): response}))
+    assert len(seen[0]) == 1
+    assert _staged(tmp_path) == []  # and nothing stays
+
+
+def test_bootstrap_removes_what_a_killed_run_left(tmp_path) -> None:
+    fcntl = pytest.importorskip("fcntl")
+    data_dir = tmp_path / "data"
+    abandoned, running = data_dir / ".crible-bootstrap-dead", data_dir / ".crible-bootstrap-live"
+    for directory in (abandoned, running):
+        directory.mkdir(parents=True)
+        (directory / "archive.tar.gz").write_bytes(b"half")
+    handle = os.open(running, os.O_RDONLY)
+    try:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        bootstrap_data(
+            data_dir, repo=REPO, http=FakeHttp({release_asset_url(REPO): FakeResponse(200, RELEASE_TAR)})
+        )
+        assert _staged(data_dir) == [running.name]  # another bootstrap still works there
+    finally:
+        os.close(handle)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals")
+@pytest.mark.parametrize("sent", [signal.SIGTERM, signal.SIGINT])
+def test_bootstrap_stopped_by_its_caller_leaves_nothing(tmp_path, sent) -> None:
+    """A tool that runs `crible bootstrap` under a timeout stopped it after six
+    minutes, and 1.6 GB stayed in the temp directory."""
+    script = textwrap.dedent("""
+        import signal, sys, time
+        import httpx
+        from crible.cli import app
+
+        # a test run started in the background of a script has Ctrl-C ignored
+        signal.signal(signal.SIGINT, signal.default_int_handler)
+
+        def slow():
+            yield b"x"
+            print("downloading", flush=True)
+            time.sleep(60)
+
+        class Client(httpx.Client):
+            def __init__(self, **options):
+                super().__init__(transport=httpx.MockTransport(lambda request: httpx.Response(200, content=slow())))
+
+        httpx.Client = Client
+        app(["--data-dir", sys.argv[1], "bootstrap"])
+    """)
+    process = subprocess.Popen(
+        [sys.executable, "-c", script, str(tmp_path / "data")],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        env={**os.environ, "TMPDIR": str(tmp_path)},
+    )
+    assert process.stdout is not None
+    assert process.stdout.readline().strip() == "downloading"
+    assert len(_staged(tmp_path)) == 1
+    process.send_signal(sent)
+    process.communicate(timeout=30)
+    assert process.returncode not in (0, None)
+    assert list(tmp_path.iterdir()) == []

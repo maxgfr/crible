@@ -1171,6 +1171,20 @@ table.inventory td.note {
   border-bottom: 1px solid color-mix(in srgb, var(--color-muted) 25%, transparent);
 }
 
+/* the first load failed or stalls: the reason and a way out, above the grid */
+.load-failure {
+  padding: var(--space-2) var(--space-3);
+  max-width: 72ch;
+  line-height: 1.55;
+}
+
+.load-failure details {
+  margin-top: var(--space-2);
+  color: var(--color-muted);
+  font-size: var(--scale-small);
+  overflow-wrap: anywhere;
+}
+
 .coverage-banner a {
   color: var(--color-primary);
 }

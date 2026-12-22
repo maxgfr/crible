@@ -10,11 +10,15 @@ normal ingest loop.
 
 from __future__ import annotations
 
+import errno
 import logging
 import os
 import shutil
 import tarfile
 import tempfile
+import zlib
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
@@ -25,6 +29,10 @@ DATA_ASSET_NAME = "crible-data.tar.gz"
 # the archive is ~1.3 GB today; anything past this is not the dataset and
 # must not be allowed to fill the disk
 MAX_ARCHIVE_BYTES = 16 * 1024**3
+STAGING_PREFIX = ".crible-bootstrap-"
+# room needed per archive byte while the archive and the files unpacked from it
+# are both on disk: 1.94 GB and 4.5 GB on 2026-12-22, plus a margin
+ROOM_PER_ARCHIVE_BYTE = 3.5
 
 
 class BootstrapError(RuntimeError):
@@ -104,15 +112,78 @@ def _has_data(data_dir: Path) -> bool:
     return (data_dir / "universe.parquet").exists() or (data_dir / "snapshot").exists()
 
 
-def _move_into(staging: Path, data_dir: Path) -> None:
+@contextmanager
+def _staging(data_dir: Path) -> Iterator[Path]:
+    """A work directory inside data_dir: the disk with the room for a dataset
+    is the one it is going to, not the system's temp directory (often a RAM
+    disk). It always goes away — a killed run cannot do that itself, so the
+    next one does: a lock the OS drops with its process tells the abandoned
+    ones from a bootstrap still running."""
+    created = not data_dir.exists()
     data_dir.mkdir(parents=True, exist_ok=True)
-    for entry in staging.iterdir():
+    try:
+        import fcntl
+    except ImportError:  # no advisory locks on this platform: sweep nothing
+        fcntl = None
+    try:
+        for leftover in list(data_dir.glob(f"{STAGING_PREFIX}*")) if fcntl else ():
+            try:
+                handle = os.open(leftover, os.O_RDONLY)
+            except OSError:
+                continue  # just removed by its own run, or another user's
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                continue  # in use, or no locks on this filesystem
+            else:
+                log.info("bootstrap: removing %s, left by an interrupted run", leftover)
+                shutil.rmtree(leftover, ignore_errors=True)
+            finally:
+                os.close(handle)
+        with tempfile.TemporaryDirectory(prefix=STAGING_PREFIX, dir=data_dir) as tmp:
+            handle = os.open(tmp, os.O_RDONLY) if fcntl else None
+            try:
+                if fcntl and handle is not None:
+                    try:
+                        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    except OSError as exc:
+                        log.warning("bootstrap: no file lock on %s (%s)", data_dir, exc)
+                yield Path(tmp)
+            finally:
+                if handle is not None:
+                    os.close(handle)
+    finally:
+        if created and not any(data_dir.iterdir()):
+            data_dir.rmdir()
+
+
+def _gb(size: float) -> str:
+    return f"{size / 1e9:.1f} GB"
+
+
+def _check_room(data_dir: Path, archive_bytes: int) -> None:
+    needed, free = archive_bytes * ROOM_PER_ARCHIVE_BYTE, shutil.disk_usage(data_dir).free
+    if needed > free:
+        raise BootstrapError(
+            f"not enough disk space in {data_dir}: about {_gb(needed)} needed to unpack"
+            f" the dataset, {_gb(free)} free — nothing was downloaded"
+        )
+
+
+def _disk_full(data_dir: Path) -> BootstrapError:
+    return BootstrapError(f"the disk of {data_dir} is full — free some space and run the bootstrap again")
+
+
+def _move_into(staging: Path, data_dir: Path) -> None:
+    """Renames only — deleting 100k raw files takes long enough to be stopped
+    in the middle; what was replaced goes away with the staging directory."""
+    replaced = staging.parent / "replaced"
+    replaced.mkdir()
+    for entry in list(staging.iterdir()):
         target = data_dir / entry.name
-        if target.is_dir() and not target.is_symlink():
-            shutil.rmtree(target)
-        elif target.exists():
-            target.unlink()
-        shutil.move(str(entry), str(target))
+        if os.path.lexists(target):
+            os.rename(target, replaced / entry.name)
+        os.rename(entry, target)
 
 
 def bootstrap_data(
@@ -150,8 +221,8 @@ def bootstrap_data(
 def _download_and_extract(data_dir: Path, repo: str, http) -> BootstrapDataReport:
 
     url = release_asset_url(repo)
-    with tempfile.TemporaryDirectory(prefix=".crible-bootstrap-") as tmp:
-        archive_path = Path(tmp) / "archive.tar.gz"
+    with _staging(data_dir) as tmp:
+        archive_path = tmp / "archive.tar.gz"
         try:
             # stream the (multi-hundred-MB) archive to disk — never buffer
             # it whole in memory (OOM on a small self-hosted host, F13)
@@ -162,6 +233,7 @@ def _download_and_extract(data_dir: Path, repo: str, http) -> BootstrapDataRepor
                         f" — the {DATA_RELEASE_TAG} release is not published yet ({url})"
                     )
                 response.raise_for_status()
+                _check_room(data_dir, int(response.headers.get("content-length") or 0))
                 written = 0
                 with open(archive_path, "wb") as out:
                     for chunk in response.iter_bytes(1 << 20):
@@ -175,13 +247,19 @@ def _download_and_extract(data_dir: Path, repo: str, http) -> BootstrapDataRepor
         except BootstrapError:
             raise
         except Exception as exc:  # noqa: BLE001 — network/HTTP failures surface as one error
-            raise BootstrapError(f"no published dataset found for {repo} — {exc}") from exc
-        staging = Path(tmp) / "data"
+            if isinstance(exc, OSError) and exc.errno == errno.ENOSPC:
+                raise _disk_full(data_dir) from exc
+            raise BootstrapError(f"the published dataset could not be downloaded — {exc} ({url})") from exc
+        staging = tmp / "data"
         staging.mkdir()
         try:
             with tarfile.open(name=archive_path, mode="r:gz") as archive:
                 files = _extract_data_layer(archive, staging)
-        except tarfile.TarError as exc:
+        except OSError as exc:
+            if exc.errno == errno.ENOSPC:
+                raise _disk_full(data_dir) from exc
+            raise BootstrapError(f"the published dataset could not be unpacked — {exc}") from exc
+        except (tarfile.TarError, EOFError, zlib.error) as exc:
             raise BootstrapError(
                 f"no published dataset found for {repo} — unreadable archive: {exc}"
             ) from exc

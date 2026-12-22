@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import signal
 import sys
 from pathlib import Path
 
@@ -61,10 +62,12 @@ def _resolve_query(query: str | None, preset: str | None) -> str:
 
 @app.command()
 def screen(
-    query: str = typer.Argument(None, help="Filter DSL, e.g. \"roe > 15 AND country IN ('FR','DE')\""),
+    query: str = typer.Argument(
+        None, help="Filter DSL, e.g. \"return_on_equity > 0.15 AND country IN ('FR','DE')\""
+    ),
     preset: str = typer.Option(None, "--preset", help="Run a named preset instead of a query"),
     fmt: str = typer.Option("table", "--format", help="table | csv | json"),
-    sort: str = typer.Option(None, "--sort", help="e.g. -roe or country,-piotroski_f"),
+    sort: str = typer.Option(None, "--sort", help="e.g. -return_on_equity or country,-piotroski_f"),
     limit: int = typer.Option(50, "--limit", min=0, help="Rows to print (0 = count only)"),
     offset: int = typer.Option(0, "--offset", min=0),
 ) -> None:
@@ -290,7 +293,10 @@ def ingest(
     if once:
         targeted = [s.strip() for s in symbols.split(",") if s.strip()] or None
         outcome = run_once(limit=limit, symbols=targeted)
-        typer.echo(f"crawled: {len(outcome.fetched)} ok, {len(outcome.failed)} failed")
+        stopped = f", stopped: {outcome.aborted}" if outcome.aborted else ""
+        typer.echo(f"crawled: {len(outcome.fetched)} ok, {len(outcome.failed)} failed{stopped}")
+        if not outcome.fetched and (outcome.failed or outcome.aborted):
+            _fail("nothing was crawled — the source refused or failed every request (see the log)")
     if loop:
         run_loop()
     if not (bootstrap or once or loop or fetch_gleif):
@@ -306,10 +312,15 @@ def bootstrap(
     from crible import config
     from crible.bootstrap import BootstrapError, bootstrap_data
 
+    # a caller's timeout ends the process with SIGTERM: unwind like Ctrl-C
+    # does, so that the gigabytes being unpacked are removed
+    previous = signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
     try:
         report = bootstrap_data(config.data_dir(), repo=repo, force=force)
     except BootstrapError as exc:
         _fail(str(exc))
+    finally:
+        signal.signal(signal.SIGTERM, previous)
     typer.echo(f"bootstrapped {report.files} files from the {report.source} into {config.data_dir()}")
     # the release carries no reference data: without the ECB rates and the
     # filers' statement currencies a local compute drops every *_eur column
