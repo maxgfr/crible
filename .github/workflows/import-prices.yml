@@ -54,14 +54,13 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      # --retry-all-errors so --retry also covers the HTTP 404 window a
-      # concurrent `gh release upload --clobber` opens (see crawl-marathon.yml)
+      # any failure stops the job: there is nothing to import prices into
       - name: Restore last-good data from the data-latest release
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          curl -fsSL --retry 5 --retry-all-errors --retry-delay 15 \
-            -o /tmp/crible-data.tar.gz \
-            "https://github.com/${{ github.repository }}/releases/download/data-latest/crible-data.tar.gz"
-          tar -xzf /tmp/crible-data.tar.gz
+          bash scripts/download-data-asset.sh crible-data.tar.gz "$RUNNER_TEMP/crible-data.tar.gz"
+          tar -xzf "$RUNNER_TEMP/crible-data.tar.gz"
 
       # ddddocr (the captcha OCR) pulls opencv-python (not headless) → needs libGL.
       - name: Install the OpenGL runtime opencv needs

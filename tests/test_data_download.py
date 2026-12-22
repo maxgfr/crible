@@ -8,6 +8,8 @@ import io
 import json
 import os
 import shutil
+import socketserver
+import ssl
 import subprocess
 import tarfile
 import threading
@@ -198,3 +200,111 @@ def test_a_failed_download_leaves_no_file(github, tmp_path) -> None:
     done = _run(["bash", str(ROOT / SCRIPT), "site-data.tar.gz", str(target)], github(["cut"]).url, tmp_path)
     assert done.returncode == 1
     assert not target.exists() and not target.with_name("asset.part").exists()
+
+
+@pytest.fixture(scope="module")
+def certificate(tmp_path_factory) -> tuple[Path, Path]:
+    if not shutil.which("openssl"):
+        pytest.skip("needs openssl")
+    folder = tmp_path_factory.mktemp("tls")
+    key, cert = folder / "key.pem", folder / "cert.pem"
+    subprocess.run(
+        ["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=127.0.0.1"]
+        + ["-addext", "subjectAltName=IP:127.0.0.1", "-keyout", str(key), "-out", str(cert)],
+        check=True,
+        capture_output=True,
+    )
+    return key, cert
+
+
+@pytest.fixture
+def http2(certificate):
+    """A GitHub whose HTTP/2 resets every stream with PROTOCOL_ERROR, and whose
+    HTTP/1.1 answers `status`. `seen`: protocol and connection of each request."""
+    servers = []
+
+    def start(status: int):
+        seen: list[tuple[str, int]] = []
+        key, cert = certificate
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(cert, key)
+        context.set_alpn_protocols(["h2", "http/1.1"])
+
+        class Handler(socketserver.StreamRequestHandler):
+            def handle(self) -> None:
+                connection = self.client_address[1]
+                if self.request.selected_alpn_protocol() != "h2":
+                    while self.rfile.readline().strip():
+                        pass
+                    seen.append(("http/1.1", connection))
+                    body = ASSETS["crible-data.tar.gz"]
+                    head = f"HTTP/1.1 {status} x\r\nContent-Length: {len(body)}\r\nConnection: close\r\n\r\n"
+                    self.wfile.write(head.encode() + body)
+                    return
+                self.rfile.read(24)  # connection preface
+                self.wfile.write(bytes([0, 0, 0, 4, 0, 0, 0, 0, 0]))  # SETTINGS
+                while len(frame := self.rfile.read(9)) == 9:
+                    self.rfile.read(int.from_bytes(frame[:3]))
+                    if frame[3] == 1:  # HEADERS: a request
+                        seen.append(("h2", connection))
+                        # RST_STREAM, PROTOCOL_ERROR
+                        self.wfile.write(bytes([0, 0, 4, 3, 0]) + frame[5:9] + (1).to_bytes(4))
+
+        class Server(socketserver.ThreadingTCPServer):
+            daemon_threads = True
+
+            def get_request(self):
+                raw, address = super().get_request()
+                return context.wrap_socket(raw, server_side=True), address
+
+        server = Server(("127.0.0.1", 0), Handler)
+        servers.append(server)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        return f"https://127.0.0.1:{server.server_address[1]}", seen
+
+    yield start
+    for server in servers:
+        server.shutdown()
+        server.server_close()
+
+
+RESTORES = ["crawl-marathon.yml", "import-prices.yml", "refresh-data.yml"]
+RESTORE_STEP = "Restore last-good data from the data-latest release"
+
+
+@pytest.mark.parametrize("workflow", RESTORES)
+def test_a_broken_http2_connection_is_left_for_a_new_one(
+    http2, certificate, tmp_path, monkeypatch, workflow
+) -> None:
+    """Run 49155922006 (2026-12-13): six retries, six PROTOCOL_ERROR, all on
+    the connection of the first attempt."""
+    monkeypatch.setenv("CURL_CA_BUNDLE", str(certificate[1]))
+    url, seen = http2(200)
+    done = _run_step(workflow, RESTORE_STEP, url, tmp_path)
+    assert done.returncode == 0, done.stderr
+    assert (tmp_path / "data/status.json").read_text() == "{}"
+    assert "PROTOCOL_ERROR" in done.stderr
+    assert [protocol for protocol, _ in seen] == ["h2", "h2", "http/1.1"]
+    # curl's own retry stays on the broken connection, the second curl does not
+    assert seen[0][1] == seen[1][1] != seen[2][1]
+
+
+@pytest.mark.parametrize("workflow", RESTORES)
+def test_a_second_attempt_that_fails_too_stops_the_job(
+    http2, certificate, tmp_path, monkeypatch, workflow
+) -> None:
+    monkeypatch.setenv("CURL_CA_BUNDLE", str(certificate[1]))
+    url, seen = http2(500)
+    done = _run_step(workflow, RESTORE_STEP, url, tmp_path)
+    assert done.returncode == 1
+    assert [protocol for protocol, _ in seen] == ["h2", "h2", "http/1.1", "http/1.1"]
+    assert not (tmp_path / "data").exists()
+
+
+@broken
+@pytest.mark.parametrize("workflow", ["crawl-marathon.yml", "import-prices.yml"])
+def test_a_crawl_never_goes_on_without_the_dataset(github, tmp_path, asset, release, workflow) -> None:
+    server = github(asset, release)
+    done = _run_step(workflow, RESTORE_STEP, server.url, tmp_path)
+    assert done.returncode == 1, done.stdout + done.stderr
+    assert "HTTP/1.1" not in done.stderr  # only a broken HTTP/2 asks for it
