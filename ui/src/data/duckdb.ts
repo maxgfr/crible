@@ -71,20 +71,42 @@ const LATEST_FROM_SNAPSHOT = [
      WHERE file_row_number IN (SELECT n FROM latest_rows)`,
 ];
 
+/** duckdb-wasm answers nothing when the engine's own download fails: the
+ * rejection stays in the worker and instantiate() waits for ever. This worker
+ * rethrows it, which the page receives as an `error` event. */
+function startWorker(): Worker {
+  const script = new URL(workerEh, document.baseURI).href;
+  const source =
+    `addEventListener("unhandledrejection", (e) => setTimeout(() => { throw e.reason; }));\n` +
+    `importScripts(${JSON.stringify(script)});`;
+  const address = URL.createObjectURL(new Blob([source], { type: "text/javascript" }));
+  const worker = new Worker(address);
+  worker.addEventListener("message", () => URL.revokeObjectURL(address), { once: true });
+  return worker;
+}
+
 export async function createDuckDbRunner(
   base: string,
   browser: BrowserFiles | null = null,
   signal?: AbortSignal,
 ): Promise<EngineRunner> {
-  const worker = new Worker(workerEh);
+  const worker = startWorker();
+  const crashed = new Promise<never>((_, reject) => {
+    // a script that failed to load gives an event without a message
+    worker.addEventListener("error", (e) => reject(new Error(e.message || "Failed to fetch the query engine")));
+  });
+  crashed.catch(() => {}); // only the instantiation below waits for it
   // terminate() also interrupts a boot nobody waits for any more
   signal?.addEventListener("abort", () => worker.terminate());
   try {
     const db = new duckdb.AsyncDuckDB(new duckdb.VoidLogger(), worker);
     setBootProgress({ step: "engine", loaded: 0, total: 0 });
-    await db.instantiate(wasmEh, null, (p) =>
-      setBootProgress({ step: "engine", loaded: p.bytesLoaded, total: p.bytesTotal }),
-    );
+    await Promise.race([
+      crashed,
+      db.instantiate(new URL(wasmEh, document.baseURI).href, null, (p) =>
+        setBootProgress({ step: "engine", loaded: p.bytesLoaded, total: p.bytesTotal }),
+      ),
+    ]);
     setBootProgress({ step: "data", loaded: 0, total: 0 });
     await db.open({ filesystem: RANGE_READS });
 

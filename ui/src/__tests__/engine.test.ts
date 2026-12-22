@@ -144,8 +144,12 @@ describe("engine — failures carry a reason", () => {
     expect(boot).toHaveBeenCalledTimes(2);
   });
 
-  it("a boot whose download fails is a network failure too", async () => {
-    const { engine } = scripted(new TypeError("Failed to fetch"));
+  it.each([
+    ["the page's own request", new TypeError("Failed to fetch")],
+    ["the worker's, Chrome", new Error("Uncaught TypeError: network error")],
+    ["the worker's, Safari", new Error("TypeError: The network connection was lost.")],
+  ])("a boot whose download fails is a network failure too: %s", async (_, cause) => {
+    const { engine } = scripted(cause);
     const outcome = expect(ask(engine, "a")).rejects.toMatchObject({ kind: "network" });
     await settle();
     await outcome;

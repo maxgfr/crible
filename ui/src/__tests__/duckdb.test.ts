@@ -11,13 +11,16 @@ const state = vi.hoisted(() => ({
   files: [] as [string, string][],
   config: null as unknown,
   failInstantiate: false,
+  hangInstantiate: false,
   terminated: 0,
+  workers: [] as EventTarget[],
 }));
 
 vi.mock("@duckdb/duckdb-wasm", () => {
   class AsyncDuckDB {
     async instantiate() {
       if (state.failInstantiate) throw new Error("wasm instantiate failed");
+      if (state.hangInstantiate) await new Promise(() => {});
     }
     async open(config: unknown) {
       state.config = config;
@@ -50,8 +53,11 @@ const BROWSER = {
   history: { prefix: "history-ab-", first_symbols: ["A", "K"] },
 };
 
-class FakeWorker {
-  constructor(public url: string) {}
+class FakeWorker extends EventTarget {
+  constructor(public url: string) {
+    super();
+    state.workers.push(this);
+  }
   terminate() {
     state.terminated += 1;
   }
@@ -61,7 +67,11 @@ beforeEach(() => {
   state.sql.length = 0;
   state.files.length = 0;
   state.failInstantiate = false;
+  state.hangInstantiate = false;
   state.terminated = 0;
+  state.workers.length = 0;
+  URL.createObjectURL = vi.fn(() => "blob:engine");
+  URL.revokeObjectURL = vi.fn();
   vi.stubGlobal("Worker", FakeWorker);
 });
 
@@ -128,6 +138,41 @@ describe("createDuckDbRunner", () => {
     const { createDuckDbRunner } = await import("../data/duckdb");
     await expect(createDuckDbRunner("/")).rejects.toThrow(/instantiate/);
     expect(state.terminated).toBe(1);
+  });
+
+  // duckdb-wasm never answers when the engine's own download is cut: the page
+  // waited for ever. The worker says so, the boot fails, the UI can tell.
+  it("fails when the engine cannot be downloaded, instead of waiting for ever", async () => {
+    state.hangInstantiate = true;
+    const { createDuckDbRunner } = await import("../data/duckdb");
+    const boot = createDuckDbRunner("/", BROWSER);
+    await vi.waitFor(() => expect(state.workers).toHaveLength(1));
+    state.workers[0].dispatchEvent(new ErrorEvent("error", { message: "Uncaught TypeError: network error" }));
+    await expect(boot).rejects.toThrow(/network error/);
+    expect(state.terminated).toBe(1);
+  });
+
+  it("has the worker report a promise nobody handles", async () => {
+    const { createDuckDbRunner } = await import("../data/duckdb");
+    await createDuckDbRunner("/", BROWSER);
+    const [blob] = vi.mocked(URL.createObjectURL).mock.calls[0] as [Blob];
+    const source = await new Promise<string>((resolve) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result));
+      reader.readAsText(blob);
+    });
+    const listeners: ((e: unknown) => void)[] = [];
+    const imported: string[] = [];
+    let later = () => {};
+    new Function("addEventListener", "setTimeout", "importScripts", source)(
+      (type: string, listener: (e: unknown) => void) => type === "unhandledrejection" && listeners.push(listener),
+      (run: () => void) => (later = run),
+      (url: string) => imported.push(url),
+    );
+    listeners[0]({ reason: new TypeError("network error") });
+    expect(later).toThrow(/network error/);
+    // a blob worker has no address of its own to resolve a relative one
+    expect(imported[0]).toMatch(/^http:/);
   });
 
   it("ships the EH bundle only — no MVP wasm in the static build", () => {

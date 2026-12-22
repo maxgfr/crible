@@ -31,7 +31,7 @@ class EngineLost extends Error {
 }
 
 const MEMORY = /out of memory|memory access out of bounds|enlarge memory|allocation fail|array buffer allocation|WebAssembly\.Memory/i;
-const NETWORK = /IO Error|HTTP|Range request|Reading file|NetworkError|Failed to fetch|Load failed|magic bytes|No files found/i;
+const NETWORK = /IO Error|HTTP|Range request|Reading file|network ?(connection|error)|Failed to fetch|Load failed|magic bytes|No files found/i;
 
 function failure(err: unknown): unknown {
   if (err instanceof EngineError) return err;
