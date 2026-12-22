@@ -63,6 +63,9 @@ describe("shell & navigation", () => {
   });
 
   it("offers all three theme states and persists the choice", async () => {
+    // recent jsdom has a matchMedia that matches "light": say what the OS
+    // reports instead of relying on the test environment
+    vi.stubGlobal("matchMedia", undefined);
     mockApi();
     render(<App />);
     const group = rtl.getByRole("group", { name: /theme/i });
@@ -80,7 +83,7 @@ describe("shell & navigation", () => {
     expect(document.documentElement.dataset.theme).toBe("dark");
     expect(window.localStorage.getItem("crible-theme")).toBe("dark");
 
-    // back to auto — the OS decides (no matchMedia in jsdom → dark)
+    // back to auto — the OS decides (it reports nothing → dark)
     fireEvent.click(within(group).getByRole("button", { name: /auto/i }));
     expect(window.localStorage.getItem("crible-theme")).toBe("auto");
     expect(document.documentElement.dataset.theme).toBe("dark");
