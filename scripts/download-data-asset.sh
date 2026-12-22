@@ -27,9 +27,22 @@ api="${GITHUB_API_URL:-https://api.github.com}"
 retries="${DOWNLOAD_RETRIES:-5}"
 delay="${DOWNLOAD_RETRY_DELAY:-15}"
 
+# fetch [curl option...]: the asset into $file.part, its HTTP status in $status
+fetch() {
+  status="$(curl -fsSL "$@" --retry "$retries" --retry-all-errors --retry-delay "$delay" \
+    -o "$file.part" -w '%{http_code}' "$server/$repository/releases/download/data-latest/$asset")"
+}
+
 rm -f "$file"
-if status="$(curl -fsSL --retry "$retries" --retry-all-errors --retry-delay "$delay" \
-    -o "$file.part" -w '%{http_code}' "$server/$repository/releases/download/data-latest/$asset")"; then
+fetch && rc=0 || rc=$?
+# 16 and 92: the HTTP/2 connection or stream broke. curl retries on the SAME
+# connection, so every retry can meet the same fault (2026-12-13, run
+# 49155922006: six PROTOCOL_ERROR in a row). A second curl opens a new one.
+if [ "$rc" = 16 ] || [ "$rc" = 92 ]; then
+  echo "HTTP/2 failed (curl exit $rc), trying again on a new HTTP/1.1 connection" >&2
+  fetch --http1.1 && rc=0 || rc=$?
+fi
+if [ "$rc" = 0 ]; then
   mv "$file.part" "$file"
   exit 0
 fi
@@ -46,5 +59,5 @@ if [ "$status" = 404 ]; then
   fi
   echo "$asset is missing (HTTP 404) from data-latest, whose own lookup answers HTTP $release" >&2
 fi
-echo "::error::could not download $asset from the data-latest release (HTTP $status)" >&2
+echo "::error::could not download $asset from the data-latest release (curl exit $rc, HTTP $status)" >&2
 exit 1
