@@ -358,6 +358,7 @@ DIO = 365 · average_inventory / cost_of_goods_sold
 DSO = 365 · average_accounts_receivable / revenue
 DPO = 365 · average_accounts_payable / cost_of_goods_sold
 cash_conversion_cycle = DIO + DSO − DPO          operating_cycle = DIO + DSO
+receivables_turnover = revenue / average_accounts_receivable = 365 / DSO
 ```
 
 **EN** — How many days cash is trapped in the working-capital loop: inventory sits, customers

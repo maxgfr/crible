@@ -960,7 +960,8 @@ BASE_REFERENCE_NAME = "base-reference.parquet"
 #     gross_margin_stability, net_cash_to_market_cap, ev_to_fcf; values:
 #     Ohlson's size term in millions, net_debt_to_ebitda without a price,
 #     split de-duplication across sources, the newest positive close
-ENGINE_SCHEMA_VERSION = 13
+# 15: values only — receivables_turnover the right way up (sales / receivables)
+ENGINE_SCHEMA_VERSION = 15
 
 
 def publish_incremental(

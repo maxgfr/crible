@@ -1120,6 +1120,23 @@ def test_fr003_compute_ratios_column_set_is_pinned() -> None:
     ]
 
 
+def test_fr003_receivables_turn_over_as_many_times_as_the_sales_cover_them() -> None:
+    """Published as receivables / sales, the inverse: Apple's receivables
+    « turned over » 0.09 times a year next to a DSO of 32 days."""
+    from crible.compute.ratios import compute_ratios
+
+    canonical = canonical_from(
+        {
+            "income": {"TotalRevenue": [900.0, 1000.0], "CostOfRevenue": [500.0, 600.0]},
+            "balance": {"AccountsReceivable": [80.0, 120.0]},
+        },
+        ["2024-12-31", "2025-12-31"],
+    )
+    row = compute_ratios(canonical).loc["2025-12-31"]
+    assert row["receivables_turnover"] == pytest.approx(1000 / 100)
+    assert row["receivables_turnover"] == pytest.approx(365 / row["days_of_sales_outstanding"])
+
+
 def test_fr003_capex_ratios_read_capex_as_a_magnitude() -> None:
     from crible.compute.ratios import compute_ratios
 

@@ -13,6 +13,7 @@ from __future__ import annotations
 import functools
 import inspect
 import logging
+from collections.abc import Callable
 
 import pandas as pd
 from financetoolkit.ratios import (
@@ -47,6 +48,16 @@ RATIO_DENYLIST = frozenset(
         "return_on_invested_capital",
     }
 )
+
+
+def _receivables_turnover(net_credit_sales: pd.Series, average_accounts_receivable: pd.Series) -> pd.Series:
+    return net_credit_sales / average_accounts_receivable
+
+
+# Published by financetoolkit under the right name with the wrong formula:
+# its receivables turnover is receivables over sales, the inverse of a turnover
+# (and of its own inventory and payables ones), so « > 10 » matched nobody.
+OWN_FORMULAS: dict[str, Callable[..., pd.Series]] = {"receivables_turnover": _receivables_turnover}
 
 # A multiple over a non-positive denominator sign-flips: a loss gives a
 # negative P/E that passes `P/E < 12`, negative equity a « cheap » P/B and a
@@ -188,6 +199,7 @@ def compute_ratios(canonical: pd.DataFrame, price: pd.Series | None = None) -> p
             column = name[4:]
             if column in out or column in canonical.columns or column in RATIO_DENYLIST:
                 continue
+            fn = OWN_FORMULAS.get(column, fn)
             params = inspect.signature(fn).parameters
             required = [p for p in params.values() if p.default is inspect.Parameter.empty]
             unresolved = [p.name for p in required if p.name not in inputs]
