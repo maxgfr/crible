@@ -16,6 +16,7 @@ import os
 import shutil
 import tarfile
 import tempfile
+import time
 import zlib
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -33,6 +34,9 @@ STAGING_PREFIX = ".crible-bootstrap-"
 # room needed per archive byte while the archive and the files unpacked from it
 # are both on disk: 1.94 GB and 4.5 GB on 2026-12-22, plus a margin
 ROOM_PER_ARCHIVE_BYTE = 3.5
+# a publish renames the old archive away before the new one takes its name: for
+# a moment the release is there and the archive is not. Two minutes in all
+RETRY_DELAYS_S = (5, 10, 15, 30, 60)
 
 
 class BootstrapError(RuntimeError):
@@ -51,6 +55,10 @@ def default_repo() -> str:
 
 def release_asset_url(repo: str) -> str:
     return f"https://github.com/{repo}/releases/download/{DATA_RELEASE_TAG}/{DATA_ASSET_NAME}"
+
+
+def release_api_url(repo: str) -> str:
+    return f"https://api.github.com/repos/{repo}/releases/tags/{DATA_RELEASE_TAG}"
 
 
 def _data_relpath(name: str) -> PurePosixPath | None:
@@ -218,20 +226,47 @@ def bootstrap_data(
             http.close()
 
 
-def _download_and_extract(data_dir: Path, repo: str, http) -> BootstrapDataReport:
+@contextmanager
+def _open_archive(url: str, repo: str, http) -> Iterator:
+    """The response that carries the archive. A 404 is waited out when the
+    release itself exists: its archive is being replaced."""
+    for delay in (*RETRY_DELAYS_S, None):
+        with http.stream("GET", url) as response:
+            if response.status_code != 404:
+                yield response
+                return
+        with http.stream("GET", release_api_url(repo)) as lookup:
+            release = lookup.status_code
+        if release == 404:
+            raise BootstrapError(
+                f"no published dataset found for {repo}"
+                f" — the {DATA_RELEASE_TAG} release is not published yet ({url})"
+            )
+        # any other answer (a rate limit, an outage) does not say it is missing
+        found = "exists" if release == 200 else f"could not be looked up (HTTP {release})"
+        if delay is None:
+            raise BootstrapError(
+                f"the archive is missing from the {DATA_RELEASE_TAG} release of {repo}, which {found}"
+                f" — a publish may have been interrupted, try again later ({url})"
+            )
+        log.warning(
+            "bootstrap: the %s release %s but its archive is missing, it is probably being"
+            " replaced — trying again in %d s",
+            DATA_RELEASE_TAG,
+            found,
+            delay,
+        )
+        time.sleep(delay)
 
+
+def _download_and_extract(data_dir: Path, repo: str, http) -> BootstrapDataReport:
     url = release_asset_url(repo)
     with _staging(data_dir) as tmp:
         archive_path = tmp / "archive.tar.gz"
         try:
             # stream the (multi-hundred-MB) archive to disk — never buffer
             # it whole in memory (OOM on a small self-hosted host, F13)
-            with http.stream("GET", url) as response:
-                if response.status_code == 404:
-                    raise BootstrapError(
-                        f"no published dataset found for {repo}"
-                        f" — the {DATA_RELEASE_TAG} release is not published yet ({url})"
-                    )
+            with _open_archive(url, repo, http) as response:
                 response.raise_for_status()
                 _check_room(data_dir, int(response.headers.get("content-length") or 0))
                 written = 0

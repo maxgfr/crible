@@ -23,6 +23,7 @@ from crible.bootstrap import (
     BootstrapDataReport,
     BootstrapError,
     bootstrap_data,
+    release_api_url,
     release_asset_url,
 )
 from crible.cli import app
@@ -179,6 +180,52 @@ def test_bootstrap_errors_when_nothing_is_published(tmp_path) -> None:
     with pytest.raises(BootstrapError, match="no published dataset"):
         bootstrap_data(tmp_path / "data", repo=REPO, http=http)
     assert not (tmp_path / "data").exists()  # no partial layer left behind
+
+
+class ReplacedHttp(FakeHttp):
+    """The archive answers 404 `missing` times, then is there."""
+
+    def __init__(self, missing: int, release: int) -> None:
+        super().__init__({release_api_url(REPO): FakeResponse(release)})
+        self.missing = missing
+
+    def stream(self, method: str, url: str, **options) -> FakeResponse:
+        if url == release_asset_url(REPO) and self.calls.count(url) == self.missing:
+            self.responses[url] = FakeResponse(200, RELEASE_TAR)
+        return super().stream(method, url, **options)
+
+
+@pytest.fixture
+def waits(monkeypatch) -> list[float]:
+    waited: list[float] = []
+    monkeypatch.setattr("crible.bootstrap.time.sleep", waited.append)
+    return waited
+
+
+@pytest.mark.parametrize(("release", "found"), [(200, "exists"), (403, "could not be looked up (HTTP 403)")])
+def test_bootstrap_waits_for_an_archive_being_replaced(tmp_path, caplog, waits, release, found) -> None:
+    """Every nightly publish made `crible bootstrap` say « not published yet »
+    for as long as the upload lasted."""
+    report = bootstrap_data(tmp_path / "data", repo=REPO, http=ReplacedHttp(2, release))
+    assert report.files == 3
+    assert waits == [5, 10]
+    assert f"the data-latest release {found} but its archive is missing" in caplog.text
+    assert "trying again in 5 s" in caplog.text
+
+
+def test_bootstrap_stops_waiting_for_an_archive_that_does_not_come(tmp_path, waits) -> None:
+    http = ReplacedHttp(99, 200)
+    with pytest.raises(BootstrapError, match="missing from the data-latest release of maxgfr/crible, which"):
+        bootstrap_data(tmp_path / "data", repo=REPO, http=http)
+    assert sum(waits) == 120
+    assert not (tmp_path / "data").exists()
+
+
+def test_bootstrap_does_not_wait_when_nothing_was_ever_published(tmp_path, waits) -> None:
+    http = FakeHttp({})
+    with pytest.raises(BootstrapError, match="not published yet"):
+        bootstrap_data(tmp_path / "data", repo=REPO, http=http)
+    assert waits == [] and http.calls == [release_asset_url(REPO), release_api_url(REPO)]
 
 
 def test_bootstrap_cli_command(tmp_path, monkeypatch) -> None:
