@@ -349,9 +349,12 @@ def test_bootstrap_stopped_by_its_caller_leaves_nothing(tmp_path, sent) -> None:
     """A tool that runs `crible bootstrap` under a timeout stopped it after six
     minutes, and 1.6 GB stayed in the temp directory."""
     script = textwrap.dedent("""
-        import sys, time
+        import signal, sys, time
         import httpx
         from crible.cli import app
+
+        # a test run started in the background of a script has Ctrl-C ignored
+        signal.signal(signal.SIGINT, signal.default_int_handler)
 
         def slow():
             yield b"x"
