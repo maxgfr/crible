@@ -34,6 +34,7 @@ from pathlib import Path
 import duckdb
 import pandas as pd
 
+from crible.ingest.state import register_frame
 from crible.providers.fx import to_eur
 
 log = logging.getLogger("crible.universe_caps")
@@ -395,7 +396,7 @@ def apply_cap_census(
     caps["crawl_priority"] = _priorities(caps)
 
     updates = caps[["symbol", *CAP_UPDATE_COLUMNS, "crawl_priority"]]
-    con.register("cap_updates", updates)
+    register_frame(con, "cap_updates", updates)
     try:
         con.execute(
             """

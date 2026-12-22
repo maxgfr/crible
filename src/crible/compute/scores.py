@@ -1,17 +1,16 @@
 """FR-003 — the three headline scores.
 
-Altman Z-Score is computed through financetoolkit's transparently-published
-pure functions; Piotroski F-Score and Beneish M-Score are crible's in-house
-implementations (Piotroski's financetoolkit criteria turn NaN into a fail and
-compare accruals across two asset bases). Missing inputs propagate as NaN —
-never imputed.
+All three are crible's in-house implementations of the published formulas:
+Altman's five divisions are not worth a dependency on where financetoolkit
+keeps its models module (2.4 moved it), and its Piotroski criteria turn NaN
+into a fail and compare accruals across two asset bases. Missing inputs
+propagate as NaN — never imputed.
 """
 
 from __future__ import annotations
 
 import numpy as np
 import pandas as pd
-from financetoolkit.models import altman_model
 
 from crible.compute.beneish import beneish_components
 from crible.compute.canonical import average, price_shares, prior_period
@@ -85,15 +84,11 @@ def altman(canonical: pd.DataFrame, price: pd.Series | None = None) -> pd.DataFr
     market_value_of_equity = (
         price * price_shares(c) if price is not None else pd.Series(float("nan"), index=c.index)
     )
-    x1 = altman_model.get_working_capital_to_total_assets_ratio(c["working_capital"], c["total_assets"])
-    x2 = altman_model.get_retained_earnings_to_total_assets_ratio(c["retained_earnings"], c["total_assets"])
-    x3 = altman_model.get_earnings_before_interest_and_taxes_to_total_assets_ratio(
-        c["earnings_before_interest_and_taxes"], c["total_assets"]
-    )
-    x4 = altman_model.get_market_value_of_equity_to_book_value_of_total_liabilities_ratio(
-        market_value_of_equity, c["total_liabilities"]
-    )
-    x5 = altman_model.get_sales_to_total_assets_ratio(c["revenue"], c["total_assets"])
+    x1 = c["working_capital"] / c["total_assets"]
+    x2 = c["retained_earnings"] / c["total_assets"]
+    x3 = c["earnings_before_interest_and_taxes"] / c["total_assets"]
+    x4 = market_value_of_equity / c["total_liabilities"]
+    x5 = c["revenue"] / c["total_assets"]
     # Z'' (Altman 2002) for non-manufacturers and emerging markets: no sales
     # term (asset turnover is an industry artefact) and BOOK equity instead of
     # the market value — so it also scores a company with no price
@@ -105,7 +100,7 @@ def altman(canonical: pd.DataFrame, price: pd.Series | None = None) -> pd.DataFr
             "altman_x3_ebit_ta": x3,
             "altman_x4_mve_tl": x4,
             "altman_x5_s_ta": x5,
-            "altman_z": altman_model.get_altman_z_score(x1, x2, x3, x4, x5),
+            "altman_z": 1.2 * x1 + 1.4 * x2 + 3.3 * x3 + 0.6 * x4 + 1.0 * x5,
             "altman_z_double_prime": 6.56 * x1 + 3.26 * x2 + 6.72 * x3 + 1.05 * x4_book,
         },
         index=canonical.index,

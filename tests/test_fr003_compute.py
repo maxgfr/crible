@@ -9,6 +9,8 @@ worked example whose components are analytically exact.
 from __future__ import annotations
 
 import math
+import subprocess
+import sys
 
 import pandas as pd
 import pytest
@@ -189,6 +191,26 @@ def test_fr003_altman_z_matches_hand_computed_value() -> None:
     out = altman(canonical, price)
     # Z = 1.2*0.2 + 1.4*0.3 + 3.3*0.15 + 0.6*1.5 + 1.0*1.0 = 3.055
     assert out.loc["2025", "altman_z"] == pytest.approx(3.055, abs=0.01)
+    assert out.loc["2025", ["altman_x1_wc_ta", "altman_x2_re_ta", "altman_x3_ebit_ta"]].tolist() == [
+        pytest.approx(0.2),
+        pytest.approx(0.3),
+        pytest.approx(0.15),
+    ]
+    assert out.loc["2025", "altman_x4_mve_tl"] == pytest.approx(1.5)
+    assert out.loc["2025", "altman_x5_s_ta"] == pytest.approx(1.0)
+
+
+def test_fr003_scores_do_not_depend_on_the_financetoolkit_models_layout() -> None:
+    """financetoolkit 2.4 moved `models.altman_model` to `models.distress`: every
+    `crible` command of a fresh install then died on an ImportError."""
+    code = (
+        "import sys, financetoolkit.models as models; "
+        "vars(models).pop('altman_model', None); "
+        "sys.modules['financetoolkit.models.altman_model'] = None; "
+        "import crible.compute.scores, crible.cli; print('ok')"
+    )
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=False)
+    assert (done.returncode, done.stdout.strip()) == (0, "ok"), done.stderr
 
 
 # ------------------------------------------------------------------ zmijewski

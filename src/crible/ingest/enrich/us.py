@@ -15,6 +15,7 @@ from crible.ingest.enrich._base import (
     seed_tasks_from_raw,
     update_heartbeat,
 )
+from crible.ingest.state import register_frame
 
 
 def symbols_by_cik(resolved: dict[str, int]) -> dict[int, list[str]]:
@@ -98,7 +99,8 @@ def run_edgar_cycle(limit: int = 5, client=None, ticker_map: dict[str, int] | No
         # new CIK and loses the old issuer's freshness
         import pandas as pd
 
-        con.register("resolved_ciks", pd.DataFrame(list(resolved.items()), columns=["symbol", "cik"]))
+        frame = pd.DataFrame(list(resolved.items()), columns=["symbol", "cik"])
+        register_frame(con, "resolved_ciks", frame)
         try:
             con.execute(
                 """

@@ -1,0 +1,36 @@
+name: latest-deps
+
+# `uv tool install`, `uvx --from git+…` and `pip install` of the release wheel
+# resolve pyproject.toml's ranges, not uv.lock: an upstream release can break
+# every new install while the locked CI stays green. This job installs the
+# built wheel the way a user does and runs the suite against what it gets.
+on:
+  schedule:
+    - cron: "17 5 * * 1"
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - pyproject.toml
+      - .github/workflows/latest-deps.yml
+
+permissions:
+  contents: read
+
+jobs:
+  wheel:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - run: uv python install 3.12
+      - name: Install the built wheel, unlocked
+        run: |
+          uv build --wheel --out-dir "$RUNNER_TEMP/dist"
+          uv venv --python 3.12 "$RUNNER_TEMP/venv"
+          uv pip install --python "$RUNNER_TEMP/venv" "$RUNNER_TEMP"/dist/*.whl pytest hypothesis
+          uv pip list --python "$RUNNER_TEMP/venv"
+      - run: '"$RUNNER_TEMP/venv/bin/crible" --version'
+      # src/ is not on the path: the tests import the installed wheel
+      - run: '"$RUNNER_TEMP/venv/bin/python" -m pytest -q'
+        env:
+          CRIBLE_BENCH_FACTOR: "3"

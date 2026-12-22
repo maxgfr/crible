@@ -33,6 +33,10 @@ updates:
     groups:
       python-minor-and-patch:
         update-types: ["minor", "patch"]
+    ignore:
+      # Its public functions ARE published columns: any bump is an engine
+      # schema migration (see the pin in pyproject.toml), never routine.
+      - dependency-name: financetoolkit
   - package-ecosystem: npm
     directory: /ui
     schedule:

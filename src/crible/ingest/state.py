@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 
 import duckdb
+import pandas as pd
 
 from crible import config
 
@@ -19,6 +20,17 @@ def connect() -> duckdb.DuckDBPyConnection:
     path = config.database_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     return duckdb.connect(str(path))
+
+
+def register_frame(con: duckdb.DuckDBPyConnection, name: str, frame: pd.DataFrame) -> None:
+    """``con.register`` whatever the connection ran before: DuckDB 2 refuses it
+    while the last ``execute()`` has rows left to hand over, and a
+    ``fetchone()`` on a one-row result leaves it in that state. ``abort`` (2.x
+    only) drops that result, not the open transaction."""
+    abort = getattr(con, "abort", None)
+    if abort is not None:
+        abort()
+    con.register(name, frame)
 
 
 def write_heartbeat(payload: dict) -> None:
