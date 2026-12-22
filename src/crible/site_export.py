@@ -10,7 +10,6 @@ last-good data instead.
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import shutil
@@ -23,7 +22,7 @@ import duckdb
 
 from crible.ingest.service import bootstrap_sample
 from crible.presets import PRESETS
-from crible.price_series import SHARD_PATTERN, ShardSizeError, export_price_shards
+from crible.price_series import SHARD_PATTERN, ShardSizeError, content_id, export_price_shards
 from crible.providers.catalog import default_catalog, inventory
 from crible.runtime import Runtime, latest_select
 
@@ -163,11 +162,6 @@ def _swap_in(staging: Path, out: Path) -> None:
         os.replace(staging / name, out / name)
 
 
-def _content_id(path: Path) -> str:
-    with path.open("rb") as handle:
-        return hashlib.file_digest(handle, "sha256").hexdigest()[:12]
-
-
 def _columns(con: duckdb.DuckDBPyConnection, path: Path) -> list[str]:
     return [r[0] for r in con.execute(f"DESCRIBE FROM read_parquet({_literal(path)})").fetchall()]
 
@@ -182,7 +176,7 @@ def _projection(columns: list[str], first: Iterable[str]) -> str:
 def _write_browser_files(out: Path, universe: Path, snapshot: Path) -> dict:
     """The same rows, columns and types as universe.parquet / snapshot.parquet,
     laid out for HTTP range requests. Returns the manifest's ``browser`` block."""
-    snapshot_id, universe_id = _content_id(snapshot), _content_id(universe)
+    snapshot_id, universe_id = content_id(snapshot), content_id(universe)
     latest_name = f"latest-{snapshot_id}.parquet"
     universe_name = f"universe-{universe_id}.parquet"
     history_prefix = f"history-{snapshot_id}-"

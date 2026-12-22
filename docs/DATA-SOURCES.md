@@ -51,7 +51,8 @@ content, so an open page never mixes two datasets; `manifest.json` names them
 under `browser`. `snapshot.parquet` and `universe.parquet` stay published, with
 the same rows, for downloads and for pages opened before the change. The site also
 ships the daily price series as symbol-sorted, size-bounded shards
-(`site-data/prices-*.parquet`, ~400-day window; each shard is kept under the
+(`site-data/prices-<n>-<id>.parquet`, named in `manifest.json`, `<id>` from the
+content too; ~400-day window; each shard is kept under the
 95 MB git wall and the total is watched via the manifest `prices.bytes`). What
 Pages serves is only `site-data/`; the rest of the raw layer lives on the
 branch/release for bootstrap purposes.
