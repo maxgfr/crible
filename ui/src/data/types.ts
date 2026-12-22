@@ -90,6 +90,17 @@ export interface PriceManifest {
   shards: PriceShard[];
 }
 
+/** The export's files laid out for range requests (crible/site_export.py):
+ *  one row per company, the universe, and every period of every company in
+ *  symbol-sorted shards — `first_symbols[i]` opens shard i. */
+export interface BrowserFiles {
+  latest: string;
+  /** the snapshot's columns in their own order (the file has the grid's first) */
+  columns: string[];
+  universe: string;
+  history: { prefix: string; first_symbols: string[] };
+}
+
 export interface SiteManifest {
   schema: number;
   generated_at: number;
@@ -99,6 +110,8 @@ export interface SiteManifest {
   /** covered companies by region — optional: older manifests don't carry it */
   snapshot_by_region?: Record<string, number> | null;
   prices: PriceManifest | null;
+  /** absent on a dataset exported before the browser files existed */
+  browser?: BrowserFiles | null;
   sample: string[];
   commit: string | null;
 }
@@ -124,6 +137,14 @@ export class DslApiError extends Error {
   }
 }
 
+/** The browser could not run the query: too little memory, no network, or an
+ *  engine that stopped twice. Never the query's fault — it can be retried. */
+export class EngineError extends Error {
+  constructor(readonly kind: "memory" | "network" | "engine", message: string) {
+    super(message);
+  }
+}
+
 /** Rows surviving one top-level AND clause — alone, then cumulatively with
  *  every clause before it (the zero-result funnel). */
 export interface FunnelCount {
@@ -136,7 +157,8 @@ export interface FunnelCount {
  *  stub in tests. Lives here (not in static-client) so duckdb.ts and
  *  static-client.ts both depend on the contract, never on each other. */
 export interface QueryRunner {
-  query(sql: string, params?: unknown[]): Promise<Record<string, unknown>[]>;
+  /** `files`: published files the SQL reads by name, beyond the views */
+  query(sql: string, params?: unknown[], files?: string[]): Promise<Record<string, unknown>[]>;
 }
 
 /** api mode navigates to a server URL; static mode hands back a Blob. */
@@ -176,6 +198,9 @@ export interface DataClient {
   /** api mode only — queue an on-demand fetch for an uncrawled company;
    *  the static demo has no ingest service and rejects */
   requestFetch(symbol: string): Promise<FetchQueued>;
+  /** static mode only — drop the in-browser engine; the next call boots a
+   *  fresh one (the retry button) */
+  restart?(): void;
 }
 
 export interface FetchQueued {

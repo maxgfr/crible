@@ -1,13 +1,15 @@
 // DuckDB-WASM bootstrap (static mode) over a mocked engine — jsdom has no
-// wasm: the EH bundle only (no MVP fallback shipped), snapshot_latest
-// materialised ONCE at init, shard names SQL-escaped, and a failed init
-// never leaks its worker.
+// wasm: the EH bundle only (no MVP fallback shipped), range reads on, nothing
+// materialised, file names SQL-escaped, and a failed or abandoned init never
+// leaks its worker.
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import duckdbSource from "../data/duckdb.ts?raw";
 
 const state = vi.hoisted(() => ({
   sql: [] as string[],
+  files: [] as [string, string][],
+  config: null as unknown,
   failInstantiate: false,
   terminated: 0,
 }));
@@ -17,7 +19,12 @@ vi.mock("@duckdb/duckdb-wasm", () => {
     async instantiate() {
       if (state.failInstantiate) throw new Error("wasm instantiate failed");
     }
-    async registerFileURL() {}
+    async open(config: unknown) {
+      state.config = config;
+    }
+    async registerFileURL(name: string, url: string) {
+      state.files.push([name, url]);
+    }
     async connect() {
       return {
         query: async (sql: string) => {
@@ -36,6 +43,13 @@ vi.mock("@duckdb/duckdb-wasm", () => {
   };
 });
 
+const BROWSER = {
+  latest: "latest-ab.parquet",
+  columns: ["symbol", "period", 'odd"name'],
+  universe: "universe-cd.parquet",
+  history: { prefix: "history-ab-", first_symbols: ["A", "K"] },
+};
+
 class FakeWorker {
   constructor(public url: string) {}
   terminate() {
@@ -45,24 +59,68 @@ class FakeWorker {
 
 beforeEach(() => {
   state.sql.length = 0;
+  state.files.length = 0;
   state.failInstantiate = false;
   state.terminated = 0;
   vi.stubGlobal("Worker", FakeWorker);
 });
 
 describe("createDuckDbRunner", () => {
-  it("materialises snapshot_latest once as a table, not a per-query view", async () => {
+  it("asks for byte ranges: duckdb-wasm downloads whole files by default", async () => {
     const { createDuckDbRunner } = await import("../data/duckdb");
-    await createDuckDbRunner("/");
-    expect(state.sql.some((s) => /CREATE TABLE snapshot_latest AS/.test(s))).toBe(true);
-    expect(state.sql.some((s) => /CREATE VIEW snapshot_latest/.test(s))).toBe(false);
+    await createDuckDbRunner("/", BROWSER);
+    expect(state.config).toEqual({
+      filesystem: { forceFullHTTPReads: false, allowFullHTTPReads: true, reliableHeadRequests: false },
+    });
   });
 
-  it("escapes quotes in manifest shard names", async () => {
+  it("holds no company data: views over the published files, under a memory limit", async () => {
     const { createDuckDbRunner } = await import("../data/duckdb");
-    await createDuckDbRunner("/", ["prices-00.parquet", "it's.parquet"]);
-    const view = state.sql.find((s) => s.includes("CREATE VIEW prices"));
-    expect(view).toContain("'it''s.parquet'");
+    await createDuckDbRunner("/", BROWSER);
+    expect(state.sql.filter((s) => /CREATE (TEMP )?TABLE/.test(s))).toEqual([]);
+    expect(state.sql).toContain(
+      `CREATE VIEW snapshot_latest AS SELECT "symbol", "period", "odd""name" FROM read_parquet('latest-ab.parquet')`,
+    );
+    const limit = state.sql.findIndex((s) => s.startsWith("SET memory_limit"));
+    expect(limit).toBeGreaterThanOrEqual(0);
+    expect(limit).toBeLessThan(state.sql.findIndex((s) => s.includes("read_parquet")));
+    // neither the complete snapshot nor a history shard is touched at boot
+    expect(state.files.map(([name]) => name)).toEqual(["universe-cd.parquet", "latest-ab.parquet"]);
+  });
+
+  it("still opens a dataset exported before the browser files existed", async () => {
+    const { createDuckDbRunner } = await import("../data/duckdb");
+    await createDuckDbRunner("/", null);
+    expect(state.files.map(([name]) => name)).toEqual(["universe.parquet", "snapshot.parquet"]);
+    const table = state.sql.find((s) => s.startsWith("CREATE TABLE"));
+    expect(table).toMatch(/PARTITION BY symbol ORDER BY period DESC/);
+    expect(table).not.toMatch(/SELECT \*/); // row numbers only, never the rows
+    expect(state.sql.some((s) => s.startsWith("CREATE VIEW snapshot_latest"))).toBe(true);
+  });
+
+  it("registers a file the first time a query reads it", async () => {
+    const { createDuckDbRunner } = await import("../data/duckdb");
+    const runner = await createDuckDbRunner("/crible/", BROWSER);
+    await runner.query("SELECT 1", [], ["history-ab-003.parquet"]);
+    await runner.query("SELECT 2", ["X"], ["history-ab-003.parquet"]);
+    expect(state.files.slice(2)).toEqual([
+      ["history-ab-003.parquet", "http://localhost:3000/crible/data/history-ab-003.parquet"],
+    ]);
+  });
+
+  it("escapes quotes in file names", async () => {
+    const { createDuckDbRunner } = await import("../data/duckdb");
+    await createDuckDbRunner("/", { ...BROWSER, latest: "it's.parquet" });
+    expect(state.sql.some((s) => s.includes("read_parquet('it''s.parquet')"))).toBe(true);
+  });
+
+  it("stops the worker when nobody waits for the boot any more", async () => {
+    const { createDuckDbRunner } = await import("../data/duckdb");
+    const abort = new AbortController();
+    const boot = createDuckDbRunner("/", BROWSER, abort.signal);
+    abort.abort();
+    expect(state.terminated).toBe(1);
+    await boot;
   });
 
   it("terminates the worker when init fails", async () => {
@@ -85,7 +143,7 @@ describe("self-hosted extensions", () => {
     expect(set).toMatch(/\/crible\/duckdb-ext'$/);
     expect(state.sql.indexOf("LOAD parquet")).toBeGreaterThan(state.sql.indexOf(set!));
     expect(state.sql.indexOf("LOAD parquet")).toBeLessThan(
-      state.sql.findIndex((s) => s.includes("read_parquet('snapshot.parquet')")),
+      state.sql.findIndex((s) => s.includes("read_parquet(")),
     );
   });
 

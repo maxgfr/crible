@@ -1,9 +1,11 @@
 // DuckDB-WASM bootstrap for static mode — self-hosted bundles (Vite ?url
 // imports, no CDN: the site stays fully served from GitHub Pages) reading the
-// published Parquet artifacts over HTTP range requests. The snapshot_latest
-// selection is copied verbatim from crible/runtime.py:_LATEST_SQL, but
-// materialised ONCE as a table at init: every screen, count and funnel then
-// reads memory instead of re-running the row_number() window over HTTP.
+// published Parquet artifacts over HTTP range requests.
+//
+// Nothing is materialised: 308 columns × 42k companies held as a table took
+// more memory than a phone gives a tab. `snapshot_latest` is a VIEW over the
+// one-row-per-company file the export prepares (crible/site_export.py), so a
+// screen downloads the columns it names and nothing else.
 //
 // Only the EH (wasm exceptions) bundle ships: every browser that can run the
 // screener supports it, and the MVP fallback doubled the Pages deploy.
@@ -11,12 +13,32 @@
 import * as duckdb from "@duckdb/duckdb-wasm";
 import wasmEh from "@duckdb/duckdb-wasm/dist/duckdb-eh.wasm?url";
 import workerEh from "@duckdb/duckdb-wasm/dist/duckdb-browser-eh.worker.js?url";
-import type { QueryRunner } from "./types";
+import { setBootProgress } from "./boot-progress";
+import type { EngineRunner } from "./engine";
+import type { BrowserFiles } from "./types";
 
-// shard names come from manifest.json — quote them as SQL string literals
-function sqlString(text: string): string {
+// What the engine may hold (downloaded columns included — it drops those
+// first). Past it a query fails with a message; past the tab's own, unknown
+// limit the phone kills the page without one.
+export const MEMORY_LIMIT = "200MB";
+
+// file names come from manifest.json — quote them as SQL string literals
+export function sqlString(text: string): string {
   return `'${text.replaceAll("'", "''")}'`;
 }
+
+// duckdb-wasm downloads whole files unless told otherwise
+// (forceFullHTTPReads defaults to true). GitHub Pages answers the probing
+// HEAD with 200 rather than 206, which reads as "no range support" when HEAD
+// is trusted: the size then comes from the HEAD, the support from a one-byte
+// GET. Full reads stay allowed — refusing them requires that 206.
+export const RANGE_READS = {
+  forceFullHTTPReads: false,
+  allowFullHTTPReads: true,
+  reliableHeadRequests: false,
+} as const;
+
+const identifier = (name: string) => `"${name.replaceAll('"', '""')}"`;
 
 interface Queryable {
   query(sql: string): Promise<unknown>;
@@ -35,49 +57,68 @@ async function loadParquet(conn: Queryable, repository: string): Promise<void> {
   }
 }
 
+/** snapshot_latest on a dataset exported before the browser files existed:
+ * find each company's latest row from two columns, then read the others from
+ * those rows on demand. The same selection as crible/runtime.py. */
+const LATEST_FROM_SNAPSHOT = [
+  `CREATE TABLE latest_rows AS SELECT n FROM (
+     SELECT file_row_number AS n,
+            row_number() OVER (PARTITION BY symbol ORDER BY period DESC) AS _rn
+     FROM read_parquet('snapshot.parquet', file_row_number = true)
+   ) WHERE _rn = 1`,
+  `CREATE VIEW snapshot_latest AS SELECT * EXCLUDE (file_row_number)
+     FROM read_parquet('snapshot.parquet', file_row_number = true)
+     WHERE file_row_number IN (SELECT n FROM latest_rows)`,
+];
+
 export async function createDuckDbRunner(
   base: string,
-  priceShards: string[] = [],
-): Promise<QueryRunner> {
+  browser: BrowserFiles | null = null,
+  signal?: AbortSignal,
+): Promise<EngineRunner> {
   const worker = new Worker(workerEh);
+  // terminate() also interrupts a boot nobody waits for any more
+  signal?.addEventListener("abort", () => worker.terminate());
   try {
     const db = new duckdb.AsyncDuckDB(new duckdb.VoidLogger(), worker);
-    await db.instantiate(wasmEh);
+    setBootProgress({ step: "engine", loaded: 0, total: 0 });
+    await db.instantiate(wasmEh, null, (p) =>
+      setBootProgress({ step: "engine", loaded: p.bytesLoaded, total: p.bytesTotal }),
+    );
+    setBootProgress({ step: "data", loaded: 0, total: 0 });
+    await db.open({ filesystem: RANGE_READS });
 
     const url = (name: string) => new URL(`${base}data/${name}`, document.baseURI).href;
-    await db.registerFileURL(
-      "universe.parquet", url("universe.parquet"), duckdb.DuckDBDataProtocol.HTTP, false,
-    );
-    await db.registerFileURL(
-      "snapshot.parquet", url("snapshot.parquet"), duckdb.DuckDBDataProtocol.HTTP, false,
-    );
-    for (const shard of priceShards) {
-      await db.registerFileURL(shard, url(shard), duckdb.DuckDBDataProtocol.HTTP, false);
-    }
+    const registered = new Map<string, Promise<void>>();
+    const register = (name: string): Promise<void> => {
+      let done = registered.get(name);
+      if (!done) {
+        done = db.registerFileURL(name, url(name), duckdb.DuckDBDataProtocol.HTTP, false);
+        registered.set(name, done);
+      }
+      return done;
+    };
 
     const conn = await db.connect();
+    await conn.query(`SET memory_limit = ${sqlString(MEMORY_LIMIT)}`);
     await loadParquet(conn, new URL(`${base}duckdb-ext`, document.baseURI).href);
-    // a TABLE, read once (~5 MB): as a view over the remote file every
-    // search keystroke and every drawer re-read it over HTTP
-    await conn.query("CREATE TABLE universe AS SELECT * FROM read_parquet('universe.parquet')");
-    await conn.query("CREATE VIEW snapshot_all AS SELECT * FROM read_parquet('snapshot.parquet')");
-    await conn.query(`
-      CREATE TABLE snapshot_latest AS
-      SELECT * EXCLUDE (_rn) FROM (
-          SELECT s.*,
-                 row_number() OVER (PARTITION BY s.symbol ORDER BY s.period DESC) AS _rn
-          FROM snapshot_all s
-      ) WHERE _rn = 1
-    `);
-    // symbol-sorted, disjoint shards → DuckDB prunes non-matching ones on a
-    // footer read; only registered when the manifest lists a prices block
-    if (priceShards.length) {
-      const list = priceShards.map(sqlString).join(", ");
-      await conn.query(`CREATE VIEW prices AS SELECT * FROM read_parquet([${list}])`);
+    const universe = browser?.universe ?? "universe.parquet";
+    await register(universe);
+    await conn.query(`CREATE VIEW universe AS SELECT * FROM read_parquet(${sqlString(universe)})`);
+    if (browser) {
+      await register(browser.latest);
+      await conn.query(
+        `CREATE VIEW snapshot_latest AS SELECT ${browser.columns.map(identifier).join(", ")}` +
+          ` FROM read_parquet(${sqlString(browser.latest)})`,
+      );
+    } else {
+      await register("snapshot.parquet");
+      for (const statement of LATEST_FROM_SNAPSHOT) await conn.query(statement);
     }
 
     return {
-      async query(sql: string, params: unknown[] = []): Promise<Record<string, unknown>[]> {
+      async query(sql, params = [], files = []): Promise<Record<string, unknown>[]> {
+        for (const file of files) await register(file);
         if (params.length === 0) {
           const table = await conn.query(sql);
           return table.toArray().map((row) => row.toJSON() as Record<string, unknown>);
@@ -90,10 +131,13 @@ export async function createDuckDbRunner(
           await statement.close();
         }
       },
+      close: () => worker.terminate(),
     };
   } catch (err) {
     // a failed boot is retried by the static client — never leak the worker
     worker.terminate();
     throw err;
+  } finally {
+    setBootProgress(null);
   }
 }

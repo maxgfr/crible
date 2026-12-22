@@ -11,9 +11,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   DslApiError,
+  EngineError,
   STATIC_MODE,
   exportCsv,
   fields,
+  restart,
   screen,
   status,
   type DslErrorDetail,
@@ -24,6 +26,7 @@ import {
 import { ColumnPicker } from "./components/ColumnPicker";
 import { CompanyDrawer } from "./components/CompanyDrawer";
 import { CoverageBanner } from "./components/CoverageBanner";
+import { FailurePanel, LoadingPanel } from "./components/LoadState";
 import { PresetsMenu } from "./components/PresetsMenu";
 import { QueryBuilder } from "./components/QueryBuilder";
 import { QueryBar } from "./components/QueryBar";
@@ -104,6 +107,8 @@ export default function App() {
   const [page, setPage] = useState(1);
   const [result, setResult] = useState<ScreenResponse | null>(null);
   const [error, setError] = useState<DslErrorDetail | null>(null);
+  // the browser could not run the screen (memory, network): not a query error
+  const [failure, setFailure] = useState<EngineError | null>(null);
   const [running, setRunning] = useState(false);
   const [visibleColumns, setVisibleColumns] = useState<string[]>(DEFAULT_COLUMNS);
   const [statusData, setStatusData] = useState<StatusResponse | null>(null);
@@ -113,6 +118,8 @@ export default function App() {
   // a truncated export says so next to the button (never a silent partial file)
   const [exportNote, setExportNote] = useState<string | null>(null);
   const queryInputRef = useRef<HTMLInputElement>(null);
+  // the screen asked for last — what the retry button runs again
+  const lastScreen = useRef<[string, string | null, number, string[]]>([query, sort, 1, []]);
   // the id of the latest screen request — any other response is stale
   const reqId = useRef(0);
   // the q/sort of the URL the app has already acted on: the one it booted on,
@@ -142,8 +149,10 @@ export default function App() {
     extraColumns: string[] = [],
   ) => {
     const id = ++reqId.current;
+    lastScreen.current = [q, sortNext, pageNext, extraColumns];
     setRunning(true);
     setError(null);
+    setFailure(null);
     // a truncation note describes the export of the PREVIOUS screen
     setExportNote(null);
     const wanted = [...new Set([...visibleRef.current, ...extraColumns, ...fieldsInQuery(q)])];
@@ -172,6 +181,7 @@ export default function App() {
     } catch (err) {
       if (id !== reqId.current) return;
       if (err instanceof DslApiError) setError(err.detail);
+      else if (err instanceof EngineError) setFailure(err);
       else {
         // only a failed fetch (TypeError) means the API is unreachable — an
         // HTTP error already carries the server's own detail
@@ -183,6 +193,17 @@ export default function App() {
       if (id === reqId.current) setRunning(false);
     }
   }, [navigate]);
+
+  // a fresh engine, then the same screen (the one in flight, if any, is
+  // superseded like by any newer run)
+  const retry = useCallback(async () => {
+    setFailure(null);
+    setRunning(true);
+    await restart().catch(() => {}); // the screen itself reports what fails
+    loadFields();
+    await runScreen(...lastScreen.current);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [runScreen]);
 
   const run = (dsl?: string, extraColumns?: string[]) =>
     runScreen(dsl ?? query, sort, 1, extraColumns);
@@ -205,11 +226,15 @@ export default function App() {
     [ranQuery, sort],
   );
 
-  useEffect(() => {
-    runScreen(route.q ?? DEFAULT_QUERY, route.sort ?? DEFAULT_SORT, 1);
+  const loadFields = () => {
     fields()
       .then((fs) => setFieldInfos(fs.filter((f) => !isHiddenField(f.name))))
       .catch(() => {});
+  };
+
+  useEffect(() => {
+    runScreen(route.q ?? DEFAULT_QUERY, route.sort ?? DEFAULT_SORT, 1);
+    loadFields();
     status()
       .then((s) => {
         setStatusData(s);
@@ -442,12 +467,14 @@ export default function App() {
           </div>
           {firstRun && statusData ? (
             <FirstRun statusData={statusData} />
-          ) : !result && running ? (
-            /* the engine (DuckDB-WASM in static mode) is still booting — never
-               show a false "No matching rows" as the first paint */
-            <div className="grid-wrap" aria-busy="true">
-              <p className="meta">Running the first screen…</p>
-            </div>
+          ) : failure && !running ? (
+            <FailurePanel error={failure} onRetry={retry} />
+          ) : result && running ? (
+            <LoadingPanel quiet onRetry={retry} />
+          ) : null}
+          {firstRun ? null : !result ? (
+            /* no answer yet, or none at all — never a false "No matching rows" */
+            running ? <LoadingPanel onRetry={retry} /> : null
           ) : (
             <ResultsGrid
               rows={result?.rows ?? NO_ROWS}

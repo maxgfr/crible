@@ -194,3 +194,125 @@ def test_export_site_shard_failure_is_a_refusal_that_writes_nothing(
     assert (out / "manifest.json").read_text() == before
     assert (out / "prices-00.parquet").read_bytes() == b"last-good shard"
     assert not list(out.parent.glob(f".tmp-{out.name}*"))
+
+
+# ------------------------------------------------ the files a browser reads
+
+
+def _history_snapshot(symbols: int = 700) -> pd.DataFrame:
+    """Unsorted, uneven histories: the layout must not depend on row order."""
+    rows = [
+        {
+            "symbol": f"S{i:04d}",
+            "period": f"{2025 - year}",
+            "revenue": None if (i + year) % 7 == 0 else 0.1 + i * 1000 + year,
+            "piotroski_f": float((i + year) % 10),
+            "passed": [True, False, None][(i + year) % 3],
+            "region": "us",
+        }
+        for i in range(symbols)
+        for year in range(i % 4 + 1)
+    ]
+    return pd.DataFrame(rows).sample(frac=1, random_state=7).reset_index(drop=True)
+
+
+@pytest.fixture()
+def browser_export(data_dir, tmp_path_factory):
+    publish_snapshot(_history_snapshot(), data_dir)
+    out = tmp_path_factory.mktemp("site")
+    manifest = export_site(data_dir, out, min_symbols=2)
+    return data_dir, out, manifest["browser"]
+
+
+def _same_rows(con, left: str, right: str) -> bool:
+    count = f"SELECT count(*) FROM (({left} EXCEPT ALL {right}) UNION ALL ({right} EXCEPT ALL {left}))"
+    return con.execute(count).fetchone()[0] == 0
+
+
+def test_export_site_latest_file_is_the_table_the_api_screens(browser_export) -> None:
+    from crible.runtime import _latest
+
+    data_dir, out, browser = browser_export
+    con, _ = _latest(data_dir / "snapshot" / "snapshot.parquet")
+    columns = ", ".join(f'"{c}"' for c in browser["columns"])
+    published = f"SELECT {columns} FROM read_parquet('{(out / browser['latest']).as_posix()}')"
+    assert (
+        con.execute(f"DESCRIBE {published}").fetchall() == con.execute("DESCRIBE snapshot_latest").fetchall()
+    )
+    assert con.execute(f"SELECT count(*) FROM ({published})").fetchone()[0] == 700
+    assert _same_rows(con, published, "SELECT * FROM snapshot_latest")
+    # one range request per column: a second row group doubles every read
+    groups = con.execute(
+        f"SELECT count(DISTINCT row_group_id) FROM parquet_metadata('{(out / browser['latest']).as_posix()}')"
+    ).fetchone()[0]
+    assert groups == 1
+
+
+def test_export_site_puts_the_first_screen_first(browser_export) -> None:
+    """The visitor's first request: the grid's default columns, side by side at
+    the start of the file, in the order the UI declares them."""
+    import re
+    from pathlib import Path
+
+    from crible.site_export import FIRST_SCREEN_COLUMNS
+
+    app = (Path(__file__).resolve().parents[1] / "ui/src/App.tsx").read_text()
+    declared = re.search(r"DEFAULT_COLUMNS = \[(.*?)\];", app, re.S).group(1)
+    assert re.findall(r'"(\w+)"', declared) == list(FIRST_SCREEN_COLUMNS)
+
+    _, out, browser = browser_export
+    written = [
+        r[0]
+        for r in duckdb.sql(
+            f"DESCRIBE FROM read_parquet('{(out / browser['latest']).as_posix()}')"
+        ).fetchall()
+    ]
+    present = [c for c in FIRST_SCREEN_COLUMNS if c in browser["columns"]]
+    assert written[: len(present)] == present
+    assert sorted(written) == sorted(browser["columns"])
+
+
+def test_export_site_history_shards_hold_whole_companies(browser_export) -> None:
+    from bisect import bisect_right
+
+    data_dir, out, browser = browser_export
+    prefix, first_symbols = browser["history"]["prefix"], browser["history"]["first_symbols"]
+    files = sorted(out.glob("history-*.parquet"))
+    assert [f.name for f in files] == [f"{prefix}{i:03d}.parquet" for i in range(len(first_symbols))]
+    assert len(files) > 1 and first_symbols == sorted(first_symbols)
+    con = duckdb.connect()
+    source = f"SELECT * FROM read_parquet('{(data_dir / 'snapshot' / 'snapshot.parquet').as_posix()}')"
+    everything = f"SELECT * FROM read_parquet('{(out / 'history-*.parquet').as_posix()}')"
+    assert con.execute(f"DESCRIBE {everything}").fetchall() == con.execute(f"DESCRIBE {source}").fetchall()
+    assert _same_rows(con, everything, source)
+    # the lookup the page does: the last shard whose first symbol is not after
+    for index, file in enumerate(files):
+        found = con.execute(f"SELECT DISTINCT symbol FROM read_parquet('{file.as_posix()}')").fetchall()
+        assert {bisect_right(first_symbols, symbol) - 1 for (symbol,) in found} == {index}
+
+
+def test_export_site_browser_universe_is_the_whole_universe(browser_export) -> None:
+    data_dir, out, browser = browser_export
+    con = duckdb.connect()
+    source = con.execute(
+        f"DESCRIBE FROM read_parquet('{(data_dir / 'universe.parquet').as_posix()}')"
+    ).fetchall()
+    columns = ", ".join(f'"{c[0]}"' for c in source)
+    published = f"SELECT {columns} FROM read_parquet('{(out / browser['universe']).as_posix()}')"
+    assert con.execute(f"DESCRIBE {published}").fetchall() == source
+    assert _same_rows(
+        con, published, f"SELECT * FROM read_parquet('{(data_dir / 'universe.parquet').as_posix()}')"
+    )
+
+
+def test_export_site_drops_the_previous_browser_files(browser_export) -> None:
+    data_dir, out, before = browser_export
+    publish_snapshot(_history_snapshot(symbols=40), data_dir)
+    after = export_site(data_dir, out, min_symbols=2)["browser"]
+    assert after["latest"] != before["latest"]  # new content, new name
+    assert [f.name for f in out.glob("latest-*.parquet")] == [after["latest"]]
+    assert {f.name.rsplit("-", 1)[0] + "-" for f in out.glob("history-*.parquet")} == {
+        after["history"]["prefix"]
+    }
+    # an unchanged dataset keeps its names, so what a browser cached stays valid
+    assert export_site(data_dir, out, min_symbols=2)["browser"] == after

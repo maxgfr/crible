@@ -6,8 +6,11 @@
 
 import { compileQuery, compileSort, fieldKind } from "../dsl/compiler";
 import { DslError, parse } from "../dsl/parser";
+import { superviseEngine, type Boot } from "./engine";
 import {
   DslApiError,
+  EngineError,
+  type BrowserFiles,
   type CompanyDetail,
   type CsvExport,
   type DataClient,
@@ -26,7 +29,7 @@ import {
 export type { QueryRunner } from "./types";
 
 export interface StaticClientOptions {
-  runner?: () => Promise<QueryRunner>;
+  runner?: Boot;
   fetchImpl?: typeof fetch;
   baseUrl?: string;
 }
@@ -46,6 +49,16 @@ function normalizeRow(row: Record<string, unknown>): Record<string, unknown> {
   return Object.fromEntries(Object.entries(row).map(([k, v]) => [k, normalizeValue(v)]));
 }
 
+const SEARCH_SELECT = "SELECT symbol, name, country, sector FROM universe";
+
+/** The one shard that can hold the symbol — the last whose first symbol is not
+ * after it (compared as code points, the order the export sorted in). */
+export function historyShard(history: BrowserFiles["history"], symbol: string): string | null {
+  let index = -1;
+  while (index + 1 < history.first_symbols.length && history.first_symbols[index + 1] <= symbol) index += 1;
+  return index < 0 ? null : `${history.prefix}${String(index).padStart(3, "0")}.parquet`;
+}
+
 // the window column carrying the full match count on every page row
 const TOTAL_COLUMN = "__total";
 
@@ -60,15 +73,21 @@ function csvCell(value: unknown): string {
 
 // a cached promise must never cache a FAILURE: reset on rejection so the
 // next call retries (a wasm/network blip is not fatal for the page's life)
-function retryable<T>(make: () => Promise<T>): () => Promise<T> {
+function retryable<T>(make: () => Promise<T>): (() => Promise<T>) & { forget(): void } {
   let cached: Promise<T> | null = null;
-  return () => {
-    cached ??= make().catch((err: unknown) => {
-      cached = null;
+  const get = () => {
+    if (cached) return cached;
+    const mine: Promise<T> = make().catch((err: unknown) => {
+      if (cached === mine) cached = null;
       throw err;
     });
-    return cached;
+    return (cached = mine);
   };
+  return Object.assign(get, {
+    forget() {
+      cached = null;
+    },
+  });
 }
 
 export function createStaticClient(options: StaticClientOptions = {}): DataClient {
@@ -76,33 +95,49 @@ export function createStaticClient(options: StaticClientOptions = {}): DataClien
   const fetchImpl = options.fetchImpl ?? fetch.bind(globalThis);
 
   // a 404 is a real "not published yet" (cached); a network error is not —
-  // it rejects inside, resolves null outside, and is retried next call
+  // it rejects, and is retried next call
+  let init: RequestInit | undefined;
   const loadManifest = retryable(() =>
-    fetchImpl(`${base}data/manifest.json`).then((r) =>
+    fetchImpl(`${base}data/manifest.json`, init).then((r) =>
       r.ok ? (r.json() as Promise<SiteManifest>) : null,
     ),
   );
-  const manifest = (): Promise<SiteManifest | null> => loadManifest().catch(() => null);
+  // a manifest that could not be read says nothing about the dataset: that is
+  // a network failure to show, never "not published" nor "no match"
+  const manifest = async (): Promise<SiteManifest | null> => {
+    try {
+      return await loadManifest();
+    } catch (err) {
+      throw new EngineError("network", `manifest.json: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  };
 
-  // the DuckDB runner needs the price-shard list up front (views are created
-  // at connect time) — resolve it from the manifest before booting DuckDB
-  const makeRunner =
+  const boot: Boot =
     options.runner ??
-    (async () => {
-      const shards = (await manifest())?.prices?.shards.map((s) => s.file) ?? [];
-      return import("./duckdb").then((m) => m.createDuckDbRunner(base, shards));
+    (async (signal) => {
+      const [m, { createDuckDbRunner }] = await Promise.all([loadManifest(), import("./duckdb")]);
+      return createDuckDbRunner(base, m?.browser, signal);
     });
 
-  const runner = retryable(makeRunner);
+  // A second boot may be there because the dataset was redeployed under the
+  // page (its file names are gone): ask for the manifest again, past the HTTP
+  // cache, and forget what was read from the old one.
+  const engine = superviseEngine((signal, attempt) => {
+    if (attempt > 0) {
+      init = { cache: "no-cache" };
+      loadManifest.forget();
+      schema.forget();
+      companies.clear();
+    }
+    return boot(signal, attempt);
+  });
 
   // one DESCRIBE feeds both the DSL whitelist and the query builder's field
   // list — the two can never drift from the published schema
-  const schema = retryable(() =>
-    runner().then(async (r) => {
-      const rows = await r.query("DESCRIBE snapshot_latest");
-      return rows.map((row) => ({ name: String(row.column_name), kind: fieldKind(String(row.column_type ?? "")) }));
-    }),
-  );
+  const schema = retryable(async () => {
+    const rows = await engine.query("DESCRIBE snapshot_latest");
+    return rows.map((row) => ({ name: String(row.column_name), kind: fieldKind(String(row.column_type ?? "")) }));
+  });
   const describe = async () =>
     (await schema()).map((f) => ({
       name: f.name,
@@ -158,9 +193,8 @@ export function createStaticClient(options: StaticClientOptions = {}): DataClien
             .map((c) => `"${c}"`)
             .join(", ")
         : "*";
-      const r = await runner();
       // rows + the full match count in ONE pass: the window runs before LIMIT
-      const rows = await r.query(
+      const rows = await engine.query(
         `SELECT ${projection}, count(*) OVER () AS "${TOTAL_COLUMN}"` +
           ` FROM snapshot_latest WHERE ${where}${order} LIMIT ${limit} OFFSET ${offset}`,
         params,
@@ -168,7 +202,7 @@ export function createStaticClient(options: StaticClientOptions = {}): DataClien
       let total = Number(rows[0]?.[TOTAL_COLUMN] ?? 0);
       if (rows.length === 0 && offset > 0) {
         // past the last page: no row carries the count — ask for it alone
-        const counted = await r.query(
+        const counted = await engine.query(
           `SELECT count(*) AS total FROM snapshot_latest WHERE ${where}`,
           params,
         );
@@ -202,8 +236,7 @@ export function createStaticClient(options: StaticClientOptions = {}): DataClien
         );
         for (const [, p] of prefix) params.push(...p);
       });
-      const r = await runner();
-      const [row] = await r.query(`SELECT ${selects.join(", ")} FROM snapshot_latest`, params);
+      const [row] = await engine.query(`SELECT ${selects.join(", ")} FROM snapshot_latest`, params);
       const out: FunnelCount[] = [];
       for (let i = 0; i < clauses.length; i += 1) {
         const cumulative = Number(row?.[`cumulative_${i}`] ?? 0);
@@ -219,12 +252,16 @@ export function createStaticClient(options: StaticClientOptions = {}): DataClien
   const companies = new Map<string, Promise<CompanyDetail | null>>();
   // the manifest check lives in company(), before the cache
   const loadCompany = async (symbol: string): Promise<CompanyDetail | null> => {
-    const r = await runner();
-    const profiles = await r.query("SELECT * FROM universe WHERE symbol = ?", [symbol]);
-    const periods = await r.query(
-      "SELECT * FROM snapshot_all WHERE symbol = ? ORDER BY period DESC",
-      [symbol],
-    );
+    const profiles = await engine.query("SELECT * FROM universe WHERE symbol = ?", [symbol]);
+    const history = (await loadManifest())?.browser?.history;
+    const file = history ? historyShard(history, symbol) : "snapshot.parquet";
+    const periods = file
+      ? await engine.query(
+          `SELECT * FROM read_parquet('${file.replaceAll("'", "''")}') WHERE symbol = ? ORDER BY period DESC`,
+          [symbol],
+          [file],
+        )
+      : [];
     if (profiles.length === 0 && periods.length === 0) return null;
     const profile =
       profiles.length > 0
@@ -247,18 +284,22 @@ export function createStaticClient(options: StaticClientOptions = {}): DataClien
       }
       const started = performance.now();
       const limit = Math.min(pageSize, MAX_LIMIT);
-      const { rows, total } = await runScreen(query, sort, limit, (page - 1) * pageSize, columns);
+      const { rows, total } = await engine.attempt(() =>
+        runScreen(query, sort, limit, (page - 1) * pageSize, columns),
+      );
       const tookMs = Math.round((performance.now() - started) * 100) / 100;
       return { rows, total, page, tookMs };
     },
 
     async funnel(clauses): Promise<FunnelCount[]> {
       if (clauses.length === 0 || !(await published())) return [];
-      return runFunnel(clauses);
+      return engine.attempt(() => runFunnel(clauses));
     },
 
     async exportCsv(query, sort, columns): Promise<CsvExport> {
-      const { rows, total } = await runScreen(query, sort, MAX_LIMIT, 0, columns?.length ? columns : undefined);
+      const { rows, total } = await engine.attempt(() =>
+        runScreen(query, sort, MAX_LIMIT, 0, columns?.length ? columns : undefined),
+      );
       const keep =
         columns && columns.length
           ? columns.filter((c) => rows.length === 0 || c in rows[0])
@@ -278,16 +319,13 @@ export function createStaticClient(options: StaticClientOptions = {}): DataClien
     },
 
     async company(symbol): Promise<CompanyDetail | null> {
-      // snapshot_all stays a view over the remote Parquet (materialising
-      // every period of every company would hold the whole history in
-      // browser memory): each symbol's answer is kept instead — the dataset
-      // does not change while the page is open. A failure is not kept, and
-      // neither is the null of a manifest that could not be read (a network
-      // blip is retried on the next call, like everywhere else here).
+      // the history is read shard by shard, never held: each symbol's answer
+      // is kept instead — the dataset does not change while the engine runs.
+      // A failure is not kept.
       if (!(await published())) return null;
       const kept = companies.get(symbol);
       if (kept) return kept;
-      const answer = loadCompany(symbol).catch((err: unknown) => {
+      const answer = engine.attempt(() => loadCompany(symbol)).catch((err: unknown) => {
         companies.delete(symbol);
         throw err;
       });
@@ -307,34 +345,43 @@ export function createStaticClient(options: StaticClientOptions = {}): DataClien
 
     async fields(): Promise<FieldInfo[]> {
       if (!(await published())) return [];
-      return describe();
+      return engine.attempt(describe);
     },
 
-    async prices(symbol): Promise<PriceBar[]> {
-      // no prices block → no `prices` view was registered; nothing to query
-      if (!(await manifest())?.prices) return [];
-      const r = await runner();
+    prices: (symbol) => engine.attempt(async (): Promise<PriceBar[]> => {
+      // disjoint, symbol-sorted shards: at most one can hold the symbol
+      const shard = (await manifest())?.prices?.shards.find(
+        (s) => s.min_symbol <= symbol && symbol <= s.max_symbol,
+      );
+      if (!shard) return [];
       // strftime in SQL keeps the shape byte-identical to the API contract
-      const rows = await r.query(
-        "SELECT strftime(date, '%Y-%m-%d') AS date, open, high, low, close," +
-          " adj_close, volume, source FROM prices WHERE symbol = ? ORDER BY date",
+      const rows = await engine.query(
+        "SELECT strftime(date, '%Y-%m-%d') AS date, open, high, low, close, adj_close, volume, source" +
+          ` FROM read_parquet('${shard.file.replaceAll("'", "''")}') WHERE symbol = ? ORDER BY date`,
         [symbol],
+        [shard.file],
       );
       return rows.map(normalizeRow) as unknown as PriceBar[];
-    },
+    }),
 
     async search(q): Promise<SearchHit[]> {
       if (!q.trim() || !(await published())) return [];
-      const r = await runner();
+      // the four searched columns, read once per engine (~1.5 MB): over HTTP
+      // on every keystroke they would lag, at boot nobody needs them yet
       // a literal substring, like the API: LIKE's own % and _ are escaped
       const needle = q.trim().replace(/\\/g, "\\\\").replace(/%/g, "\\%").replace(/_/g, "\\_");
-      const rows = await r.query(
-        "SELECT symbol, name, country, sector FROM universe" +
-          " WHERE symbol ILIKE ? ESCAPE '\\' OR name ILIKE ? ESCAPE '\\' ORDER BY symbol LIMIT ?",
-        [`%${needle}%`, `%${needle}%`, 20],
-      );
+      const rows = await engine.attempt(async () => {
+        await engine.query(`CREATE TEMP TABLE IF NOT EXISTS search_names AS ${SEARCH_SELECT}`);
+        return engine.query(
+          "SELECT symbol, name, country, sector FROM search_names" +
+            " WHERE symbol ILIKE ? ESCAPE '\\' OR name ILIKE ? ESCAPE '\\' ORDER BY symbol LIMIT ?",
+          [`%${needle}%`, `%${needle}%`, 20],
+        );
+      });
       return rows.map(normalizeRow) as unknown as SearchHit[];
     },
+
+    restart: () => engine.restart(),
 
     async requestFetch(): Promise<never> {
       // the hosted demo has no ingest service behind it — the drawer hides
