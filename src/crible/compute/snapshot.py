@@ -341,7 +341,7 @@ def _overlay_latest(
     last = len(out) - 1
     for col in MOMENTUM_COLUMNS:
         out.iloc[last, out.columns.get_loc(col)] = features.get(col, float("nan"))
-    ttm = select_ttm(audited_frames, frames, price_asof)
+    ttm = select_ttm(audited_frames, frames, price_asof, annual=canonical)
     latest_price = price.iloc[-1] if price is not None else float("nan")
     latest_shares = price_shares(canonical).iloc[-1]
     market_cap_latest = (
@@ -985,7 +985,8 @@ BASE_REFERENCE_NAME = "base-reference.parquet"
 # 14: values only — one row per fiscal year (52/53-week year ends, stray dates)
 # 15: values only — receivables_turnover the right way up (sales / receivables)
 # 16: values only — no price-based figure on a preferred share
-ENGINE_SCHEMA_VERSION = 16
+# 17: values only — a fiscal year newer than the last four quarters is the TTM
+ENGINE_SCHEMA_VERSION = 17
 
 
 def publish_incremental(

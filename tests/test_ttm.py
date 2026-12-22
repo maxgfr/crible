@@ -139,3 +139,50 @@ def test_ttm_window_far_older_than_the_price_is_rejected() -> None:
     stale = build_symbol_snapshot("T.PA", frames, computed_at=1.0, price_quote=(10.0, "2026-09-30"))
     assert pd.isna(stale.iloc[-1]["ttm_revenue"])  # 273 days before the price
     assert pd.isna(stale.iloc[-1]["price_to_earnings_ttm"])
+
+
+def test_a_year_filed_after_the_last_quarter_is_the_trailing_year() -> None:
+    """Apple's fiscal 2026 (to 2026-09-26) was filed on November 3 without a
+    fourth quarter of its own: the TTM published in December still ended in
+    June, 466,823 $M of revenue under the 478,834 of the year next to it."""
+    quarters = ["2025-09-27", "2025-12-27", "2026-03-28", "2026-06-27"]
+    frames = {
+        ("income", "annual"): income_frame(
+            {"TotalRevenue": [416_161.0, 478_834.0], "NetIncome": [112_010.0, 132_175.0]},
+            ["2025-09-27", "2026-09-26"],
+        ),
+        ("cashflow", "annual"): income_frame(
+            {"OperatingCashFlow": [111_482.0, 145_097.0]}, ["2025-09-27", "2026-09-26"]
+        ),
+        **quarterly_frames(
+            quarters,
+            revenue=[102_466.0, 143_756.0, 111_184.0, 109_417.0],
+            ni=[27_466.0, 42_097.0, 29_578.0, 29_789.0],
+        ),
+    }
+
+    def latest(**annual_changes) -> pd.Series:
+        changed = {**frames, ("income", "annual"): frames[("income", "annual")].assign(**annual_changes)}
+        return build_symbol_snapshot("AAPL", changed, price_quote=(250.0, "2026-12-21")).iloc[-1]
+
+    row = latest()
+    assert (row["ttm_revenue"], row["ttm_net_income"], row["ttm_operating_cashflow"]) == (
+        478_834.0,
+        132_175.0,
+        145_097.0,
+    )
+    assert pd.isna(row["ttm_free_cash_flow"])  # no capex for the year: not the old window's
+    # the year misses a flow: the quarters are all there is
+    assert latest(NetIncome=[112_010.0, None])["ttm_revenue"] == 466_823.0
+
+
+def test_the_year_never_replaces_newer_or_same_quarters() -> None:
+    annual = {
+        (s, "annual"): income_frame(rows, ["2023-12-31", "2024-12-31", "2025-12-28"])
+        for s, rows in IMPROVING.items()
+    }
+    same = build_symbol_snapshot("T.PA", {**annual, **quarterly_frames(QUARTER_ENDS)}, computed_at=1.0)
+    assert same.iloc[-1]["ttm_revenue"] == pytest.approx(500.0)
+    newer = [*QUARTER_ENDS[1:], "2026-03-31"]
+    later = build_symbol_snapshot("T.PA", {**annual, **quarterly_frames(newer)}, computed_at=1.0)
+    assert later.iloc[-1]["ttm_revenue"] == pytest.approx(500.0)
