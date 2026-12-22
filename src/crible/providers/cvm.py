@@ -1,10 +1,15 @@
 """Audited Brazil — CVM open-data DFP bulk (fully-free, ODbL).
 
 dados.cvm.gov.br publishes every listed company's annual statements (DFP,
-2010→) as keyless yearly ZIPs of semicolon CSVs, ISO-8859-1, BRL. The chart
-of accounts is FIXED (`CD_CONTA`), so mapping to crible's yfinance-vocabulary
-raw is a code table, not a heuristic. Rules, each pinned by a test:
+2010→) as keyless yearly ZIPs of semicolon CSVs, ISO-8859-1, BRL. The charts
+of accounts are FIXED, so mapping to crible's yfinance-vocabulary raw is a
+table, not a heuristic. Rules, each pinned by a test:
 
+- banks and insurers have charts of their own, where a code means something
+  else (2.03 is the equity of a manufacturer, the deposits of a bank): a line
+  is read by its code (``CD_CONTA``) AND its standard label (``DS_CONTA``);
+- equity is the parent's share, as in every other source: the line includes
+  the non-controlling interests, which have a line of their own;
 - ``ORDEM_EXERC == 'ÚLTIMO'`` only (drops the restated prior-year duplicate);
 - ``ESCALA_MOEDA == 'MIL'`` → ×1000 (values ship in BRL thousands);
 - consolidated (``_con``) members win; individual (``_ind``) only fills
@@ -22,6 +27,7 @@ from __future__ import annotations
 
 import csv
 import io
+import unicodedata
 import zipfile
 from pathlib import Path
 
@@ -40,32 +46,61 @@ _MEMBER_STATEMENTS = {
     "DFC_MI": "cashflow",
 }
 
-# CD_CONTA → (yfinance column, rank, negate). Lower rank wins when several
-# codes feed one column (3.11.01 'attributable to parent' over 3.11). Costs
-# and taxes ship negative in the DRE → negate into the positive convention.
-CODE_MAP: dict[str, tuple[str, int, bool]] = {
+# (codes, start of the standard label, yfinance column, rank, negate). The label
+# is compared without accents or case; "" where the code means the same thing in
+# every chart. Lower rank wins when several lines feed one column ('attributable
+# to parent' over the consolidated result). Costs and taxes ship negative in the
+# DRE → negate into the positive convention.
+_ACCOUNTS: tuple[tuple[tuple[str, ...], str, str, int, bool], ...] = (
     # BPA — assets
-    "1": ("TotalAssets", 0, False),
-    "1.01": ("CurrentAssets", 0, False),
-    "1.01.01": ("CashAndCashEquivalents", 0, False),
-    "1.01.03": ("AccountsReceivable", 0, False),
-    "1.01.04": ("Inventory", 0, False),
+    (("1",), "", "TotalAssets", 0, False),
+    (("1.01",), "ativo circulante", "CurrentAssets", 0, False),
+    (("1.01", "1.01.01"), "caixa e equivalentes de caixa", "CashAndCashEquivalents", 0, False),
+    (("1.01.01",), "disponibilidades", "CashAndCashEquivalents", 0, False),
+    (("1.01.03",), "contas a receber", "AccountsReceivable", 0, False),
+    (("1.01.04",), "estoques", "Inventory", 0, False),
     # BPP — liabilities & equity
-    "2.01": ("CurrentLiabilities", 0, False),
-    "2.02.01": ("LongTermDebt", 0, False),
-    "2.03": ("StockholdersEquity", 0, False),
+    (("2.01",), "passivo circulante", "CurrentLiabilities", 0, False),
+    (("2.02.01",), "emprestimos e financiamentos", "LongTermDebt", 0, False),
+    (("2.03", "2.05", "2.07", "2.08"), "patrimonio liquido", "StockholdersEquity", 0, False),
     # DRE — income statement
-    "3.01": ("TotalRevenue", 0, False),
-    "3.02": ("CostOfRevenue", 0, True),
-    "3.03": ("GrossProfit", 0, False),
-    "3.05": ("OperatingIncome", 0, False),
-    "3.07": ("PretaxIncome", 0, False),
-    "3.08": ("TaxProvision", 0, True),
-    "3.11.01": ("NetIncome", 0, False),
-    "3.11": ("NetIncome", 1, False),
+    (("3.01",), "", "TotalRevenue", 0, False),
+    (("3.02",), "", "CostOfRevenue", 0, True),
+    (("3.03",), "", "GrossProfit", 0, False),
+    (("3.05", "3.07"), "resultado antes do resultado financeiro", "OperatingIncome", 0, False),
+    (("3.05", "3.07", "3.09"), "resultado antes dos tributos", "PretaxIncome", 0, False),
+    (("3.07",), "resultado antes tributacao", "PretaxIncome", 0, False),
+    (("3.06", "3.08", "3.10"), "imposto de renda e contribuicao social", "TaxProvision", 0, True),
+    (("3.08",), "provisao para ir", "TaxProvision", 0, True),
+    (("3.09.01", "3.11.01", "3.13.01"), "atribuido a", "NetIncome", 0, False),
+    (("3.09", "3.11", "3.13"), "lucro/prejuizo", "NetIncome", 1, False),
+    (("3.11",), "lucro ou prejuizo liquido", "NetIncome", 1, False),
     # DFC — cash flow (direct and indirect methods share the top code)
-    "6.01": ("OperatingCashFlow", 0, False),
-}
+    (("6.01",), "", "OperatingCashFlow", 0, False),
+)
+_BY_CODE: dict[str, list[tuple[str, str, int, bool]]] = {}
+for _codes, _label, _column, _rank, _negate in _ACCOUNTS:
+    for _code in _codes:
+        _BY_CODE.setdefault(_code, []).append((_label, _column, _rank, _negate))
+
+# the non-controlling interests, inside the equity block of each chart
+_MINORITY = "_minority"
+for _code, _label in (
+    ("2.03.09", "participacao dos acionistas nao controladores"),
+    ("2.07.02", "patrimonio liquido atribuido aos nao controladores"),
+    ("2.08.09", "participacao dos acionistas nao controladores"),
+):
+    _BY_CODE[_code] = [(_label, _MINORITY, 0, False)]
+
+
+def _account(code: str, label: str) -> tuple[str, int, bool] | None:
+    """(column, rank, negate) of one statement line; None when crible has no
+    use for it, or when the chart it comes from means something else by it."""
+    candidates = _BY_CODE.get(code)
+    if candidates is None:
+        return None
+    folded = unicodedata.normalize("NFKD", label).encode("ascii", "ignore").decode().lower().strip()
+    return next((tuple(rest) for start, *rest in candidates if folded.startswith(start)), None)
 
 
 def _member_kind(name: str) -> tuple[str, str] | None:
@@ -90,7 +125,7 @@ def parse_dfp(zip_path: Path | str, wanted: set[str]) -> dict[str, dict[tuple[st
     """One DFP yearly ZIP → {CNPJ: frames} for the wanted companies.
 
     Consolidated members win whole statements; ``ÚLTIMO`` rows only; MIL
-    scaling; ranked code map; the highest ``VERSAO`` of a refiled statement. Frames carry a ``period`` column (fiscal year
+    scaling; ranked accounts; the highest ``VERSAO`` of a refiled statement. Frames carry a ``period`` column (fiscal year
     end date) in crible's yfinance vocabulary.
     """
     # values[cnpj][statement][period][column] = (rank, -version, value): the
@@ -105,7 +140,7 @@ def parse_dfp(zip_path: Path | str, wanted: set[str]) -> dict[str, dict[tuple[st
                 continue
             if scope == "ind" and (cnpj, statement) in consolidated:
                 continue
-            mapped = CODE_MAP.get(row.get("CD_CONTA", ""))
+            mapped = _account(row.get("CD_CONTA", ""), row.get("DS_CONTA") or "")
             if mapped is None:
                 continue
             column, rank, negate = mapped
@@ -113,6 +148,8 @@ def parse_dfp(zip_path: Path | str, wanted: set[str]) -> dict[str, dict[tuple[st
                 value = float(row.get("VL_CONTA", ""))
             except (TypeError, ValueError):
                 continue
+            if value == 0 and column == "NetIncome" and rank == 0:
+                continue  # the split was left blank: the consolidated result stands
             if row.get("ESCALA_MOEDA") == "MIL":
                 value *= 1000.0
             if negate:
@@ -141,6 +178,13 @@ def parse_dfp(zip_path: Path | str, wanted: set[str]) -> dict[str, dict[tuple[st
                 if kind is None or kind[1] != scope:
                     continue
                 _ingest(_rows(bundle, member), _MEMBER_STATEMENTS[kind[0]], scope)
+
+    for statements in values.values():
+        for columns in statements.get("balance", {}).values():
+            minority = columns.pop(_MINORITY, None)
+            if minority and "StockholdersEquity" in columns:
+                rank, version, total = columns["StockholdersEquity"]
+                columns["StockholdersEquity"] = (rank, version, total - minority[2])
 
     frames: dict[str, dict[tuple[str, str], pd.DataFrame]] = {}
     for cnpj, statements in values.items():
