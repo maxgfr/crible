@@ -39,8 +39,10 @@ INCOME_FIELDS = {
     "營業利益（損失）": ("OperatingIncome", 0),
     "稅前淨利（淨損）": ("PretaxIncome", 0),
     "所得稅費用（利益）": ("TaxProvision", 0),
-    "本期淨利（淨損）": ("NetIncome", 0),
-    "繼續營業單位本期淨利（淨損）": ("NetIncome", 1),
+    # the parent's share, as for equity; blank when there is no minority
+    "淨利（淨損）歸屬於母公司業主": ("NetIncome", 0),
+    "本期淨利（淨損）": ("NetIncome", 1),
+    "繼續營業單位本期淨利（淨損）": ("NetIncome", 2),
 }
 BALANCE_FIELDS = {
     "流動資產": ("CurrentAssets", 0),
