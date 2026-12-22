@@ -964,7 +964,8 @@ BASE_REFERENCE_NAME = "base-reference.parquet"
 #     Ohlson's size term in millions, net_debt_to_ebitda without a price,
 #     split de-duplication across sources, the newest positive close
 # 14: values only — one row per fiscal year (52/53-week year ends, stray dates)
-ENGINE_SCHEMA_VERSION = 14
+# 15: values only — receivables_turnover the right way up (sales / receivables)
+ENGINE_SCHEMA_VERSION = 15
 
 
 def publish_incremental(
