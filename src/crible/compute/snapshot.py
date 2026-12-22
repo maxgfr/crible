@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import contextlib
 import logging
+import re
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -104,6 +105,8 @@ def build_symbol_snapshot(
             features = _fill_features(features, quote_features)
     if price is not None and price_asof and _stale_period(canonical.index[-1], price_asof):
         # a 2015 fiscal year priced at today's close is no P/E at all
+        price = pd.Series(float("nan"), index=price.index)
+    if price is not None and is_preferred(symbol):
         price = pd.Series(float("nan"), index=price.index)
     reporting = currency[1] if currency else None
     if price is not None and currency:
@@ -553,6 +556,22 @@ def derivative_listings(universe: set[str]) -> set[str]:
     return out
 
 
+# Yahoo's spellings of a preferred series: JPM-PD in New York (ETI-P when the
+# company has only one), ENB-PA.TO, BN-PFM.TO, PVF-PV.V and BTC-PA.CN in Canada,
+# CORE-PREF.ST and CPHCAP-PREF32.CO in the Nordics. Elsewhere a bare « -P »
+# belongs to the company: a capital pool on the TSX Venture (HCO-P.V), a share
+# class in Madrid (GRF-P.MC).
+_PREFERRED = re.compile(r"[A-Z0-9]+-P(|F?[A-Z](\.(TO|V|CN))?|REF(\d+|-[A-Z])?\.(ST|CO))")
+
+
+def is_preferred(symbol: str) -> bool:
+    """A preferred share: Yahoo serves it the company's statements, but its
+    $25 par price says nothing about the common equity those describe —
+    JPM-PD had a P/E of 1.0 and a value rank of 98.5, a tenth of the US
+    screens « P/E < 6 » were such lines. The row stays, without a price."""
+    return _PREFERRED.fullmatch(symbol) is not None
+
+
 def _universe_symbols(data_dir: Path | str) -> set[str]:
     path = Path(data_dir) / "universe.parquet"
     if not path.exists():
@@ -965,7 +984,8 @@ BASE_REFERENCE_NAME = "base-reference.parquet"
 #     split de-duplication across sources, the newest positive close
 # 14: values only — one row per fiscal year (52/53-week year ends, stray dates)
 # 15: values only — receivables_turnover the right way up (sales / receivables)
-ENGINE_SCHEMA_VERSION = 15
+# 16: values only — no price-based figure on a preferred share
+ENGINE_SCHEMA_VERSION = 16
 
 
 def publish_incremental(
