@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import contextlib
 import logging
+import re
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -103,6 +104,8 @@ def build_symbol_snapshot(
             features = _fill_features(features, quote_features)
     if price is not None and price_asof and _stale_period(canonical.index[-1], price_asof):
         # a 2015 fiscal year priced at today's close is no P/E at all
+        price = pd.Series(float("nan"), index=price.index)
+    if price is not None and is_preferred(symbol):
         price = pd.Series(float("nan"), index=price.index)
     reporting = currency[1] if currency else None
     if price is not None and currency:
@@ -550,6 +553,20 @@ def derivative_listings(universe: set[str]) -> set[str]:
     return out
 
 
+# Yahoo's spelling of a preferred series: JPM-PD in New York, ENB-PA.TO in
+# Toronto. (On the TSX Venture « -P » is a capital pool company, in London and
+# Madrid it belongs to the company: HCO-P.V, GRF-P.MC.)
+_PREFERRED = re.compile(r"[A-Z]+-P[A-Z](\.TO)?")
+
+
+def is_preferred(symbol: str) -> bool:
+    """A preferred share: Yahoo serves it the company's statements, but its
+    $25 par price says nothing about the common equity those describe —
+    JPM-PD had a P/E of 1.0 and a value rank of 98.5, a tenth of the US
+    screens « P/E < 6 » were such lines. The row stays, without a price."""
+    return _PREFERRED.fullmatch(symbol) is not None
+
+
 def _universe_symbols(data_dir: Path | str) -> set[str]:
     path = Path(data_dir) / "universe.parquet"
     if not path.exists():
@@ -960,7 +977,8 @@ BASE_REFERENCE_NAME = "base-reference.parquet"
 #     gross_margin_stability, net_cash_to_market_cap, ev_to_fcf; values:
 #     Ohlson's size term in millions, net_debt_to_ebitda without a price,
 #     split de-duplication across sources, the newest positive close
-ENGINE_SCHEMA_VERSION = 13
+# 16: values only — no price-based figure on a preferred share
+ENGINE_SCHEMA_VERSION = 16
 
 
 def publish_incremental(

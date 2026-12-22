@@ -1696,6 +1696,37 @@ def test_derivatives_need_a_four_letter_base() -> None:
     assert derivative_listings(universe) == {"DAVEW", "TDGMW", "ABCDU"}
 
 
+@pytest.mark.parametrize("symbol", ["JPM-PD", "ENB-PA.TO"])
+def test_a_preferred_share_is_not_priced_as_the_common(symbol) -> None:
+    """JPM-PD: $24.6 over JPMorgan's $20 of earnings per COMMON share, a
+    published P/E of 1.0 (JPM itself: 14.9)."""
+    frames = {
+        ("income", "annual"): income_frame({"TotalRevenue": [182.4], "NetIncome": [57.0]}, ["2025-12-31"]),
+        ("balance", "annual"): income_frame(
+            {"StockholdersEquity": [362.4], "OrdinarySharesNumber": [2.7]}, ["2025-12-31"]
+        ),
+    }
+
+    def row(ticker: str) -> pd.Series:
+        return build_symbol_snapshot(
+            ticker, frames, price_quote=(24.6, "2026-02-13"), quote_features={"return_6m": 0.02}
+        ).iloc[-1]
+
+    common, preferred = row("JPM"), row(symbol)
+    priced = ["market_cap", "price_to_book_ratio"]
+    assert common[priced].notna().all() and preferred[priced].isna().all()
+    # the company's own figures and the line's own momentum stay
+    assert preferred["net_income"] == 57.0 and preferred["return_6m"] == 0.02
+    assert set(common.index) == set(preferred.index)
+
+
+@pytest.mark.parametrize("symbol", ["HCO-P.V", "GRF-P.MC", "PUK-P", "BRK-B", "PBR-A", "SPG", "REI-UN.TO"])
+def test_other_dashed_listings_are_not_preferred_shares(symbol) -> None:
+    from crible.compute.snapshot import is_preferred
+
+    assert not is_preferred(symbol)
+
+
 def test_derivatives_spelled_with_a_separator() -> None:
     """RAC-WS next to RAC: the NYSE spelling of a warrant is a derivative
     too, while share classes, preferreds and exchange suffixes stay."""
