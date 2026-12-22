@@ -9,6 +9,7 @@ import zipfile
 
 import duckdb
 import pandas as pd
+import pytest
 
 from crible.providers.cvm import parse_dfp, resolve_cvm
 
@@ -21,8 +22,19 @@ DFP_HEADER = (
 )
 
 
-def _dfp_line(cnpj, ordem, period, code, value, escala="MIL") -> str:
-    return f"{cnpj};{period};1;X;001;DF;REAL;{escala};{ordem};{period[:4]}-01-01;{period};{code};D;{value};S"
+# the standard labels of the general chart of accounts
+LABELS = {
+    "1": "Ativo Total",
+    "3.01": "Receita de Venda de Bens e/ou Serviços",
+    "3.02": "Custo dos Bens e/ou Serviços Vendidos",
+    "3.11": "Lucro/Prejuízo Consolidado do Período",
+    "3.11.01": "Atribuído a Sócios da Empresa Controladora",
+}
+
+
+def _dfp_line(cnpj, ordem, period, code, value, escala="MIL", label=None) -> str:
+    label = label or LABELS[code]
+    return f"{cnpj};{period};1;X;001;DF;REAL;{escala};{ordem};{period[:4]}-01-01;{period};{code};{label};{value};S"
 
 
 def _zip(members: dict[str, str]) -> io.BytesIO:
@@ -116,9 +128,7 @@ def test_parse_dfp_keeps_the_latest_version_of_a_refiled_statement(tmp_path) -> 
     row read used to win, i.e. the superseded number whenever v1 came first."""
 
     def line(version: int, value: str) -> str:
-        return (
-            f"{CNPJ_BB};2024-12-31;{version};X;001;DF;REAL;MIL;ÚLTIMO;2024-01-01;2024-12-31;3.01;D;{value};S"
-        )
+        return f"{CNPJ_BB};2024-12-31;{version};X;001;DF;REAL;MIL;ÚLTIMO;2024-01-01;2024-12-31;3.01;{LABELS['3.01']};{value};S"
 
     for order in ((1, 2), (2, 1)):  # whatever the order of the rows in the file
         rows = [
@@ -129,6 +139,129 @@ def test_parse_dfp_keeps_the_latest_version_of_a_refiled_statement(tmp_path) -> 
         path.write_bytes(_zip({"dfp_cia_aberta_DRE_con_2024.csv": "\n".join([DFP_HEADER, *rows])}).getvalue())
         income = parse_dfp(path, {CNPJ_BB})[CNPJ_BB][("income", "annual")].set_index("period")
         assert income.loc["2024-12-31", "TotalRevenue"] == 1_200_000.0
+
+
+def _parsed(tmp_path, lines: list[tuple[str, str, str]]) -> dict[str, float]:
+    """The figures of one consolidated filing for 2025, given its lines."""
+    members: dict[str, list[str]] = {}
+    for code, label, value in lines:
+        member = {"1": "BPA", "2": "BPP", "3": "DRE"}[code[0]]
+        members.setdefault(member, [DFP_HEADER]).append(
+            _dfp_line(CNPJ_BB, "ÚLTIMO", "2025-12-31", code, value, label=label)
+        )
+    path = tmp_path / "dfp.zip"
+    path.write_bytes(
+        _zip({f"dfp_cia_aberta_{m}_con_2025.csv": "\n".join(rows) for m, rows in members.items()}).getvalue()
+    )
+    figures: dict[str, float] = {}
+    for frame in parse_dfp(path, {CNPJ_BB})[CNPJ_BB].values():
+        figures.update(frame.iloc[-1].drop("period").to_dict())
+    return figures
+
+
+def test_parse_dfp_reads_a_bank_by_its_own_chart(tmp_path) -> None:
+    """Lines of Itaú's 2025 filing. A bank's 2.03 is its deposits and its 3.05
+    the result before tax: it was published with 2,351 billion of equity."""
+    figures = _parsed(
+        tmp_path,
+        [
+            ("1", "Ativo Total", "3066169000"),
+            ("1.01", "Caixa e Equivalentes de Caixa", "37144000"),
+            ("2.01", "Passivos Financeiros ao Valor Justo através do Resultado", "71427000"),
+            ("2.02.01", "Depósitos", "897937449"),
+            ("2.03", "Passivos Financeiros ao Custo Amortizado", "2350901000"),
+            ("2.08", "Patrimônio Líquido Consolidado", "215076000"),
+            ("2.08.09", "Participação dos Acionistas Não Controladores", "10575000"),
+            ("3.01", "Receitas da Intermediação Financeira", "387118000"),
+            ("3.05", "Resultado Antes dos Tributos sobre o Lucro", "50250000"),
+            ("3.06", "Imposto de Renda e Contribuição Social sobre o Lucro", "-4401000"),
+            ("3.07", "Resultado Líquido das Operações Continuadas", "45849000"),
+            ("3.08", "Resultado Líquido das Operações Descontinuadas", "0"),
+            ("3.09", "Lucro/Prejuízo Consolidado do Período", "45849000"),
+            ("3.09.01", "Atribuído a Sócios da Empresa Controladora", "44857000"),
+        ],
+    )
+    # no current assets, current liabilities, borrowings nor operating income:
+    # the filing has no such line
+    assert figures == {
+        "TotalAssets": 3_066_169e6,
+        "CashAndCashEquivalents": 37_144e6,
+        "StockholdersEquity": 204_501e6,
+        "TotalRevenue": 387_118e6,
+        "PretaxIncome": 50_250e6,
+        "TaxProvision": 4_401e6,
+        "NetIncome": 44_857e6,
+    }
+
+
+def test_parse_dfp_reads_an_insurer_by_its_own_chart(tmp_path) -> None:
+    """Lines of BB Seguridade's 2025 filing."""
+    figures = _parsed(
+        tmp_path,
+        [
+            ("1.01", "Ativo Circulante", "11383437"),
+            ("1.01.01", "Caixa e Equivalentes de Caixa", "8855104"),
+            ("2.02.01", "Passivo Exigível a Longo Prazo", "3806319"),
+            ("2.03", "Patrimônio Líquido Consolidado", "10384393"),
+            ("3.05", "Outras Receitas e Despesas Operacionais", "4812035"),
+            ("3.07", "Resultado Antes do Resultado Financeiro e dos Tributos", "9865768"),
+            ("3.09", "Resultado Antes dos Tributos sobre o Lucro", "10941368"),
+            ("3.10", "Imposto de Renda e Contribuição Social sobre o Lucro", "-1924039"),
+            ("3.11", "Resultado Líquido das Operações Continuadas", "9017328"),
+            ("3.13", "Lucro/Prejuízo Consolidado do Período", "9017329"),
+        ],
+    )
+    assert figures == {
+        "CurrentAssets": 11_383_437e3,
+        "CashAndCashEquivalents": 8_855_104e3,
+        "StockholdersEquity": 10_384_393e3,
+        "OperatingIncome": 9_865_768e3,
+        "PretaxIncome": 10_941_368e3,
+        "TaxProvision": 1_924_039e3,
+        "NetIncome": 9_017_329e3,
+    }
+
+
+@pytest.mark.parametrize(
+    ("lines", "parent"),
+    [
+        # Cosan: 25.7 of its 31.0 billion belong to other shareholders
+        (
+            [
+                ("2.03", "Patrimônio Líquido Consolidado", "31009632"),
+                ("2.03.09", "Participação dos Acionistas Não Controladores", "25705404"),
+            ],
+            5_304_228e3,
+        ),
+        # Banco do Brasil: the banks' chart has the line elsewhere
+        (
+            [
+                ("2.03", "Provisões", "38689885"),
+                ("2.07", "Patrimônio Líquido Consolidado", "193567416"),
+                ("2.07.01", "Patrimônio Líquido Atribuído ao Controlador", "189207675"),
+                ("2.07.02", "Patrimônio Líquido Atribuído aos Não Controladores", "4359741"),
+            ],
+            189_207_675e3,
+        ),
+    ],
+    ids=["general", "bank"],
+)
+def test_parse_dfp_equity_is_the_parents_share(tmp_path, lines, parent) -> None:
+    """Lines of the 2025 filings."""
+    assert _parsed(tmp_path, lines) == {"StockholdersEquity": parent}
+
+
+def test_parse_dfp_a_blank_split_is_not_a_net_income_of_zero(tmp_path) -> None:
+    """Sabesp, 2025: a line the company leaves blank ships as 0."""
+    figures = _parsed(
+        tmp_path,
+        [
+            ("3.11", "Lucro/Prejuízo Consolidado do Período", "8462059"),
+            ("3.11.01", "Atribuído a Sócios da Empresa Controladora", "0"),
+            ("3.11.02", "Atribuído a Sócios Não Controladores", "0"),
+        ],
+    )
+    assert figures == {"NetIncome": 8_462_059e3}
 
 
 def test_resolve_cvm_maps_trading_codes(tmp_path) -> None:
