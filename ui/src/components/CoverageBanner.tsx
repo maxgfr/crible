@@ -9,7 +9,8 @@ export function CoverageBanner() {
   const [data, setData] = useState<SiteManifest | null | "loading">("loading");
 
   useEffect(() => {
-    manifest().then(setData).catch(() => setData(null));
+    // no answer is not "not published": the screen itself reports the failure
+    manifest().then(setData).catch(() => {});
   }, []);
 
   if (data === "loading") return null;

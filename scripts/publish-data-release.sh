@@ -20,7 +20,7 @@
 # two publishers overlapping, can leave a mixed-generation release — observed
 # live on 2026-07-15 (site-data.tar.gz 8h newer than crible-data.tar.gz). The
 # post-upload verification below fails the run loudly when any expected asset
-# is missing or predates this publish, and prunes orphan prices-NN.parquet
+# is missing or predates this publish, and prunes orphan prices-NN-ID.parquet
 # shards that --clobber (replace-only, never delete) would leave behind.
 # The existence check distinguishes a confirmed 404 from transient API errors
 # — a flaky `gh release view` once read as "missing" and the blind create

@@ -42,9 +42,17 @@ it.
 one-time, browser-cached fetch that powers search over all 151k listings).
 Since the EDGAR bulk sweep (2026-07-13), the snapshot covers the whole US
 market (audited fundamentals, 8 fiscal years max) plus the crawled European
-sample — tens of MB of parquet, still fetched via HTTP range requests. It also
+sample: about 160 MB of parquet, which no browser downloads. The page reads
+three files laid out for it, by HTTP range requests: `latest-<id>.parquet` (one
+row per company, a column is fetched when a screen names it),
+`history-<id>-<n>.parquet` (whole companies, ~500 rows a shard: a company page
+fetches one) and `universe-<id>.parquet` (search). `<id>` comes from the
+content, so an open page never mixes two datasets; `manifest.json` names them
+under `browser`. `snapshot.parquet` and `universe.parquet` stay published, with
+the same rows, for downloads and for pages opened before the change. The site also
 ships the daily price series as symbol-sorted, size-bounded shards
-(`site-data/prices-*.parquet`, ~400-day window; each shard is kept under the
+(`site-data/prices-<n>-<id>.parquet`, named in `manifest.json`, `<id>` from the
+content too; ~400-day window; each shard is kept under the
 95 MB git wall and the total is watched via the manifest `prices.bytes`). What
 Pages serves is only `site-data/`; the rest of the raw layer lives on the
 branch/release for bootstrap purposes.

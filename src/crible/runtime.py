@@ -25,16 +25,22 @@ class SnapshotMissingError(RuntimeError):
     """No snapshot has been computed yet — run `crible ingest` then `crible compute`."""
 
 
+def latest_select(relation: str) -> str:
+    """One row per symbol, its latest period — the ONE definition of what a
+    screen runs on: here for the CLI and the API, at export time for the
+    hosted site (site_export)."""
+    return f"""
+    SELECT * EXCLUDE (_rn) FROM (
+        SELECT s.*, row_number() OVER (PARTITION BY s.symbol ORDER BY s.period DESC) AS _rn
+        FROM {relation} s
+    ) WHERE _rn = 1
+"""
+
+
 # The latest-period table is materialised ONCE per published snapshot (keyed
 # on its path + mtime + size) instead of re-running the row_number() window
 # over the whole parquet on every request — twice (rows + count) before.
-_LATEST_SQL = """
-    CREATE TABLE snapshot_latest AS
-    SELECT * EXCLUDE (_rn) FROM (
-        SELECT s.*, row_number() OVER (PARTITION BY s.symbol ORDER BY s.period DESC) AS _rn
-        FROM read_parquet(?) s
-    ) WHERE _rn = 1
-"""
+_LATEST_SQL = f"CREATE TABLE snapshot_latest AS {latest_select('read_parquet(?)')}"
 _latest_lock = threading.Lock()
 _latest_cache: dict[str, tuple[tuple[int, int], duckdb.DuckDBPyConnection, dict[str, str]]] = {}
 

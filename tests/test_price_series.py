@@ -121,11 +121,9 @@ def test_export_packs_whole_symbols_into_sorted_disjoint_shards(tmp_path, tmp_pa
     out = tmp_path_factory.mktemp("site")
 
     block = export_price_shards(tmp_path, out, max_rows_per_shard=12)
-    assert [s["file"] for s in block["shards"]] == [
-        "prices-00.parquet",
-        "prices-01.parquet",
-        "prices-02.parquet",
-    ]
+    names = [s["file"] for s in block["shards"]]
+    assert [name[:10] for name in names] == ["prices-00-", "prices-01-", "prices-02-"]
+    assert sorted(f.name for f in out.iterdir()) == names
     assert block["symbols"] == 3 and block["bars"] == 30 and block["window_days"] == 400
     # whole symbols per shard, symbol-sorted and disjoint
     seen: list[str] = []
@@ -136,6 +134,25 @@ def test_export_packs_whole_symbols_into_sorted_disjoint_shards(tmp_path, tmp_pa
         assert shard["rows"] == len(table) == 10
         seen.extend(symbols)
     assert seen == sorted(seen) == ["AAPL", "BMW.DE", "ML.PA"]
+
+
+def test_a_shard_is_named_after_its_content(tmp_path, tmp_path_factory) -> None:
+    """The page reads a shard in several range requests: under one name, a
+    redeploy between two of them gave it the footer of one file and the bars
+    of the next."""
+    write_yf_bars(tmp_path, "AAPL", yf_frame(days=10))
+    write_yf_bars(tmp_path, "ML.PA", yf_frame(days=10))
+    out = tmp_path_factory.mktemp("site")
+
+    def names() -> list[str]:
+        return [s["file"] for s in export_price_shards(tmp_path, out, max_rows_per_shard=12)["shards"]]
+
+    before = names()
+    assert names() == before  # same bars, same names: browser caches stay valid
+    write_yf_bars(tmp_path, "ML.PA", yf_frame(days=11))
+    after = names()
+    assert after[0] == before[0] and after[1] != before[1]
+    assert sorted(f.name for f in out.iterdir()) == after
 
 
 def test_export_returns_none_and_sweeps_stale_shards_when_no_series(tmp_path, tmp_path_factory) -> None:
