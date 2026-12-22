@@ -129,7 +129,7 @@ jobs:
           bash scripts/download-data-asset.sh crible-data.tar.gz "$RUNNER_TEMP/crible-data.tar.gz"
           tar -xzf "$RUNNER_TEMP/crible-data.tar.gz"
 
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - run: uv python install 3.12
       - run: uv sync --locked
 
