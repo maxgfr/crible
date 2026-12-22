@@ -87,14 +87,15 @@ universe list.)
 
 ### Standalone CLI — no clone needed
 
-crible is a regular Python CLI (`[project.scripts]`); install it as a tool and run it anywhere
-(uv auto-provisions the required Python 3.12). Every release ships the CLI: the GitHub Release
+crible is a regular Python CLI (`[project.scripts]`); install it as a tool and run it anywhere.
+It needs Python 3.12: uv downloads it by itself from the repository, and has to be told for a
+wheel, whose version limit it ignores. Every release ships the CLI: the GitHub Release
 carries its wheel and sdist, and the Homebrew formula follows the releases:
 
 ```bash
 brew install maxgfr/tap/crible                          # macOS / Linux, from the locked dependencies
 uv tool install git+https://github.com/maxgfr/crible    # or one-shot: uvx --from git+https://github.com/maxgfr/crible crible …
-uv tool install <the .whl URL of a release>          # one exact release, e.g. to match a pin
+uv tool install --python 3.12 <the .whl URL of a release>  # one exact release, e.g. to match a pin
 crible --data-dir ~/.crible-data bootstrap                # pull the FULL published dataset — no crawl
 crible --data-dir ~/.crible-data screen "price_to_earnings_ratio <= 15 AND region = 'europe'"
 crible --data-dir ~/.crible-data fields                   # every filterable column + type
