@@ -21,7 +21,8 @@ from tests.test_data_download import SCRIPT, _run
 from tests.test_publish_release import NEW, RECOVER, Release
 
 ROOT = Path(__file__).resolve().parent.parent
-SMALL = {"RELEASE_WHOLE_BYTES": "100", "RELEASE_PART_BYTES": "400"}
+# the archive of these tests is under 400 bytes with GNU tar, a little over with the one of macOS
+SMALL = {"RELEASE_WHOLE_BYTES": "100", "RELEASE_PART_BYTES": "150"}
 
 needs_shell = pytest.mark.skipif(
     not all(map(shutil.which, ("bash", "curl", "git"))), reason="needs bash, curl, git"
