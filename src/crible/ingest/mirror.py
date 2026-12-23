@@ -9,7 +9,8 @@ In steady state the ingestion reads the local mirror, never a live
 per-record API; on a network failure it serves the last-good copy so coverage
 NEVER regresses — and a whole refresh can run fully offline from the mirror.
 An answer that is no archive at all (an empty body, an error page under HTTP
-200) is a failure like the others.
+200), or a JSON document without the data its caller ``expects`` (an error
+message under HTTP 200), is a failure like the others.
 This is the "self-hosted at the call level" contract.
 """
 
@@ -21,11 +22,14 @@ import time
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable
+from typing import Any, Callable
 
 log = logging.getLogger("crible.ingest.mirror")
 
 DEFAULT_MAX_AGE = 24 * 3600  # a day: bulk sources refresh at most daily
+
+# whether a parsed JSON document holds what the caller reads in it
+Expects = Callable[[Any], bool]
 
 
 class MirrorError(RuntimeError):
@@ -59,13 +63,15 @@ def _write_meta(meta_path: Path, data: dict) -> None:
     tmp.rename(meta_path)
 
 
-def _held(path: Path) -> bool:
-    """A copy worth serving. Older versions could store an empty answer, and
-    then served it as fresh."""
-    return path.is_file() and path.stat().st_size > 0
+def _held(path: Path, expects: Expects | None) -> bool:
+    """A copy worth serving. Older versions could store an empty answer or an
+    error message, and then served it as fresh."""
+    if not path.is_file() or path.stat().st_size == 0:
+        return False
+    return expects is None or unusable(path, path.name, expects) is None
 
 
-def unusable(path: Path, name: str) -> str | None:
+def unusable(path: Path, name: str, expects: Expects | None = None) -> str | None:
     """Why this download is not the ``name`` that was asked for, None when it
     can be. A source answers 200 with nothing, or with an HTML page, during
     maintenance: that must not take the place of the last-good copy."""
@@ -80,6 +86,8 @@ def unusable(path: Path, name: str) -> str | None:
             return "the answer is not JSON"
         if not content:
             return "the answer holds no data"
+        if expects is not None and not expects(content):
+            return f"the answer is not the data asked for: {json.dumps(content)[:120]}"
     return None
 
 
@@ -95,19 +103,23 @@ def fetch_if_stale(
     now: Callable[[], float] = time.time,
     chunk: int = 1 << 20,
     max_bytes: int = 4 * 1024**3,
+    expects: Expects | None = None,
 ) -> MirrorResult:
     """Ensure the mirror holds a usably-fresh copy of ``url`` and return it.
 
     Serves the cached copy without a network hit when it is younger than
     ``max_age_seconds``; otherwise streams a refresh (conditional on the stored
     ETag). On any network failure it returns the existing last-good copy, and
-    only raises ``MirrorError`` when there is none.
+    only raises ``MirrorError`` when there is none. ``expects`` says whether a
+    parsed ``.json`` document has the data the caller reads in it: one that
+    does not is neither stored nor served.
     """
     path = mirror_path(data_dir, source, name)
     meta_path = path.with_name(path.name + ".meta.json")
     meta = _read_meta(meta_path)
 
-    if _held(path) and (now() - float(meta.get("fetched_at", float("-inf"))) < max_age_seconds):
+    held = _held(path, expects)
+    if held and (now() - float(meta.get("fetched_at", float("-inf"))) < max_age_seconds):
         return MirrorResult(path=path, source="cached")
 
     owned = http is None
@@ -116,21 +128,24 @@ def fetch_if_stale(
 
         http = httpx.Client(timeout=120, follow_redirects=True)
     try:
-        return _refresh(path, meta_path, meta, source, name, url, http, headers, now, chunk, max_bytes)
+        return _refresh(
+            path, held, meta_path, meta, source, name, url, http, headers, now, chunk, max_bytes, expects
+        )
     finally:
         if owned:
             http.close()
 
 
-def _refresh(path, meta_path, meta, source, name, url, http, headers, now, chunk, max_bytes) -> MirrorResult:
-
+def _refresh(
+    path, held, meta_path, meta, source, name, url, http, headers, now, chunk, max_bytes, expects
+) -> MirrorResult:
     request_headers = dict(headers or {})
-    if meta.get("etag") and _held(path):
+    if meta.get("etag") and held:
         request_headers["If-None-Match"] = meta["etag"]
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         with http.stream("GET", url, headers=request_headers) as response:
-            if getattr(response, "status_code", 200) == 304 and _held(path):
+            if getattr(response, "status_code", 200) == 304 and held:
                 _write_meta(meta_path, {**meta, "fetched_at": now()})
                 return MirrorResult(path=path, source="cached")
             response.raise_for_status()
@@ -142,7 +157,7 @@ def _refresh(path, meta_path, meta, source, name, url, http, headers, now, chunk
                     if written > max_bytes:
                         raise MirrorError(f"{source}/{name} exceeded the {max_bytes}-byte ceiling — aborting")
                     out.write(block)
-            problem = unusable(tmp, name)
+            problem = unusable(tmp, name, expects)
             if problem:
                 raise MirrorError(f"{source}/{name}: {problem} ({url})")
             tmp.rename(path)
@@ -152,7 +167,7 @@ def _refresh(path, meta_path, meta, source, name, url, http, headers, now, chunk
         return MirrorResult(path=path, source="downloaded")
     except Exception as exc:  # noqa: BLE001 — never regress coverage on a hiccup
         path.with_name(path.name + ".tmp").unlink(missing_ok=True)  # no partial left behind
-        if _held(path):
+        if held:
             log.warning("mirror: %s/%s fetch failed (%s) — serving last-good copy", source, name, exc)
             return MirrorResult(path=path, source="last-good")
         if isinstance(exc, MirrorError):

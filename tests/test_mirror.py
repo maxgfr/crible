@@ -11,6 +11,9 @@ from __future__ import annotations
 import pytest
 
 from crible.ingest.mirror import MirrorError, fetch_if_stale
+from crible.providers.edgar import is_ticker_directory
+from crible.providers.fx import is_rates
+from crible.providers.twse import is_report
 
 URL = "https://example.test/archive.bin"
 
@@ -227,3 +230,66 @@ def test_an_empty_copy_an_older_version_kept_is_fetched_again(tmp_path) -> None:
     with pytest.raises(MirrorError):
         fetch(FakeHttp(fail=True))
     assert fetch(FakeHttp(body=b"[1]")).path.read_bytes() == b"[1]"
+
+
+REPORT = '[{"公司代號": "2330", "年度": "114", "季別": "4", "營業收入": "1"}]'.encode()
+RATES = b'{"base": "EUR", "rates": {"USD": 1.1}}'
+TICKERS = b'{"0": {"ticker": "TM", "cik_str": 1094517, "financial_currency": "JPY"}}'
+
+
+@pytest.mark.parametrize(
+    ("expects", "good", "answer"),
+    [
+        (is_report, REPORT, b'{"error": "maintenance"}'),
+        (is_report, REPORT, b'[{"error": "maintenance"}]'),
+        (is_report, REPORT, b'["maintenance"]'),
+        (is_report, REPORT, b'"maintenance"'),
+        (is_rates, RATES, b'{"message": "not found"}'),
+        (is_rates, RATES, b'{"base": "EUR", "rates": {}}'),
+        (is_rates, RATES, b'{"base": "EUR", "rates": {"USD": null}}'),
+        (is_ticker_directory, TICKERS, b'{"error": "maintenance"}'),
+        (is_ticker_directory, TICKERS, b'[{"ticker": "TM"}]'),
+    ],
+)
+def test_json_without_the_expected_data_never_replaces_the_last_good_copy(
+    tmp_path, expects, good, answer
+) -> None:
+    """TWSE answered HTTP 200 with {"error": "maintenance"}: JSON, and not
+    empty. It replaced the reports, and was served as fresh for a day."""
+
+    def fetch(http, at: float):
+        return fetch_if_stale(
+            tmp_path, "s", "a.json", URL, http=http, max_age_seconds=100, now=lambda: at, expects=expects
+        )
+
+    with pytest.raises(MirrorError, match="not the data asked for"):
+        fetch(FakeHttp(body=answer), 900.0)
+    fetch(FakeHttp(body=good, etag="v1"), 1000.0)
+    kept = fetch(FakeHttp(body=answer, etag="v2"), 2000.0)
+    assert (kept.source, kept.path.read_bytes()) == ("last-good", good)
+
+    # an older version stored it: it is asked again, and never served
+    kept.path.write_bytes(answer)
+    with pytest.raises(MirrorError):
+        fetch(FakeHttp(fail=True), 1001.0)
+    again = fetch(FakeHttp(body=good), 1001.0)
+    assert (again.source, again.path.read_bytes()) == ("downloaded", good)
+
+
+def test_the_sources_say_what_they_expect(tmp_path, monkeypatch) -> None:
+    from crible.compute.snapshot import STATEMENT_CURRENCIES_FILE
+    from crible.ingest import service
+    from crible.providers.edgar import EdgarClient
+    from crible.providers.fx import fetch_rates
+
+    http = FakeHttp(body=b'{"error": "maintenance"}')
+    monkeypatch.setattr(
+        "httpx.Client", lambda **_: type("Client", (FakeHttp,), {"close": lambda self: None})(http.body)
+    )
+    with pytest.raises(MirrorError, match="not the data asked for"):
+        fetch_rates(tmp_path, http=http)
+    with pytest.raises(MirrorError, match="not the data asked for"):
+        EdgarClient(http=http, cache_dir=tmp_path).company_tickers()
+    with pytest.raises(MirrorError, match="not the data asked for"):
+        service._heal_statement_currencies(tmp_path)
+    assert not (tmp_path / "mirror" / "/".join(STATEMENT_CURRENCIES_FILE)).exists()

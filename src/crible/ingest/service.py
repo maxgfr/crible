@@ -560,9 +560,17 @@ def _heal_statement_currencies(data) -> str:
     the snapshot prices ADRs in the currency of their statements."""
     from crible.compute.snapshot import STATEMENT_CURRENCIES_FILE, STATEMENT_CURRENCIES_URL
     from crible.ingest.mirror import fetch_if_stale
+    from crible.providers.edgar import is_ticker_directory
 
     source, name = STATEMENT_CURRENCIES_FILE
-    return fetch_if_stale(data, source, name, STATEMENT_CURRENCIES_URL, max_age_seconds=20 * 3600).source
+    return fetch_if_stale(
+        data,
+        source,
+        name,
+        STATEMENT_CURRENCIES_URL,
+        max_age_seconds=20 * 3600,
+        expects=is_ticker_directory,
+    ).source
 
 
 def _self_heal_reference_data(data, *, gleif: bool = True, fx: bool = True) -> dict:

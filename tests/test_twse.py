@@ -238,3 +238,22 @@ def test_the_totals_are_read_under_both_spellings() -> None:
     assert balance["TotalAssets"] == 3_929_831_000.0
     assert balance["TotalLiabilitiesNetMinorityInterest"] == 1_499_857_000.0
     assert balance["StockholdersEquity"] == 2_429_974_000.0
+
+
+def test_a_maintenance_message_does_not_replace_the_reports(tmp_path, monkeypatch) -> None:
+    """HTTP 200 with {"error": "maintenance"} replaced the last reports and
+    was fresh for a day: the run said nothing of it and enriched nobody."""
+    from crible.ingest.enrichment import run_twse
+
+    _seed_tw_universe(tmp_path, monkeypatch)
+    down = _JsonHttp({"t187ap06": {"error": "maintenance"}, "t187ap07": {"error": "maintenance"}})
+    outcome = run_twse(limit=10, http=down)
+    assert "not the data asked for" in outcome["outage"] and outcome["enriched"] == 0
+    assert not list((tmp_path / "mirror" / "twse").iterdir())
+
+    good = {"t187ap06": [_income_row(year="114")], "t187ap07": [_balance_row(year="114", quarter="4")]}
+    assert run_twse(limit=10, http=_JsonHttp(good))["enriched"] == 1
+    for meta in (tmp_path / "mirror" / "twse").glob("*.meta.json"):
+        meta.write_text("{}")  # stale
+    outcome = run_twse(limit=10, http=down)
+    assert outcome["enriched"] == 1 and outcome["outage"] is None

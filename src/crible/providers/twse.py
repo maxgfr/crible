@@ -86,6 +86,15 @@ def _values(row: dict, fields: dict[str, tuple[str, int]]) -> dict[str, float]:
     return {column: value for column, (_, value) in picked.items()}
 
 
+def is_report(payload) -> bool:
+    """Rows, with some that name a company and a period. During maintenance
+    the API answers HTTP 200 with something else."""
+    rows = payload if isinstance(payload, list) else ()
+    return all(isinstance(row, dict) for row in rows) and any(
+        {"公司代號", "年度", "季別"} <= row.keys() for row in rows
+    )
+
+
 def frames_from_reports(
     income_rows: list[dict], balance_rows: list[dict], code: str
 ) -> dict[tuple[str, str], pd.DataFrame]:

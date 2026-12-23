@@ -335,6 +335,14 @@ def resolve_ciks(companies: list[dict], tickers: dict[str, int]) -> tuple[dict[s
     return resolved, unmatched
 
 
+def is_ticker_directory(payload) -> bool:
+    """{"0": {"ticker": "AAPL", "cik_str": 320193, …}, …}"""
+    entries = payload.values() if isinstance(payload, dict) else ()
+    return all(isinstance(entry, dict) for entry in entries) and any(
+        {"ticker", "cik_str"} <= entry.keys() for entry in entries
+    )
+
+
 class EdgarClient:
     """Thin network client — kept separate so tests inject fixtures.
 
@@ -401,6 +409,7 @@ class EdgarClient:
             http=self._http,
             headers=headers,
             max_age_seconds=TICKERS_MAX_AGE,
+            expects=is_ticker_directory,
         )
         return json.loads(mirrored.path.read_text())
 

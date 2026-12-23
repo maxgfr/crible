@@ -69,7 +69,8 @@ fallback; the audited, redistributable bulk grows toward the primary layer.
 Every bulk archive is fetched **once** into `data/mirror/<source>/`, kept as the
 last-good copy, and re-fetched only when stale (ETag/`If-None-Match`, so an
 unchanged re-fetch is nearly free). In steady state the ingestion reads the
-local mirror, not a live API; on a network failure it serves the last-good copy
+local mirror, not a live API; on a network failure, or an answer without the
+data expected (an error message under HTTP 200), it serves the last-good copy
 so **coverage never regresses**, and a whole `crible refresh` can run offline
 from the mirror. This is the "self-hosted at the call level" contract.
 
