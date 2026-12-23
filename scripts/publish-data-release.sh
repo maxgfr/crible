@@ -22,7 +22,8 @@
 # GitHub cannot replace an asset, only delete it and upload another. The new
 # assets are uploaded under other names, checked, then renamed in a few seconds
 # (scripts/release-assets.py): a reader never waits for an upload, and a failed
-# publish leaves the previous generation complete. Two generations on one
+# publish leaves the previous generation complete. One publisher at a time,
+# local or CI: the second one stops before it touches anything. Two generations on one
 # release were observed live on 2026-07-15 (site-data.tar.gz 8h newer than
 # crible-data.tar.gz). Price shards of earlier publishes are pruned.
 # The existence check distinguishes a confirmed 404 from transient API errors
@@ -109,7 +110,8 @@ if release_exists; then live_exists=1; fi
 guarded=() # the live manifest the guards ran against, when there is one
 
 if [ "$live_exists" = 1 ]; then
-  # end what a killed publish left BEFORE comparing anything with the release
+  # end what a killed publish left BEFORE comparing anything with the release;
+  # stops here while another publisher is at work
   python3 scripts/release-assets.py recover
   live_assets="$(retry 3 gh release view data-latest --json assets --jq '.assets[].name')"
   if grep -qx "manifest.json" <<<"$live_assets"; then

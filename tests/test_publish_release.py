@@ -20,12 +20,15 @@ PUBLISH = ["bash", "scripts/publish-data-release.sh"]
 RECOVER = ["python3", "scripts/release-assets.py", "recover"]
 LIVE = ["crible-data.tar.gz", "manifest.json", "site-data.tar.gz", "snapshot.parquet", "universe.parquet"]
 OLD_SHARD, NEW_SHARD = "prices-00-aaaa.parquet", "prices-00-bbbb.parquet"
+PLAN = "publish-in-progress.json"
 
 pytestmark = pytest.mark.skipif(not (shutil.which("bash") and shutil.which("git")), reason="needs bash, git")
 
 GH = r'''#!PYTHON -IS
-import hashlib, json, os, signal, sys, time
+import fcntl, hashlib, json, os, re, signal, subprocess, sys, time
 home = os.environ["STUB"]
+lock = open(home + "/lock", "w")  # the publisher says that it is alive from a thread
+fcntl.flock(lock, fcntl.LOCK_EX)
 state = json.load(open(home + "/release.json"))
 plan = json.load(open(home + "/plan.json"))
 args = sys.argv[1:]
@@ -41,8 +44,14 @@ def die(text):
 def names():
     return sorted(a["name"] for a in state["assets"])
 
+def plain(name):
+    """Without the id of the publication, which no test can know."""
+    return re.sub("-[0-9a-f]{12}-", "-", name)
+
 def change(what, action):
     """Every call that changes the release goes through here."""
+    global state
+    what = plain(what)
     state["calls"] += 1
     number = state["calls"]
     how = plan["at"].get(str(number)) or (plan["from"] and number >= plan["from"] and "refuse")
@@ -59,13 +68,22 @@ def change(what, action):
         time.sleep(0.2)
     if how == "lose the answer":
         die("HTTP 502: stub")
+    if isinstance(how, list):  # this publisher is held here while another command runs
+        with open(home + "/plan.json", "w") as handle:
+            json.dump(plan | {"at": {}}, handle)
+        fcntl.flock(lock, fcntl.LOCK_UN)
+        done = subprocess.run(how, capture_output=True, text=True, timeout=30)
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        with open(home + "/other.json", "w") as handle:
+            json.dump([done.returncode, done.stderr], handle)
+        state = json.load(open(home + "/release.json"))
 
 def add(name, data):
     state["id"] += 1
-    asset = {"id": state["id"], "name": name, "size": len(data), "state": "uploaded",
+    asset = {"id": state["id"], "name": name, "label": None, "size": len(data), "state": "uploaded",
              "digest": "sha256:" + hashlib.sha256(data).hexdigest(),
              "updated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
-    asset.update(plan["spoil"].get(name, {}))
+    asset.update(plan["spoil"].get(plain(name), {}))
     state["assets"].append(asset)
     with open(f"{home}/{asset['id']}", "wb") as handle:
         handle.write(data)
@@ -73,10 +91,12 @@ def add(name, data):
 if not state["exists"] and args[:2] != ["release", "create"]:
     die("gh: Not Found (HTTP 404)")
 if args[0] == "api":
-    path = args[-1] if "-X" not in args else args[3]
+    path = args[1] if "-X" not in args else args[3]
     if "-X" not in args:
-        if path.endswith("/tags/data-latest") or "/tags/data-latest" in args[1]:
+        if path.endswith("/tags/data-latest"):
             print(json.dumps({"id": 1}))
+        elif "application/octet-stream" in args[-1]:
+            print(open(home + "/" + path.rsplit("/", 1)[1]).read())
         else:
             assert path.endswith("/1/assets?per_page=100"), path
             print(json.dumps(state["assets"]))
@@ -88,11 +108,18 @@ if args[0] == "api":
     if args[2] == "DELETE":
         change("delete " + found[0]["name"], lambda: state["assets"].remove(found[0]))
     else:
-        assert args[2] == "PATCH" and args[4] == "-f" and args[5].startswith("name="), args
-        name = args[5][5:]
-        if any(a["name"] == name and a is not found[0] for a in state["assets"]):
-            die("HTTP 422: already_exists")
-        change(f"rename {found[0]['name']} to {name}", lambda: found[0].update(name=name))
+        assert args[2] == "PATCH" and args[4] == "-f", args
+        field, value = args[5].split("=", 1)
+        if field == "label" and (found[0]["label"] or "uploading").split()[0] == value.split()[0]:
+            found[0].update(label=value)  # still alive: the clock decides how often, no test counts it
+            save()
+        elif field == "label":
+            change("label " + value.split()[0], lambda: found[0].update(label=value))
+        else:
+            assert field == "name", args
+            if any(a["name"] == value and a is not found[0] for a in state["assets"]):
+                die("HTTP 422: already_exists")
+            change(f"rename {found[0]['name']} to {value}", lambda: found[0].update(name=value))
 elif args[:2] == ["release", "create"]:
     change("create", lambda: state.update(exists=True))
 elif args[:2] == ["release", "view"]:
@@ -103,15 +130,19 @@ elif args[:2] == ["release", "download"]:
         out.write(src.read())
 elif args[:2] == ["release", "upload"]:
     # one asset after the other: the call can stop after any of them
-    for file in args[3:-1]:
+    for file in args[3:]:
         name = os.path.basename(file)
+        if name == "--clobber":
+            continue
+        if name in names() and "--clobber" not in args:
+            die("asset under the same name already exists: " + name)
         def put():
             if name in names():  # --clobber: deleted first, then uploaded
                 state["assets"][:] = [a for a in state["assets"] if a["name"] != name]
                 state["log"].append(["delete " + name, names()])
             add(name, open(file, "rb").read())
         change("upload " + name, put)
-    if plan.get("meanwhile") == "another publisher":
+    if plan.get("meanwhile") == "another publisher" and "--clobber" in args:
         state["assets"][:] = [a for a in state["assets"] if a["name"] != "manifest.json"]
         add("manifest.json", b'{"generated_at": "someone else"}')
         save()
@@ -154,6 +185,7 @@ class Release:
             "STUB": str(self.home),
             "RELEASE_CALL_DELAY": "0",
             "RELEASE_UPLOAD_DELAY": "0",
+            "RELEASE_STALE": "0.2",
         }
         self.state = {"exists": True, "id": 10, "calls": 0, "log": [], "assets": []}
         for name in [*LIVE, OLD_SHARD]:
@@ -202,6 +234,16 @@ class Release:
         self.state = json.loads((self.home / "release.json").read_text())
         return done
 
+    def other(self) -> tuple[int, str]:
+        """What became of the command that ran while a publisher was held."""
+        code, said = json.loads((self.home / "other.json").read_text())
+        return code, said
+
+    def live(self) -> dict[str, str]:
+        """What readers know the names of."""
+        names = [n for n in self.names if not n.startswith(("incoming-", "outgoing-")) and n != PLAN]
+        return {name: generation for name, generation in self.generations().items() if name in names}
+
     @property
     def names(self) -> list[str]:
         return sorted(asset["name"] for asset in self.state["assets"])
@@ -249,7 +291,7 @@ def test_an_asset_is_never_away_for_longer_than_one_call(release) -> None:
     log = release.state["log"]
     uploads = [i for i, (what, _) in enumerate(log) if what.startswith("upload")]
     swapped = [i for i, (what, _) in enumerate(log) if what.endswith(" to manifest.json")]
-    assert len(uploads) == 6 and len(swapped) == 1
+    assert len(uploads) == UPLOADS and len(swapped) == 1
     for index, (_, names) in enumerate(log):
         away = [name for name in LIVE if name not in names]
         assert len(away) <= 1
@@ -271,9 +313,11 @@ def test_the_first_publish_creates_the_release(release) -> None:
     assert release.generations() == NEW
 
 
-# upload 6 assets, 5 of them take two renames and the new shard one, then 6 deletions
-UPLOADS, RENAMES, DELETIONS = 6, 11, 6
-CALLS = range(1, UPLOADS + RENAMES + DELETIONS + 1)
+# upload the plan and 6 assets, say « swapping », 5 of them take two renames
+# and the new shard one, then 7 deletions
+UPLOADS, RENAMES, DELETIONS = 7, 11, 7
+SWAPPED = UPLOADS + 1 + RENAMES
+CALLS = range(1, SWAPPED + DELETIONS + 1)
 
 
 @pytest.fixture(scope="module")
@@ -286,7 +330,7 @@ def steps(tmp_path_factory) -> list[str]:
 
 def test_the_steps_the_interruptions_go_through(steps) -> None:
     assert [step.split()[0] for step in steps] == (
-        ["upload"] * UPLOADS + ["rename"] * RENAMES + ["delete"] * DELETIONS
+        ["upload"] * UPLOADS + ["label"] + ["rename"] * RENAMES + ["delete"] * DELETIONS
     )
 
 
@@ -294,8 +338,8 @@ def test_the_steps_the_interruptions_go_through(steps) -> None:
 def test_a_publish_killed_at_any_step_is_ended_by_the_next_run(release, call) -> None:
     release.plan(at={str(call): "SIGKILL"})
     assert release.run().returncode != 0
-    if call <= UPLOADS:
-        assert {k: v for k, v in release.generations().items() if not k.startswith("incoming-")} == OLD
+    if call <= UPLOADS + 1:
+        assert release.live() == OLD
 
     release.plan()
     assert release.run(RECOVER).returncode == 0
@@ -330,13 +374,13 @@ def test_github_down_from_any_step_on_is_ended_by_the_next_run(release, call) ->
     release.plan(from_=call)
     done = release.run()
     assert done.returncode == 1, done.stderr
-    if call <= UPLOADS + 1:
-        assert {k: v for k, v in release.generations().items() if not k.startswith("incoming-")} == OLD
+    if call <= UPLOADS + 2:
+        assert release.live() == OLD
     release.plan()
     assert release.run(RECOVER).returncode == 0
     generation = release.generations()
     assert len({generation[name] for name in LIVE}) == 1
-    assert not [name for name in release.names if name.startswith(("incoming-", "outgoing-"))]
+    assert release.live() == generation
 
 
 @pytest.mark.parametrize("call", CALLS)
@@ -354,7 +398,6 @@ def test_a_passing_failure_is_retried(release, call, how) -> None:
         ({"size": 3}, "3 bytes instead of"),
         ({"state": "starter"}, "state starter"),
         ({"digest": "sha256:0"}, "content differs"),
-        ({"updated_at": "2026-01-01T00:00:00Z"}, "uploaded before this publish"),
     ],
 )
 def test_an_upload_that_is_not_what_was_sent_replaces_nothing(release, spoil, says) -> None:
@@ -369,6 +412,120 @@ def test_github_without_digests_still_publishes(release) -> None:
     release.plan(spoil={f"incoming-{name}": {"digest": None} for name in NEW})
     assert release.run().returncode == 0
     assert release.generations() == NEW
+
+
+# ------------------------------------------------------------ two publishers
+
+
+@pytest.mark.parametrize("call", CALLS)
+def test_a_publisher_taken_for_dead_deletes_nothing_when_it_wakes_up(release, call) -> None:
+    """A CI publish paused after its first swap, a local seed-data.sh completed
+    it, then the first one went on: its next rename failed, and its rollback
+    deleted every asset of the release."""
+    release.plan(at={str(call): RECOVER})
+    done = release.run()
+    code, said = release.other()
+    assert code == 0, said
+    live = release.live()
+    if call == 1:  # its plan was gone before it had uploaded anything: it starts again
+        assert done.returncode == 0 and live == NEW
+    elif call <= UPLOADS:
+        assert live == OLD
+    else:
+        assert live in (NEW, NEW | {OLD_SHARD: "old"})
+    if 1 < call < SWAPPED:
+        assert done.returncode == 1
+        assert "another publisher ended publication" in done.stderr
+        assert (release.repo / "data/.restored-manifest.json").read_bytes() == _manifest("old")
+
+    # what it still uploaded meanwhile leaves with the next publish
+    release.dataset("next", restored=live["manifest.json"])
+    done = release.run()
+    assert done.returncode == 0, done.stderr
+    assert release.generations() == {name: "next" for name in [*LIVE, NEW_SHARD]}
+
+
+@pytest.mark.parametrize("call", [3, UPLOADS + 3, SWAPPED])
+@pytest.mark.parametrize("command", [RECOVER, PUBLISH])
+def test_a_publisher_at_work_is_left_alone(release, call, command) -> None:
+    release.plan(at={str(call): command})
+    done = release.run(RELEASE_BEAT="0.1", RELEASE_STALE="20")
+    code, said = release.other()
+    assert code == 1 and "another publisher is at work" in said
+    assert done.returncode == 0, done.stderr
+    assert release.generations() == NEW
+
+
+def test_a_second_publish_that_starts_at_the_same_time_stops(release) -> None:
+    """Both found the release free: GitHub takes one plan, the other sees it."""
+    mine = release.repo / "plan-of-the-other.json"
+    mine.write_text(json.dumps({"id": "0" * 12, "files": []}))
+    release.add(PLAN, mine.read_bytes(), label="uploading 1", digest=None)
+    release.save()
+    files = ["site-data/manifest.json", "site-data/universe.parquet"]
+    done = release.run(["python3", "scripts/release-assets.py", "replace", *files])
+    assert done.returncode == 1 and "another publisher is at work" in done.stderr
+    assert release.state["calls"] == 0
+    assert release.live() == OLD and PLAN in release.names
+
+
+@pytest.mark.parametrize("call", range(1, 1 + UPLOADS + 1 + 6 + 1 + 1))
+def test_a_first_publish_killed_at_any_step_is_whole_or_absent(release, call) -> None:
+    """With nothing to replace there was no trace of the swap: its checked
+    uploads were deleted, and an archive stayed without its manifest."""
+    release.state |= {"exists": False, "assets": []}
+    release.save()
+    release.dataset("new", restored=None)
+    release.plan(at={str(call): "SIGKILL"})
+    assert release.run().returncode != 0
+    release.plan()
+    assert release.run(RECOVER).returncode == 0
+    # the release, the plan and its six uploads come before the word « swapping »
+    assert release.generations() == ({} if call <= 1 + UPLOADS else NEW)
+
+
+def test_a_publish_that_was_called_off_is_not_completed_later(release, steps) -> None:
+    """A rename is refused, then GitHub goes down once the publisher has said
+    that it gives up: the next run puts the previous assets back."""
+    call = UPLOADS + 1 + 4
+    release.plan(never=steps[call - 1], from_=call + 4 + 1)
+    done = release.run()
+    assert done.returncode == 1 and "The next publish undoes this one" in done.stderr
+    assert release.live() != OLD
+    release.plan()
+    assert release.run(RECOVER).returncode == 0
+    assert release.generations() == OLD
+
+
+@pytest.mark.parametrize("both", [False, True])
+def test_an_asset_that_nothing_replaced_is_never_deleted(release, both) -> None:
+    """Killed in the middle of the swap, then somebody deleted an upload: the
+    outgoing asset is the only one left of its name. Without it either, there
+    is nothing to go back to, and nothing is deleted."""
+    release.plan(at={str(UPLOADS + 1 + 1): "SIGKILL"})
+    assert release.run().returncode != 0
+    (outgoing,) = [name for name in release.names if name.startswith("outgoing-")]
+    upload = outgoing.replace("outgoing-", "incoming-")
+    gone = [upload, outgoing] if both else [upload]
+    release.state["assets"] = [a for a in release.state["assets"] if a["name"] not in gone]
+    release.save()
+    release.plan()
+    before = release.names
+    done = release.run(RECOVER)
+    if both:
+        assert done.returncode == 1 and "is not on the release any more" in done.stderr
+        assert release.names == before
+    else:
+        assert done.returncode == 0, done.stderr
+        assert release.generations() == OLD
+
+
+def test_assets_of_no_known_publication_are_left_alone(release) -> None:
+    release.add("incoming-notes.txt", b"somebody's")
+    release.save()
+    assert release.run(RECOVER).returncode == 0
+    assert release.run().returncode == 0
+    assert release.live() == NEW and "incoming-notes.txt" in release.names
 
 
 # ------------------------------------------------------------ the guards
