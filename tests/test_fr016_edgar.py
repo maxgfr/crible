@@ -925,6 +925,32 @@ def test_fr016_a_bulk_download_past_the_ceiling_is_refused(tmp_path, monkeypatch
     assert list(tmp_path.iterdir()) == []  # no partial left behind
 
 
+@pytest.mark.parametrize("answer", [b"", b"<html>Request Rate Threshold Exceeded</html>"])
+def test_fr016_a_bulk_answer_that_is_no_archive_keeps_the_last_good_one(tmp_path, answer) -> None:
+    class Stream:
+        def raise_for_status(self):
+            pass
+
+        def iter_bytes(self, chunk_size=0):
+            yield answer
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    class Http:
+        def stream(self, method, url, headers=None):
+            return Stream()
+
+    archive = tmp_path / "companyfacts.zip"
+    archive.write_bytes(b"last-good")
+    with pytest.raises(RuntimeError, match="companyfacts.zip: the answer is"):
+        EdgarClient(http=Http(), user_agent="test").download_bulk(archive)
+    assert [f.read_bytes() for f in tmp_path.iterdir()] == [b"last-good"]
+
+
 def test_fr016_the_ticker_directory_is_mirrored_daily(tmp_path) -> None:
     """The loop asks for company_tickers.json every cycle: one download a day."""
     import json

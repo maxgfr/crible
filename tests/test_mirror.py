@@ -54,7 +54,7 @@ def test_mirror_downloads_then_serves_from_cache(tmp_path) -> None:
     r1 = fetch_if_stale(
         tmp_path,
         "edgar",
-        "companyfacts.zip",
+        "companyfacts.bin",
         URL,
         http=http,
         max_age_seconds=1e9,
@@ -68,7 +68,7 @@ def test_mirror_downloads_then_serves_from_cache(tmp_path) -> None:
     r2 = fetch_if_stale(
         tmp_path,
         "edgar",
-        "companyfacts.zip",
+        "companyfacts.bin",
         URL,
         http=http,
         max_age_seconds=1e9,
@@ -163,3 +163,67 @@ def test_mirror_closes_the_client_it_creates(tmp_path, monkeypatch) -> None:
     (tmp_path / "mirror" / "x" / "a.zip").write_bytes(b"last-good")
     fetch_if_stale(tmp_path, "x", "a.zip", "https://example.invalid/a.zip", max_age_seconds=0)
     assert closed == [True]
+
+
+def _zip() -> bytes:
+    import io
+    import zipfile
+
+    body = io.BytesIO()
+    with zipfile.ZipFile(body, "w") as archive:
+        archive.writestr("a.csv", "x")
+    return body.getvalue()
+
+
+@pytest.mark.parametrize(
+    ("name", "good", "answer"),
+    [
+        ("income.json", b'[{"code": "2330"}]', b""),
+        ("income.json", b'[{"code": "2330"}]', b"[]"),
+        ("income.json", b'[{"code": "2330"}]', b"<html>maintenance</html>"),
+        ("income.json", b'[{"code": "2330"}]', b'[{"code": "23'),
+        ("dfp.zip", _zip(), b""),
+        ("dfp.zip", _zip(), b"<html>maintenance</html>"),
+        ("dfp.zip", _zip(), _zip()[:-30]),
+        ("rates.csv", b"USD,1.1", b""),
+    ],
+)
+def test_an_answer_that_is_not_the_file_never_replaces_the_last_good_copy(
+    tmp_path, name, good, answer
+) -> None:
+    """TWSE answered HTTP 200 with nothing: the mirror kept that for the
+    last-good copy, and served it as fresh for a day."""
+
+    def fetch(http, at: float):
+        return fetch_if_stale(tmp_path, "twse", name, URL, http=http, max_age_seconds=100, now=lambda: at)
+
+    fetch(FakeHttp(body=good, etag="v1"), 1000.0)
+    kept = fetch(FakeHttp(body=answer, etag="v2"), 2000.0)
+    assert (kept.source, kept.path.read_bytes()) == ("last-good", good)
+    # still stale: the next run asks again, and says which copy it holds
+    again = FakeHttp(body=good)
+    assert fetch(again, 2001.0).source == "downloaded" and again.calls == 1
+    assert [f.name for f in kept.path.parent.iterdir() if f.name.endswith(".tmp")] == []
+
+
+@pytest.mark.parametrize(("name", "answer"), [("a.json", b""), ("a.zip", b"<html>"), ("a.csv", b"")])
+def test_an_answer_that_is_not_the_file_is_an_outage_without_a_last_good_copy(tmp_path, name, answer) -> None:
+    with pytest.raises(MirrorError, match="the answer is"):
+        fetch_if_stale(tmp_path, "x", name, URL, http=FakeHttp(body=answer))
+    assert not (tmp_path / "mirror" / "x" / name).exists()
+
+
+def test_an_empty_copy_an_older_version_kept_is_fetched_again(tmp_path) -> None:
+    folder = tmp_path / "mirror" / "twse"
+    folder.mkdir(parents=True)
+    (folder / "income.json").write_bytes(b"")
+    (folder / "income.json.meta.json").write_text('{"etag": "v1", "fetched_at": 1000.0}')
+
+    def fetch(http):
+        return fetch_if_stale(
+            tmp_path, "twse", "income.json", URL, http=http, max_age_seconds=1e9, now=lambda: 1001.0
+        )
+
+    with pytest.raises(MirrorError):
+        fetch(FakeHttp(fail=True))
+    assert fetch(FakeHttp(body=b"[1]")).path.read_bytes() == b"[1]"

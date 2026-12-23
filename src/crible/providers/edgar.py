@@ -404,6 +404,8 @@ class EdgarClient:
         never past ``MAX_BULK_BYTES``."""
         from pathlib import Path
 
+        from crible.ingest.mirror import unusable
+
         dest = Path(dest)
         dest.parent.mkdir(parents=True, exist_ok=True)
         tmp = dest.with_suffix(".zip.tmp")
@@ -419,6 +421,9 @@ class EdgarClient:
                                 f"companyfacts.zip is larger than {MAX_BULK_BYTES} bytes — refusing it"
                             )
                         out.write(chunk)
+            problem = unusable(tmp, dest.name)
+            if problem:
+                raise RuntimeError(f"companyfacts.zip: {problem}")
             tmp.rename(dest)
         except BaseException:
             tmp.unlink(missing_ok=True)  # never leave ~1.4 GB of partial behind
