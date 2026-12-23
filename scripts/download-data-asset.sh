@@ -54,9 +54,10 @@ fi
 rm -f "$file.part"
 
 if [ "$status" = 404 ]; then
-  auth=()
-  [ -n "${GH_TOKEN:-}" ] && auth=(-H "Authorization: Bearer $GH_TOKEN")
-  release="$(curl -sSL --retry "$retries" --retry-delay "$delay" ${auth[@]+"${auth[@]}"} \
+  # the token goes in on stdin: the arguments of a process are there to read
+  # for every user of the machine
+  release="$({ [ -z "${GH_TOKEN:-}" ] || printf 'Authorization: Bearer %s\n' "$GH_TOKEN"; } |
+    curl -sSL --retry "$retries" --retry-delay "$delay" -H @- \
     -o /dev/null -w '%{http_code}' "$api/repos/$repository/releases/tags/data-latest" || true)"
   if [ "$release" = 404 ]; then
     echo "no data-latest release: nothing was ever published" >&2
