@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>About crible: how the free stock screener works</title>
+<meta name="description" content="What crible screens, where its figures come from, how to write a filter, what leaves your browser, and what to know before you rely on a score.">
+<link rel="canonical" href="https://crible.maxgfr.fr/about/">
+<link rel="alternate" hreflang="en" href="https://crible.maxgfr.fr/about/">
+<link rel="alternate" hreflang="fr" href="https://crible.maxgfr.fr/about/fr/">
+<link rel="alternate" hreflang="x-default" href="https://crible.maxgfr.fr/about/">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="crible">
+<meta property="og:title" content="About crible: how the free stock screener works">
+<meta property="og:description" content="What crible screens, where its figures come from, how to write a filter, what leaves your browser, and what to know before you rely on a score.">
+<meta property="og:url" content="https://crible.maxgfr.fr/about/">
+<meta property="og:image" content="https://crible.maxgfr.fr/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:locale" content="en_US">
+<meta name="twitter:card" content="summary_large_image">
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"WebApplication","name":"crible","url":"https://crible.maxgfr.fr/","description":"What crible screens, where its figures come from, how to write a filter, what leaves your browser, and what to know before you rely on a score.","image":"https://crible.maxgfr.fr/og.png","applicationCategory":"FinanceApplication","operatingSystem":"Any","inLanguage":["en"],"isAccessibleForFree":true,"offers":{"@type":"Offer","price":"0","priceCurrency":"EUR"},"sameAs":"https://github.com/maxgfr/crible","author":{"@type":"Person","name":"Maxime Golfier","url":"https://maxgfr.fr/"}}</script>
+<link rel="icon" href="../icon.svg">
+<style>
+:root{color-scheme:light dark;--accent:#9a4f10;--bg:#fff;--fg:#17181c;--soft:#5a5d66;--line:#e3e4e8}
+@media (prefers-color-scheme:dark){:root{--accent:color-mix(in oklab,#9a4f10 45%,#fff);--bg:#121317;--fg:#eceded;--soft:#a5a8b1;--line:#2b2d34}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:1.0625rem/1.6 system-ui,sans-serif}
+main,header,footer{max-width:42rem;margin:0 auto;padding:0 1.25rem}header{display:flex;align-items:center;gap:.75rem;padding-top:2rem}
+header img{width:2.5rem;height:2.5rem;border-radius:.5rem}header a.name{color:inherit;font-weight:600;text-decoration:none}header a.lang{margin-left:auto}
+h1{font-size:clamp(1.75rem,1.3rem + 2vw,2.5rem);line-height:1.15;letter-spacing:-.02em;margin:2.5rem 0 1rem;text-wrap:balance}
+h2{font-size:1.25rem;line-height:1.3;margin:2.5rem 0 .5rem}h3{font-size:1.0625rem;margin:1.25rem 0 .25rem}p{margin:.5rem 0;text-wrap:pretty}ul{padding-left:1.25rem}li{margin:.25rem 0}
+a{color:var(--accent);text-underline-offset:.2em}a:focus-visible{outline:3px solid var(--accent);outline-offset:3px;border-radius:.25rem}
+a.open{display:inline-block;margin:1.25rem 0;padding:.75rem 1.25rem;border-radius:.625rem;background:var(--accent);color:var(--bg);font-weight:600;text-decoration:none}
+footer{margin-top:3rem;padding-top:1.25rem;padding-bottom:3rem;border-top:1px solid var(--line);color:var(--soft)}
+</style>
+</head>
+<body>
+<header><img src="../icon.svg" alt="" width="40" height="40"><a class="name" href="../">crible</a><a class="lang" hreflang="fr" lang="fr" href="fr/">En français</a></header>
+<main>
+<h1>A stock screener that shows where each number comes from</h1>
+<p>crible filters listed companies on their accounts: profitability, debt, cash, valuation, growth. You write a condition or pick a ready-made one, and the list keeps the companies that meet it.</p>
+<p>It is free, it has no account, and it is a screening tool. It does not give investment advice.</p>
+<p><a class="open" href="../">Open crible</a></p>
+<h2>Who it is for</h2>
+<p>People who choose companies by reading their figures and want a shorter list to start from. It helps to know what a return on equity or a debt ratio is. If you do not, every company page breaks its scores down into the parts they are made of, which is a decent way to learn.</p>
+<h2>A typical screen</h2>
+<p>The first screen lists every covered company, best composite rank first. From there you can open the presets: strong Piotroski score, Altman safe zone, magic formula, Graham net-net, dividend safety and others. Each one shows the filter behind it, so you can change it.</p>
+<p>You can also build a filter with menus, or type it: return_on_equity &gt; 0.15 AND piotroski_f &gt;= 7 AND country IN (&#x27;FR&#x27;,&#x27;DE&#x27;) keeps French and German companies that are profitable and in good shape according to Piotroski.</p>
+<p>Click a company to see its statements, ratios, score details, price chart and the source of its figures. The address of the page keeps your filter, so a bookmark or a shared link opens the same screen. The result can be exported as a CSV file, up to 10,000 rows at a time.</p>
+<h2>Where the figures come from</h2>
+<p>From sources anybody can read: company filings published by the SEC in the United States and by filings.xbrl.org in Europe, which take precedence, then mostly Yahoo Finance for the rest. The dataset is refreshed every night, and the line at the top of the screener says how many companies it covers and when it was last refreshed.</p>
+<h2>What happens to your data</h2>
+<p>Filters run on your device. The page downloads the published data and queries it in the browser, so there is no crible server to receive your screens. Saved presets, recent filters and the theme stay in the browser&#x27;s storage.</p>
+<p>One exception: when you open a company whose last published price is not from today, the page asks Yahoo for a recent quote, directly or through a public relay (corsproxy.io or allorigins.win). Those services then see the ticker you looked at.</p>
+<h2>Limits worth knowing</h2>
+<ul>
+<li>Any listing in the universe can be searched, but only part of them have accounts and scores. US companies and European filers are covered best.</li>
+<li>Prices are daily closing prices. This is not a tool for intraday trading.</li>
+<li>A missing figure stays empty and is never estimated, so some companies have no score.</li>
+<li>The first visit downloads a database engine. It needs a recent browser and can run short of memory on an old phone.</li>
+</ul>
+<h2>Questions</h2>
+<h3>Is a high score a reason to buy?</h3>
+<p>No. Scores and verdicts come from fixed formulas applied to past accounts. They help decide what to read next, and they can be wrong when a filing is late or a figure is odd.</p>
+<h3>Can I run it myself?</h3>
+<p>Yes. crible is open source under the MIT licence. It runs with Docker or as a command line tool, with the same filters, and it needs no API key.</p>
+<h3>Why does a company I know have no data?</h3>
+<p>Coverage grows a little every night and has not reached every listing yet. The Status page shows how far it has got.</p>
+<h3>Which language is it in?</h3>
+<p>The screener is in English. The reference of indicators in the repository explains the formulas in English and in French.</p>
+</main>
+<footer>
+<p><a href="https://github.com/maxgfr/crible">Source code on GitHub</a>. Made by <a href="https://maxgfr.fr/">Maxime Golfier</a>.</p>
+<p>Other apps: <a href="https://real-estate-calculator.maxgfr.fr/">Real Estate ROI Calculator</a>, <a href="https://csv-ai-analyzer.maxgfr.fr/">CSV AI Analyzer</a>.</p>
+</footer>
+</body>
+</html>

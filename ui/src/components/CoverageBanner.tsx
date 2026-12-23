@@ -44,7 +44,8 @@ export function CoverageBanner() {
     <div className="coverage-banner" role="note">
       Fundamentals for {companies} companies{byRegion} — audited filings (SEC · ESEF) plus a
       polite crawl, growing nightly{priceCoverage}{searchable}{refreshed} · runs entirely in
-      your browser (DuckDB-WASM) · <a href="#/status">why not everything?</a>
+      your browser (DuckDB-WASM) · <a href="#/status">why not everything?</a> ·{" "}
+      <a href="about/">about crible</a>
     </div>
   );
 }

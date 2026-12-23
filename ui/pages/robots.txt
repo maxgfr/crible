@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://crible.maxgfr.fr/sitemap.xml

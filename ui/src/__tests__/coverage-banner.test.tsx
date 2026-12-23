@@ -27,6 +27,7 @@ describe("CoverageBanner", () => {
     render(<CoverageBanner />);
     expect(await rtl.findByRole("note")).toHaveTextContent("31,666");
     expect(rtl.getByRole("note")).toHaveTextContent("2026-11-");
+    expect(rtl.getByRole("link", { name: "about crible" })).toHaveAttribute("href", "about/");
   });
 
   it("says nothing when the manifest could not be downloaded", async () => {

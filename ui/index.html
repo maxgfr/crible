@@ -3,7 +3,44 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>crible — fundamental screener</title>
+    <title>crible: a free stock screener on company fundamentals</title>
+    <meta name="description" content="Filter listed companies worldwide on more than 150 ratios and scores, Piotroski F and Altman Z included. Open data, no account, runs in your browser." />
+    <link rel="canonical" href="https://crible.maxgfr.fr/" />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="crible" />
+    <meta property="og:title" content="crible: a free stock screener on company fundamentals" />
+    <meta property="og:description" content="Filter listed companies worldwide on more than 150 ratios and scores, Piotroski F and Altman Z included. Open data, no account, runs in your browser." />
+    <meta property="og:url" content="https://crible.maxgfr.fr/" />
+    <meta property="og:image" content="https://crible.maxgfr.fr/og.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:locale" content="en_US" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "WebApplication",
+        "name": "crible",
+        "url": "https://crible.maxgfr.fr/",
+        "description": "Filter listed companies worldwide on more than 150 ratios and scores, Piotroski F and Altman Z included. Open data, no account, runs in your browser.",
+        "image": "https://crible.maxgfr.fr/og.png",
+        "applicationCategory": "FinanceApplication",
+        "operatingSystem": "Any",
+        "inLanguage": ["en"],
+        "isAccessibleForFree": true,
+        "offers": {
+          "@type": "Offer",
+          "price": "0",
+          "priceCurrency": "EUR"
+        },
+        "sameAs": "https://github.com/maxgfr/crible",
+        "author": {
+          "@type": "Person",
+          "name": "Maxime Golfier",
+          "url": "https://maxgfr.fr/"
+        }
+      }
+    </script>
     <!-- the sieve wordmark glyph, in forge amber — the tool's own mark -->
     <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 24 24%22 fill=%22none%22 stroke=%22%23e5944a%22><circle cx=%2212%22 cy=%2212%22 r=%229%22 stroke-width=%221.75%22/><g stroke-width=%221.4%22 stroke-dasharray=%223 2.4%22><line x1=%224.5%22 y1=%2215%22 x2=%2215%22 y2=%224.5%22/><line x1=%227%22 y1=%2219%22 x2=%2219%22 y2=%227%22/><line x1=%2211%22 y1=%2221%22 x2=%2221%22 y2=%2211%22/></g></svg>" />
     <script>
@@ -24,6 +61,14 @@
     </script>
   </head>
   <body>
+    <noscript>
+      <h1>crible, a free stock screener on company fundamentals</h1>
+      <p>
+        crible filters listed companies on their accounts: profitability, debt, cash, valuation and
+        growth. It runs in the browser and needs JavaScript.
+      </p>
+      <p><a href="https://crible.maxgfr.fr/about/">What crible does and where its figures come from</a></p>
+    </noscript>
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

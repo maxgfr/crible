@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>crible : filtrer les actions sur leurs fondamentaux</title>
+<meta name="description" content="Ce que crible permet de filtrer, d&#x27;où viennent ses chiffres, comment écrire un filtre, ce qui sort du navigateur et les limites à connaître avant de s&#x27;y fier.">
+<link rel="canonical" href="https://crible.maxgfr.fr/about/fr/">
+<link rel="alternate" hreflang="en" href="https://crible.maxgfr.fr/about/">
+<link rel="alternate" hreflang="fr" href="https://crible.maxgfr.fr/about/fr/">
+<link rel="alternate" hreflang="x-default" href="https://crible.maxgfr.fr/about/">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="crible">
+<meta property="og:title" content="crible : filtrer les actions sur leurs fondamentaux">
+<meta property="og:description" content="Ce que crible permet de filtrer, d&#x27;où viennent ses chiffres, comment écrire un filtre, ce qui sort du navigateur et les limites à connaître avant de s&#x27;y fier.">
+<meta property="og:url" content="https://crible.maxgfr.fr/about/fr/">
+<meta property="og:image" content="https://crible.maxgfr.fr/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:locale" content="fr_FR">
+<meta name="twitter:card" content="summary_large_image">
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"WebApplication","name":"crible","url":"https://crible.maxgfr.fr/","description":"Ce que crible permet de filtrer, d'où viennent ses chiffres, comment écrire un filtre, ce qui sort du navigateur et les limites à connaître avant de s'y fier.","image":"https://crible.maxgfr.fr/og.png","applicationCategory":"FinanceApplication","operatingSystem":"Any","inLanguage":["en"],"isAccessibleForFree":true,"offers":{"@type":"Offer","price":"0","priceCurrency":"EUR"},"sameAs":"https://github.com/maxgfr/crible","author":{"@type":"Person","name":"Maxime Golfier","url":"https://maxgfr.fr/"}}</script>
+<link rel="icon" href="../../icon.svg">
+<style>
+:root{color-scheme:light dark;--accent:#9a4f10;--bg:#fff;--fg:#17181c;--soft:#5a5d66;--line:#e3e4e8}
+@media (prefers-color-scheme:dark){:root{--accent:color-mix(in oklab,#9a4f10 45%,#fff);--bg:#121317;--fg:#eceded;--soft:#a5a8b1;--line:#2b2d34}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:1.0625rem/1.6 system-ui,sans-serif}
+main,header,footer{max-width:42rem;margin:0 auto;padding:0 1.25rem}header{display:flex;align-items:center;gap:.75rem;padding-top:2rem}
+header img{width:2.5rem;height:2.5rem;border-radius:.5rem}header a.name{color:inherit;font-weight:600;text-decoration:none}header a.lang{margin-left:auto}
+h1{font-size:clamp(1.75rem,1.3rem + 2vw,2.5rem);line-height:1.15;letter-spacing:-.02em;margin:2.5rem 0 1rem;text-wrap:balance}
+h2{font-size:1.25rem;line-height:1.3;margin:2.5rem 0 .5rem}h3{font-size:1.0625rem;margin:1.25rem 0 .25rem}p{margin:.5rem 0;text-wrap:pretty}ul{padding-left:1.25rem}li{margin:.25rem 0}
+a{color:var(--accent);text-underline-offset:.2em}a:focus-visible{outline:3px solid var(--accent);outline-offset:3px;border-radius:.25rem}
+a.open{display:inline-block;margin:1.25rem 0;padding:.75rem 1.25rem;border-radius:.625rem;background:var(--accent);color:var(--bg);font-weight:600;text-decoration:none}
+footer{margin-top:3rem;padding-top:1.25rem;padding-bottom:3rem;border-top:1px solid var(--line);color:var(--soft)}
+</style>
+</head>
+<body>
+<header><img src="../../icon.svg" alt="" width="40" height="40"><a class="name" href="../../">crible</a><a class="lang" hreflang="en" lang="en" href="../">In English</a></header>
+<main>
+<h1>Un screener d&#x27;actions qui montre d&#x27;où vient chaque chiffre</h1>
+<p>crible trie les sociétés cotées à partir de leurs comptes : rentabilité, dette, trésorerie, valorisation, croissance. On écrit une condition, ou on en prend une toute prête, et la liste ne garde que les sociétés qui la remplissent.</p>
+<p>C&#x27;est gratuit et sans compte. C&#x27;est un outil de tri : il ne donne pas de conseil en investissement.</p>
+<p><a class="open" href="../../">Ouvrir crible</a></p>
+<h2>Pour qui</h2>
+<p>Pour ceux qui choisissent des sociétés en lisant leurs chiffres et qui veulent partir d&#x27;une liste plus courte. Mieux vaut savoir ce qu&#x27;est une rentabilité des capitaux propres ou un ratio d&#x27;endettement. Sinon, la fiche de chaque société décompose ses scores élément par élément, et c&#x27;est une bonne façon d&#x27;apprendre.</p>
+<h2>Une recherche type</h2>
+<p>À l&#x27;ouverture, la liste montre toutes les sociétés couvertes, les mieux classées en tête. Le menu des filtres prêts à l&#x27;emploi propose un bon score de Piotroski, la zone sûre d&#x27;Altman, la formule magique, les net-nets de Graham, la solidité du dividende et d&#x27;autres encore. Chacun affiche la condition qu&#x27;il applique, et vous pouvez la modifier.</p>
+<p>Vous pouvez aussi composer un filtre avec des menus, ou le taper : return_on_equity &gt; 0.15 AND piotroski_f &gt;= 7 AND country IN (&#x27;FR&#x27;,&#x27;DE&#x27;) garde les sociétés françaises et allemandes rentables et en bonne santé selon Piotroski.</p>
+<p>Un clic sur une société ouvre ses comptes, ses ratios, le détail de ses scores, le graphique de son cours et la source de ses chiffres. L&#x27;adresse de la page contient votre filtre : un favori ou un lien partagé rouvre la même liste. Le résultat s&#x27;exporte en CSV, 10 000 lignes au plus à la fois.</p>
+<h2>D&#x27;où viennent les chiffres</h2>
+<p>De sources que tout le monde peut consulter : les comptes déposés auprès de la SEC aux États-Unis et ceux que publie filings.xbrl.org pour l&#x27;Europe, qui passent en premier, puis surtout Yahoo Finance pour le reste. Les données sont actualisées chaque nuit. La ligne en haut de l&#x27;écran indique le nombre de sociétés couvertes et la date de la dernière mise à jour.</p>
+<h2>Ce que deviennent vos données</h2>
+<p>Les filtres s&#x27;exécutent sur votre appareil. La page télécharge les données publiées et les interroge dans le navigateur : aucun serveur de crible ne reçoit vos recherches. Vos filtres enregistrés, les derniers utilisés et le thème restent dans le stockage du navigateur.</p>
+<p>Il y a une exception. Quand vous ouvrez une société dont le dernier cours publié ne date pas du jour, la page demande un cours récent à Yahoo, directement ou par un relais public (corsproxy.io ou allorigins.win). Ces services voient alors le code de la société consultée.</p>
+<h2>Les limites à connaître</h2>
+<ul>
+<li>Toutes les valeurs de l&#x27;univers se trouvent par la recherche, mais une partie seulement a des comptes et des scores. Les sociétés américaines et celles qui déposent leurs comptes en Europe sont les mieux couvertes.</li>
+<li>Les cours sont des cours de clôture quotidiens. L&#x27;outil ne convient pas à qui achète et revend dans la journée.</li>
+<li>Un chiffre manquant reste vide, il n&#x27;est jamais estimé : certaines sociétés n&#x27;ont donc pas de score.</li>
+<li>La première visite télécharge un moteur de base de données. Il faut un navigateur récent, et un vieux téléphone peut manquer de mémoire.</li>
+</ul>
+<h2>Questions</h2>
+<h3>Un bon score suffit-il pour acheter ?</h3>
+<p>Non. Les scores et les verdicts viennent de formules fixes appliquées à des comptes passés. Ils aident à choisir quoi lire ensuite, et ils peuvent se tromper quand un dépôt tarde ou qu&#x27;un chiffre est anormal.</p>
+<h3>Peut-on l&#x27;installer chez soi ?</h3>
+<p>Oui. crible est un logiciel libre sous licence MIT. Il tourne avec Docker ou en ligne de commande, avec les mêmes filtres et sans clé d&#x27;API.</p>
+<h3>Pourquoi une société que je connais n&#x27;a-t-elle pas de données ?</h3>
+<p>La couverture s&#x27;étend un peu chaque nuit et n&#x27;a pas encore atteint toutes les valeurs. La page Status montre où elle en est.</p>
+<h3>Dans quelle langue est l&#x27;outil ?</h3>
+<p>L&#x27;écran est en anglais. Le guide des indicateurs, dans le dépôt, explique les formules en anglais et en français.</p>
+</main>
+<footer>
+<p><a href="https://github.com/maxgfr/crible">Code source sur GitHub</a>. Fait par <a href="https://maxgfr.fr/">Maxime Golfier</a>.</p>
+<p>Autres apps : <a href="https://real-estate-calculator.maxgfr.fr/">Real Estate ROI Calculator</a>, <a href="https://csv-ai-analyzer.maxgfr.fr/">CSV AI Analyzer</a>.</p>
+</footer>
+</body>
+</html>
