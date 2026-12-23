@@ -218,3 +218,23 @@ def test_run_twse_limit_counts_real_writes_only(tmp_path, monkeypatch) -> None:
     run_twse(limit=1, http=http)
     assert list(tmp_path.glob("raw/provider=twse/symbol=2317.TW/*.parquet"))
     assert list(tmp_path.glob("raw/provider=twse/symbol=2330.TW/*.parquet"))
+
+
+def test_the_totals_are_read_under_both_spellings() -> None:
+    """The feed of December 2026 (ACE Plastics, 1342) says 總計 where the code
+    knew 總額: no total was read, and a company without a minority, whose
+    parent's equity is left blank, had no equity at all."""
+    row = {
+        "出表日期": "1151222",
+        "年度": "115",
+        "季別": "3",
+        "公司代號": "1342",
+        "資產總計": "3929831.00",
+        "負債總計": "1499857.00",
+        "歸屬於母公司業主之權益合計": "",
+        "權益總計": "2429974.00",
+    }
+    balance = frames_from_reports([], [row], "1342")[("balance", "quarterly")].iloc[0]
+    assert balance["TotalAssets"] == 3_929_831_000.0
+    assert balance["TotalLiabilitiesNetMinorityInterest"] == 1_499_857_000.0
+    assert balance["StockholdersEquity"] == 2_429_974_000.0
