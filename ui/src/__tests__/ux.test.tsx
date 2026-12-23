@@ -483,6 +483,27 @@ describe("search keyboard support", () => {
     fireEvent.keyDown(input, { key: "Enter" });
     expect(onPick).toHaveBeenCalledWith("MC.PA");
   });
+
+  it("Enter never picks a hit of what was typed before", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => ({
+        ok: true, status: 200,
+        json: async () => [{ symbol: String(url).includes("lvmh") ? "MC.PA" : "AIR.PA", name: "x", country: "FR", sector: "x" }],
+      })),
+    );
+    const onPick = vi.fn();
+    render(<SearchBox onPick={onPick} />);
+    const input = rtl.getByLabelText("Search the universe");
+    fireEvent.change(input, { target: { value: "air" } });
+    await waitFor(() => expect(rtl.getByText("AIR.PA")).toBeInTheDocument());
+    fireEvent.change(input, { target: { value: "lvmh" } });
+    fireEvent.keyDown(input, { key: "Enter" }); // the list still shows AIR.PA
+    expect(onPick).not.toHaveBeenCalled();
+    await waitFor(() => expect(rtl.getByText("MC.PA")).toBeInTheDocument());
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(onPick).toHaveBeenCalledWith("MC.PA");
+  });
 });
 
 // App-level mock where the screen rows carry the curated keys — the grid

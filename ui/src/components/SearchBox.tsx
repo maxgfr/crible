@@ -17,6 +17,7 @@ export function SearchBox({ onPick }: Props) {
   const [value, setValue] = useState("");
   const [hits, setHits] = useState<SearchHit[]>([]);
   const [active, setActive] = useState(-1);
+  const [answered, setAnswered] = useState(""); // the needle the hits are for
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
@@ -35,6 +36,7 @@ export function SearchBox({ onPick }: Props) {
         .then((found) => {
           if (!current) return;
           setHits(found);
+          setAnswered(needle);
           setActive(-1);
         })
         .catch(() => {
@@ -75,9 +77,10 @@ export function SearchBox({ onPick }: Props) {
             event.preventDefault();
             setActive((i) => Math.max(i - 1, -1));
           } else if (event.key === "Enter") {
-            // no arrow pressed: the first hit is the best one
+            // no arrow pressed: the first hit is the best one. Not while the
+            // list still answers what was typed before
             event.preventDefault();
-            pick(hits[Math.max(active, 0)]);
+            if (answered === value.trim()) pick(hits[Math.max(active, 0)]);
           } else if (event.key === "Escape") {
             setHits([]);
             setActive(-1);
