@@ -609,12 +609,18 @@ def _crawl_status(fetched: int, failed: int, stopped: str | None) -> str | None:
 
 def _provider_statuses(result: dict, crawl_provider: str | None = None, crawl: str | None = None) -> dict:
     """The REAL per-provider status of a run (it was hard-coded "healthy").
-    ``crawl`` is the _crawl_status of the run: None keeps the last known one."""
+    ``crawl`` is the _crawl_status of the run, None when it asked nothing; the
+    price refresh asks the same provider, and can be the only one that did.
+    With neither, the last known status stays."""
     statuses: dict[str, str] = {}
     if crawl_provider:
-        down = any(isinstance(result.get(k), dict) and result[k].get("outage") for k in ("crawl", "prices"))
-        if crawl or down:
-            statuses[crawl_provider] = "outage" if down and crawl != "rate-limited" else crawl
+        stages = [result[k] for k in ("crawl", "prices") if isinstance(result.get(k), dict)]
+        found = {crawl, *("rate-limited" for stage in stages if stage.get("stopped") == "rate-limited")}
+        found |= {"outage" for stage in stages if stage.get("outage")}
+        found |= {"healthy" for stage in stages if stage.get("answered")}
+        worst = next((status for status in ("rate-limited", "outage", "healthy") if status in found), None)
+        if worst:
+            statuses[crawl_provider] = worst
         elif crawl_provider not in (read_heartbeat().get("providers") or {}):
             statuses[crawl_provider] = "healthy"  # nothing was due, nothing is known against it
     for key, provider in _STAGE_PROVIDERS.items():
@@ -744,6 +750,9 @@ def run_price_refresh(budget: TokenBucket, provider=None, topup_limit: int = 500
         "refreshed": len(outcome.refreshed),
         "skipped": len(outcome.skipped),
         "aborted": outcome.aborted,
+        "answered": outcome.answered,
+        "stopped": "rate-limited" if outcome.rate_limited else None,
+        "outage": outcome.outage,
         "topup_candidates": len(gaps),
     }
 

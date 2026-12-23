@@ -18,7 +18,9 @@ import pytest
 
 from crible import config
 from crible.ingest.budget import TokenBucket
-from crible.ingest.service import run_once
+from crible.ingest.service import _provider_statuses, run_once, run_price_refresh
+from crible.ingest.state import update_heartbeat
+from crible.providers.base import RateLimitedError
 from crible.universe import bootstrap_universe
 
 from tests.test_refresh import FakeYfProvider
@@ -250,9 +252,56 @@ def test_a_crawl_whose_every_request_failed_is_an_outage(service_env, monkeypatc
         ({"crawl": {"outage": "disk full"}}, None, "outage"),
         ({"prices": {"outage": "unreachable"}}, "healthy", "outage"),
         ({"prices": {"refreshed": 3}}, "healthy", "healthy"),
+        ({"prices": {"stopped": "rate-limited"}}, "healthy", "rate-limited"),
+        ({"prices": {"answered": 3, "outage": None}}, "outage", "outage"),
+        ({"prices": {"answered": 3, "outage": None}}, None, "healthy"),
     ],
 )
 def test_a_stage_that_failed_is_never_healthy(service_env, result, crawl, status) -> None:
     from crible.ingest.service import _provider_statuses
 
     assert _provider_statuses(result, "yfinance", crawl)["yfinance"] == status
+
+
+class _Prices:
+    """Answers the symbols it is given an answer for, else raises."""
+
+    id = "yfinance"
+
+    def __init__(self, error: Exception | None = None, **answers) -> None:
+        self.error, self.answers = error, answers
+
+    def fetch_prices(self, symbol: str):
+        if symbol not in self.answers and self.error is not None:
+            raise self.error
+        return self.answers.get(symbol)
+
+
+BARS = pd.DataFrame({"Date": ["2026-07-04"], "Close": [100.0]})
+
+
+@pytest.mark.parametrize(
+    ("prices", "status"),
+    [
+        (_Prices(TimeoutError("read timed out")), "outage"),
+        (_Prices(ConnectionError("no route to host")), "outage"),
+        (_Prices(RateLimitedError("429")), "rate-limited"),
+        (_Prices(TimeoutError("read timed out"), A=BARS), "outage"),  # it stopped answering
+        (_Prices(ConnectionError("reset"), A=BARS), "healthy"),
+        (_Prices(ConnectionError("reset"), A=None), "healthy"),  # « no bars » is an answer
+        (_Prices(), "healthy"),
+    ],
+)
+def test_a_price_refresh_nobody_answered_is_not_healthy(service_env, monkeypatch, prices, status) -> None:
+    """Three timeouts in a row ended the refresh, no price was read, and with
+    no crawl due status.json went on saying « healthy »."""
+    monkeypatch.setattr("crible.ingest.service.bootstrap_sample", lambda: list("ABCDE"))
+    result = {"prices": run_price_refresh(TokenBucket(capacity=100), provider=prices)}
+    assert _provider_statuses(result, "yfinance")["yfinance"] == status
+
+
+def test_a_price_refresh_without_a_request_left_learns_nothing(service_env, monkeypatch) -> None:
+    monkeypatch.setattr("crible.ingest.service.bootstrap_sample", lambda: ["A"])
+    update_heartbeat(providers={"yfinance": "outage"})
+    result = {"prices": run_price_refresh(TokenBucket(capacity=0), provider=_Prices(A=BARS))}
+    assert "yfinance" not in _provider_statuses(result, "yfinance")
