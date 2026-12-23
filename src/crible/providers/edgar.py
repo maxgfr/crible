@@ -47,6 +47,7 @@ MAX_BULK_BYTES = 8 * 1024**3
 MAX_FISCAL_YEARS = 8
 MAX_QUARTERS = 8
 
+# each also counts when it was filed again with corrections ("10-K/A")
 ANNUAL_FORMS = ("10-K", "20-F", "40-F")
 # a full-year duration, with slack for 52/53-week fiscal calendars
 # a DISCRETE quarter (13/14-week calendars land at 84–98 days); the 6/9-month
@@ -198,7 +199,8 @@ def facts_to_frames(companyfacts: dict[str, Any]) -> dict[tuple[str, str], pd.Da
     excludes it) → (statement, 'quarterly'). YTD durations are dropped, never
     differenced: an issuer reporting only year-to-date keeps honest NaN.
     Conservative by design, the ESEF rule: an audited number we are not sure
-    about is a number we do not take. The latest-filed value wins per period;
+    about is a number we do not take. The latest-filed value wins per period,
+    an amended report ("10-K/A") included;
     the period label is the END date ("2024-09-28"), which align_periods
     matches to yfinance's dated periods.
     """
@@ -208,6 +210,9 @@ def facts_to_frames(companyfacts: dict[str, Any]) -> dict[tuple[str, str], pd.Da
     claimed: dict[tuple[str, str], str] = {}
     values_q: dict[str, dict[str, tuple[str, float]]] = {}
     claimed_q: dict[tuple[str, str], str] = {}
+    # an amendment also restates the balance at quarter ends: those are not
+    # fiscal years, and each would push a real one out of MAX_FISCAL_YEARS
+    fiscal_ends: set[str] = set()
 
     def record(
         sink: dict[str, dict[str, tuple[str, float]]],
@@ -243,13 +248,16 @@ def facts_to_frames(companyfacts: dict[str, Any]) -> dict[tuple[str, str], pd.Da
                 value = -value
             filed = str(entry.get("filed", ""))
             start = entry.get("start")
-            form = entry.get("form")
+            filed_as = str(entry.get("form") or "")
+            form = filed_as.removesuffix("/A")
             if (
                 form in ANNUAL_FORMS
                 and entry.get("fp") == "FY"
                 and (start is None or _full_year(start, period))
             ):
                 record(values, claimed, period, column, concept, filed, value)
+                if form == filed_as or start is not None:
+                    fiscal_ends.add(period)
             if (
                 statement_type in ("income", "cashflow")
                 and form in QUARTERLY_FORMS
@@ -266,7 +274,7 @@ def facts_to_frames(companyfacts: dict[str, Any]) -> dict[tuple[str, str], pd.Da
         statements: tuple[str, ...],
         keep: int,
     ) -> None:
-        periods = sorted(sink)[-keep:]
+        periods = sorted(sink if freq == "quarterly" else fiscal_ends)[-keep:]
         for statement_type in statements:
             columns = [c for c, s in STATEMENT_OF.items() if s == statement_type]
             rows = []

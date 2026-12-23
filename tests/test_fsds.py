@@ -341,3 +341,38 @@ def test_run_fsds_accumulates_history_across_quarters_and_share_classes(tmp_path
     run_fsds([(2023, 1)], ticker_map={"GOOG": 1652044}, http=_QuarterHttp(bodies))
     income = latest_raw_frames(tmp_path, "GOOG", provider="edgar-fsds")[("income", "annual")]
     assert "2023-12-31" in set(income["period"])
+
+
+def test_frames_from_fsds_the_latest_filed_report_of_a_quarter_stands() -> None:
+    """One quarterly set can hold two reports of a company, a late 10-K and the
+    next one, or a 10-K and its 10-K/A: the first row read used to win."""
+    sub = [
+        ["adsh", "cik", "name", "form", "period", "fy", "fp", "filed"],
+        ["A1", "77", "X", "10-K", "20251231", "2025", "FY", "20260210"],
+        ["A2", "77", "X", "10-K/A", "20251231", "2025", "FY", "20260320"],
+        ["B1", "88", "Y", "10-K", "20241231", "2024", "FY", "20260105"],
+        ["B2", "88", "Y", "10-K", "20251231", "2025", "FY", "20260325"],
+    ]
+    header = ["adsh", "tag", "version", "coreg", "ddate", "qtrs", "uom", "value", "footnote"]
+
+    def fact(adsh: str, tag: str, ddate: str, qtrs: str, value: str) -> list[str]:
+        return [adsh, tag, "us-gaap/2025", "", ddate, qtrs, "USD", value, ""]
+
+    num = [
+        fact("A1", "Revenues", "20251231", "4", "100"),
+        fact("A2", "Revenues", "20251231", "4", "90"),
+        fact("A1", "Assets", "20251231", "0", "500"),
+        fact("A2", "Assets", "20251231", "0", "480"),
+        fact("A2", "Assets", "20250930", "0", "470"),  # a restated quarter, not a year
+        fact("B1", "Revenues", "20241231", "4", "10"),
+        fact("B2", "Revenues", "20241231", "4", "11"),  # the comparative was restated
+    ]
+    for rows in (num, num[::-1]):  # whatever the order of the rows
+        frames = frames_from_fsds(_tsv(sub), _tsv([header, *rows]), {77, 88})
+        assert frames[77][("income", "annual")].to_dict("records") == [
+            {"period": "2025-12-31", "TotalRevenue": 90.0}
+        ]
+        assert frames[77][("balance", "annual")].to_dict("records") == [
+            {"period": "2025-12-31", "TotalAssets": 480.0}
+        ]
+        assert frames[88][("income", "annual")]["TotalRevenue"].tolist() == [11.0]

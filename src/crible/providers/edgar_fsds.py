@@ -51,26 +51,34 @@ def _float(value) -> float | None:
         return None
 
 
-def _wanted_adsh(sub_reader, ciks: set[int]) -> dict[str, int]:
-    """{adsh: cik} for annual (10-K/20-F/40-F, fp=FY) submissions of wanted CIKs."""
-    wanted: dict[str, int] = {}
+def _wanted_adsh(sub_reader, ciks: set[int]) -> dict[str, tuple[int, str, bool]]:
+    """{adsh: (cik, filing date, amended)} for the annual (10-K/20-F/40-F or
+    their /A, fp=FY) submissions of wanted CIKs."""
+    wanted: dict[str, tuple[int, str, bool]] = {}
     for row in sub_reader:
-        cik = _int(row.get("cik"))
-        if cik in ciks and row.get("form") in ANNUAL_FORMS and row.get("fp") == "FY":
-            wanted[row.get("adsh")] = cik
+        cik, filed_as = _int(row.get("cik")), row.get("form") or ""
+        form = filed_as.removesuffix("/A")
+        if cik in ciks and form in ANNUAL_FORMS and row.get("fp") == "FY":
+            wanted[row.get("adsh")] = (cik, row.get("filed") or "", form != filed_as)
     return wanted
 
 
-def _accumulate(wanted: dict[str, int], num_reader) -> dict[int, dict[tuple[str, str], tuple[float, int]]]:
-    """Stream num rows → cik → (period, column) → (value, winning-concept rank).
+def _accumulate(
+    wanted: dict[str, tuple[int, str, bool]], num_reader
+) -> dict[int, dict[tuple[str, str], tuple[float, int, str]]]:
+    """Stream num rows → cik → (period, column) → (value, winning-concept rank,
+    filing date). One quarter can hold several reports of a company: of the
+    same concept, the latest filed stands (the rule of companyfacts).
     Only full-year durations (qtrs=4) / instants (qtrs=0), USD/shares, WHOLE
     entity (coreg empty — a co-registrant value must never be booked as the
     consolidated figure, F10)."""
-    acc: dict[int, dict[tuple[str, str], tuple[float, int]]] = defaultdict(dict)
+    acc: dict[int, dict[tuple[str, str], tuple[float, int, str]]] = defaultdict(dict)
+    # an amendment also restates the balance at quarter ends: not fiscal years
+    fiscal_ends: set[tuple[int, str]] = set()
     for row in num_reader:
-        cik = wanted.get(row.get("adsh"))
-        if cik is None:
+        if row.get("adsh") not in wanted:
             continue
+        cik, filed, amended = wanted[row["adsh"]]
         if row.get("segments"):
             continue  # a disaggregated (by segment/geography) value, NOT the
             # consolidated total — only whole-entity facts (segments empty) are
@@ -101,12 +109,17 @@ def _accumulate(wanted: dict[str, int], num_reader) -> dict[int, dict[tuple[str,
         if len(ddate) != 8 or not ddate.isdigit():
             continue
         period = f"{ddate[:4]}-{ddate[4:6]}-{ddate[6:8]}"
+        if not amended or statement != "balance":
+            fiscal_ends.add((cik, period))
         rank = CONCEPT_RANK[tag]
         key = (period, column)
         prev = acc[cik].get(key)
-        if prev is not None and prev[1] <= rank:
-            continue  # an equal-or-earlier-precedence concept already set this cell
-        acc[cik][key] = (value, rank)
+        if prev is not None and (prev[1] < rank or (prev[1] == rank and prev[2] >= filed)):
+            continue  # an earlier-precedence concept, or a later filing, set this cell
+        acc[cik][key] = (value, rank, filed)
+    for cik, cells in acc.items():
+        for key in [key for key in cells if (cik, key[0]) not in fiscal_ends]:
+            del cells[key]
     return acc
 
 
@@ -114,7 +127,7 @@ def _build_frames(acc) -> dict[int, dict[tuple[str, str], pd.DataFrame]]:
     result: dict[int, dict[tuple[str, str], pd.DataFrame]] = {}
     for cik, cells in acc.items():
         by_period: dict[str, dict[str, float]] = defaultdict(dict)
-        for (period, column), (value, _) in cells.items():
+        for (period, column), (value, *_) in cells.items():
             by_period[period][column] = value
         frames: dict[tuple[str, str], pd.DataFrame] = {}
         for statement in ("income", "balance", "cashflow"):

@@ -42,8 +42,7 @@ _MEMBER_STATEMENTS = {
     "BPA": "balance",
     "BPP": "balance",
     "DRE": "income",
-    "DFC_MD": "cashflow",
-    "DFC_MI": "cashflow",
+    "DFC": "cashflow",  # DFC_MD (direct method) or DFC_MI (indirect)
 }
 
 # (codes, start of the standard label, yfinance column, rank, negate). The label
@@ -104,14 +103,15 @@ def _account(code: str, label: str) -> tuple[str, int, bool] | None:
 
 
 def _member_kind(name: str) -> tuple[str, str] | None:
-    """'dfp_cia_aberta_DRE_con_2024.csv' → ('DRE', 'con'); None otherwise."""
+    """'dfp_cia_aberta_DFC_MI_con_2024.csv' → ('DFC', 'con'); None otherwise."""
     stem = name.rsplit("/", 1)[-1]
     if not stem.startswith("dfp_cia_aberta_") or not stem.endswith(".csv"):
         return None
     parts = stem[len("dfp_cia_aberta_") : -len(".csv")].rsplit("_", 2)
     if len(parts) != 3 or parts[1] not in ("con", "ind"):
         return None
-    return (parts[0], parts[1]) if parts[0] in _MEMBER_STATEMENTS else None
+    member = parts[0].partition("_")[0]
+    return (member, parts[1]) if member in _MEMBER_STATEMENTS else None
 
 
 def _rows(bundle: zipfile.ZipFile, member: str):
@@ -125,73 +125,74 @@ def parse_dfp(zip_path: Path | str, wanted: set[str]) -> dict[str, dict[tuple[st
     """One DFP yearly ZIP → {CNPJ: frames} for the wanted companies.
 
     Consolidated members win whole statements; ``ÚLTIMO`` rows only; MIL
-    scaling; ranked accounts; the highest ``VERSAO`` of a refiled statement. Frames carry a ``period`` column (fiscal year
-    end date) in crible's yfinance vocabulary.
+    scaling; ranked accounts. Of a statement filed again, only the revision
+    with the highest ``VERSAO`` is read: a line it left out or left blank never
+    falls back on the superseded one. Frames carry a ``period`` column (fiscal
+    year end date) in crible's yfinance vocabulary.
     """
-    # values[cnpj][statement][period][column] = (rank, -version, value): the
-    # best-ranked code wins, and among refilings of it the highest VERSAO
-    values: dict[str, dict[str, dict[str, dict[str, tuple[int, int, float]]]]] = {}
-    consolidated: set[tuple[str, str]] = set()  # (cnpj, statement) served by _con
+    # (cnpj, member, period) → its highest VERSAO; and the lines worth keeping,
+    # held until every member was read: only then is that revision known
+    newest: dict[tuple[str, str, str], int] = {}
+    lines: dict[str, list[tuple[tuple[str, str, str], int, str, int, float]]] = {"con": [], "ind": []}
 
-    def _ingest(member_rows, statement: str, scope: str) -> None:
-        for row in member_rows:
-            cnpj = row.get("CNPJ_CIA", "")
-            if cnpj not in wanted or row.get("ORDEM_EXERC") != "ÚLTIMO":
+    with zipfile.ZipFile(zip_path) as bundle:
+        for name in bundle.namelist():
+            kind = _member_kind(name)
+            if kind is None:
                 continue
-            if scope == "ind" and (cnpj, statement) in consolidated:
-                continue
-            mapped = _account(row.get("CD_CONTA", ""), row.get("DS_CONTA") or "")
-            if mapped is None:
-                continue
-            column, rank, negate = mapped
-            try:
-                value = float(row.get("VL_CONTA", ""))
-            except (TypeError, ValueError):
-                continue
-            if value == 0 and column == "NetIncome" and rank == 0:
-                continue  # the split was left blank: the consolidated result stands
-            if row.get("ESCALA_MOEDA") == "MIL":
-                value *= 1000.0
-            if negate:
-                value = -value
-            period = row.get("DT_FIM_EXERC", "")
-            if not period:
+            for row in _rows(bundle, name):
+                cnpj, period = row.get("CNPJ_CIA", ""), row.get("DT_FIM_EXERC", "")
+                if cnpj not in wanted or row.get("ORDEM_EXERC") != "ÚLTIMO" or not period:
+                    continue
+                try:
+                    version = int(row.get("VERSAO") or 0)
+                except ValueError:
+                    version = 0
+                filed = (cnpj, kind[0], period)
+                newest[filed] = max(version, newest.get(filed, version))
+                mapped = _account(row.get("CD_CONTA", ""), row.get("DS_CONTA") or "")
+                if mapped is None:
+                    continue
+                column, rank, negate = mapped
+                try:
+                    value = float(row.get("VL_CONTA", ""))
+                except (TypeError, ValueError):
+                    continue
+                if value == 0 and column == "NetIncome" and rank == 0:
+                    continue  # the split was left blank: the consolidated result stands
+                if row.get("ESCALA_MOEDA") == "MIL":
+                    value *= 1000.0
+                lines[kind[1]].append((filed, version, column, rank, -value if negate else value))
+
+    # values[cnpj][statement][period][column] = (rank, value): the best-ranked
+    # code wins
+    values: dict[str, dict[str, dict[str, dict[str, tuple[int, float]]]]] = {}
+    consolidated: set[tuple[str, str]] = set()  # (cnpj, statement) served by _con
+    for scope in ("con", "ind"):  # the individual pass sees what the first one claimed
+        for filed, version, column, rank, value in lines[scope]:
+            cnpj, member, period = filed
+            statement = _MEMBER_STATEMENTS[member]
+            if version < newest[filed] or (scope == "ind" and (cnpj, statement) in consolidated):
                 continue
             if scope == "con":
                 consolidated.add((cnpj, statement))
-            try:
-                version = int(row.get("VERSAO") or 0)
-            except ValueError:
-                version = 0
             slot = values.setdefault(cnpj, {}).setdefault(statement, {}).setdefault(period, {})
-            current = slot.get(column)
-            # a refiled statement leaves every version in the yearly file: the
-            # latest stands, whatever the order of the rows
-            if current is None or (rank, -version) < current[:2]:
-                slot[column] = (rank, -version, value)
-
-    with zipfile.ZipFile(zip_path) as bundle:
-        members = [(m, _member_kind(m)) for m in bundle.namelist()]
-        # consolidated first — the individual pass sees what they claimed
-        for scope in ("con", "ind"):
-            for member, kind in members:
-                if kind is None or kind[1] != scope:
-                    continue
-                _ingest(_rows(bundle, member), _MEMBER_STATEMENTS[kind[0]], scope)
+            if column not in slot or rank < slot[column][0]:
+                slot[column] = (rank, value)
 
     for statements in values.values():
         for columns in statements.get("balance", {}).values():
             minority = columns.pop(_MINORITY, None)
             if minority and "StockholdersEquity" in columns:
-                rank, version, total = columns["StockholdersEquity"]
-                columns["StockholdersEquity"] = (rank, version, total - minority[2])
+                rank, total = columns["StockholdersEquity"]
+                columns["StockholdersEquity"] = (rank, total - minority[1])
 
     frames: dict[str, dict[tuple[str, str], pd.DataFrame]] = {}
     for cnpj, statements in values.items():
         out: dict[tuple[str, str], pd.DataFrame] = {}
         for statement, periods in statements.items():
             records = [
-                {"period": period, **{col: val for col, (_, _, val) in columns.items()}}
+                {"period": period, **{col: val for col, (_, val) in columns.items()}}
                 for period, columns in sorted(periods.items())
             ]
             out[(statement, "annual")] = pd.DataFrame(records)
