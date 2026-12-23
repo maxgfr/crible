@@ -533,6 +533,38 @@ describe("static client — failures are not cached", () => {
     await expect(client.manifest()).rejects.toMatchObject({ kind: "network" });
     expect(await client.manifest()).not.toBeNull();
   });
+
+  it("a manifest answered 503 is an outage, never 'not published yet'", async () => {
+    const { runner } = scriptedRunner();
+    const files = stubFetch(FILES);
+    const answers = [503];
+    const fetchImpl = vi.fn(async (url: string) => {
+      const status = answers.shift();
+      return status ? { ok: false, status, json: async () => ({}) } : files(url);
+    });
+    const client = createStaticClient({
+      runner: async () => runner,
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+      baseUrl: "/",
+    });
+    await expect(client.screen("piotroski_f >= 7", null, 1, 10)).rejects.toMatchObject({
+      kind: "network",
+      message: expect.stringContaining("HTTP 503"),
+    });
+    const second = await client.screen("piotroski_f >= 7", null, 1, 10);
+    expect(second.total).toBe(2);
+    expect(second.hint ?? "").not.toContain("not published yet");
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+  });
+
+  it("presets, status and providers say an outage instead of an empty answer", async () => {
+    const { runner } = scriptedRunner();
+    const fetchImpl = (async () => ({ ok: false, status: 503, json: async () => ({}) })) as unknown as typeof fetch;
+    const client = createStaticClient({ runner: async () => runner, fetchImpl, baseUrl: "/" });
+    for (const ask of [client.presets, client.status, client.providers]) {
+      await expect(ask()).rejects.toMatchObject({ kind: "network" });
+    }
+  });
 });
 
 describe("static client — CSV export hardening", () => {

@@ -94,13 +94,19 @@ export function createStaticClient(options: StaticClientOptions = {}): DataClien
   const base = options.baseUrl ?? import.meta.env.BASE_URL;
   const fetchImpl = options.fetchImpl ?? fetch.bind(globalThis);
 
-  // a 404 is a real "not published yet" (cached); a network error is not —
+  // only a 404 says that a file is not published: any other status is an
+  // outage, as a network error is
+  const read = async <T>(response: Response): Promise<T | null> => {
+    if (response.ok) return (await response.json()) as T;
+    if (response.status === 404) return null;
+    throw new Error(`HTTP ${response.status}`);
+  };
+
+  // a 404 is a real "not published yet" (cached); an outage is not —
   // it rejects, and is retried next call
   let init: RequestInit | undefined;
   const loadManifest = retryable(() =>
-    fetchImpl(`${base}data/manifest.json`, init).then((r) =>
-      r.ok ? (r.json() as Promise<SiteManifest>) : null,
-    ),
+    fetchImpl(`${base}data/manifest.json`, init).then((r) => read<SiteManifest>(r)),
   );
   // a manifest that could not be read says nothing about the dataset: that is
   // a network failure to show, never "not published" nor "no match"
@@ -150,10 +156,9 @@ export function createStaticClient(options: StaticClientOptions = {}): DataClien
 
   const json = async <T>(name: string, fallback: T): Promise<T> => {
     try {
-      const response = await fetchImpl(`${base}data/${name}`);
-      return response.ok ? ((await response.json()) as T) : fallback;
-    } catch {
-      return fallback;
+      return (await read<T>(await fetchImpl(`${base}data/${name}`))) ?? fallback;
+    } catch (err) {
+      throw new EngineError("network", `${name}: ${err instanceof Error ? err.message : String(err)}`);
     }
   };
 
