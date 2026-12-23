@@ -8,6 +8,9 @@ updates:
     directory: /
     schedule:
       interval: monthly
+    groups:
+      docker-minor-and-patch:
+        update-types: ["minor", "patch"]
     ignore:
       # The python base is the project's interpreter: it must match
       # requires-python (pyproject.toml, 3.12 only), or `uv sync` finds no
@@ -22,6 +25,9 @@ updates:
     directory: /
     schedule:
       interval: monthly
+    groups:
+      actions:
+        patterns: ["*"]
   # The Python lockfile (uv.lock) and the UI lockfile: majors arrive one per
   # PR (DuckDB 2, MCP 2, React 19, TypeScript 7 need their own migration),
   # minors and patches grouped so they land in one reviewable PR a month.

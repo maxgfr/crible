@@ -59,6 +59,10 @@ addopts = "-q"
 line-length = 110
 target-version = "py312"
 
+[tool.ruff.lint]
+# The rules ruff enabled by default before 0.16, which raised them from 59 to 413.
+select = ["E4", "E7", "E9", "F"]
+
 [tool.semantic_release]
 # Automated releases from green pushes to main (.github/workflows/release.yml).
 # Conventional commits drive the bump; `data-latest` is not a semver tag and
