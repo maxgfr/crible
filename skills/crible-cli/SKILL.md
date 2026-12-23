@@ -37,7 +37,7 @@ crawling (a 2 GB download, 4.5 GB once unpacked: several minutes on a home
 connection — give the command a timeout of at least 15 minutes):
 
 ```bash
-uv run crible bootstrap     # refuses to overwrite an existing data/; --force to re-pull
+uv run crible bootstrap     # refuses a data/ that holds any crawled or imported data; --force replaces it
 ```
 
 
@@ -158,8 +158,8 @@ Every command below is keyless. Pick the path that matches the setup.
 
 **Consume-only (fastest — no crawl):** pull the published open dataset.
 ```bash
-uv run crible bootstrap                 # 2 GB to download; refuses to overwrite an existing data/
-uv run crible bootstrap --force         # re-pull the latest layer
+uv run crible bootstrap                 # 2 GB to download; refuses a data/ that holds any data
+uv run crible bootstrap --force         # replace it: the old data stays until the new is checked and in place
 uv run crible bootstrap --repo owner/name   # pull from a fork's published dataset
 ```
 

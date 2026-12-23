@@ -5,7 +5,8 @@ rolling ``data-latest`` release — the only distribution channel (no data ever
 travels in git; main stays code-only). ``crible bootstrap`` pulls the
 ``crible-data.tar.gz`` asset, extracts only the ``data/`` layer (safe
 extraction: no links, no path escapes), and leaves keeping it fresh to the
-normal ingest loop.
+normal ingest loop. A dataset already there is replaced with ``force`` only,
+once the new one was unpacked and checked, and comes back if anything fails.
 """
 
 from __future__ import annotations
@@ -15,13 +16,22 @@ import logging
 import os
 import shutil
 import tarfile
-import tempfile
 import time
 import zlib
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
+
+from crible.dataset import (
+    SwapError,
+    finish_interrupted,
+    held_data,
+    is_dataset_file,
+    missing_parts,
+    swap_in,
+    work_directory,
+)
 
 log = logging.getLogger("crible.bootstrap")
 
@@ -85,8 +95,9 @@ def _data_relpath(name: str) -> PurePosixPath | None:
 def _extract_data_layer(archive: tarfile.TarFile, dest: Path) -> int:
     """Extract the data/ layer under dest (which stands in for data/).
 
-    Only regular files and directories, only under data/, never outside dest —
-    symlinks/hardlinks/devices are dropped, not errors.
+    Only the regular files a dataset is made of, only under data/, never
+    outside dest — anything else (links, devices, a file crible does not
+    write, which would take the place of the user's own) is dropped, not an error.
     """
     dest_resolved = dest.resolve()
     files = 0
@@ -97,11 +108,8 @@ def _extract_data_layer(archive: tarfile.TarFile, dest: Path) -> int:
         target = dest.joinpath(*rel.parts[1:])
         if not target.resolve().is_relative_to(dest_resolved):
             continue  # path escape — hostile archive member
-        if member.isdir():
-            target.mkdir(parents=True, exist_ok=True)
-            continue
-        if not member.isfile():
-            continue  # links and specials are never extracted
+        if not member.isfile() or not is_dataset_file("/".join(rel.parts[1:])):
+            continue  # directories come with their files
         payload = archive.extractfile(member)
         if payload is None:
             continue
@@ -116,50 +124,16 @@ def _extract_data_layer(archive: tarfile.TarFile, dest: Path) -> int:
     return files
 
 
-def _has_data(data_dir: Path) -> bool:
-    return (data_dir / "universe.parquet").exists() or (data_dir / "snapshot").exists()
-
-
 @contextmanager
 def _staging(data_dir: Path) -> Iterator[Path]:
     """A work directory inside data_dir: the disk with the room for a dataset
     is the one it is going to, not the system's temp directory (often a RAM
-    disk). It always goes away — a killed run cannot do that itself, so the
-    next one does: a lock the OS drops with its process tells the abandoned
-    ones from a bootstrap still running."""
+    disk)."""
     created = not data_dir.exists()
     data_dir.mkdir(parents=True, exist_ok=True)
     try:
-        import fcntl
-    except ImportError:  # no advisory locks on this platform: sweep nothing
-        fcntl = None
-    try:
-        for leftover in list(data_dir.glob(f"{STAGING_PREFIX}*")) if fcntl else ():
-            try:
-                handle = os.open(leftover, os.O_RDONLY)
-            except OSError:
-                continue  # just removed by its own run, or another user's
-            try:
-                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except OSError:
-                continue  # in use, or no locks on this filesystem
-            else:
-                log.info("bootstrap: removing %s, left by an interrupted run", leftover)
-                shutil.rmtree(leftover, ignore_errors=True)
-            finally:
-                os.close(handle)
-        with tempfile.TemporaryDirectory(prefix=STAGING_PREFIX, dir=data_dir) as tmp:
-            handle = os.open(tmp, os.O_RDONLY) if fcntl else None
-            try:
-                if fcntl and handle is not None:
-                    try:
-                        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    except OSError as exc:
-                        log.warning("bootstrap: no file lock on %s (%s)", data_dir, exc)
-                yield Path(tmp)
-            finally:
-                if handle is not None:
-                    os.close(handle)
+        with work_directory(data_dir, STAGING_PREFIX) as work:
+            yield work
     finally:
         if created and not any(data_dir.iterdir()):
             data_dir.rmdir()
@@ -179,19 +153,32 @@ def _check_room(data_dir: Path, archive_bytes: int) -> None:
 
 
 def _disk_full(data_dir: Path) -> BootstrapError:
-    return BootstrapError(f"the disk of {data_dir} is full — free some space and run the bootstrap again")
+    return BootstrapError(
+        f"the disk of {data_dir} is full, nothing was replaced — free some space and run the bootstrap again"
+    )
 
 
-def _move_into(staging: Path, data_dir: Path) -> None:
-    """Renames only — deleting 100k raw files takes long enough to be stopped
-    in the middle; what was replaced goes away with the staging directory."""
-    replaced = staging.parent / "replaced"
-    replaced.mkdir()
-    for entry in list(staging.iterdir()):
-        target = data_dir / entry.name
-        if os.path.lexists(target):
-            os.rename(target, replaced / entry.name)
-        os.rename(entry, target)
+def _check_complete(staged: Path, repo: str) -> None:
+    """Before anything is replaced: the parts a dataset cannot do without are
+    there, and what the screener reads opens."""
+    import pyarrow.parquet as pq
+
+    names = [f.relative_to(staged).as_posix() for f in staged.rglob("*") if f.is_file()]
+    missing = missing_parts(names)
+    if missing:
+        raise BootstrapError(
+            f"the published dataset of {repo} is incomplete (no {', no '.join(missing)})"
+            " — nothing was replaced"
+        )
+    for name in sorted(n for n in names if n.endswith(".parquet") and not n.startswith("raw/")):
+        try:
+            rows = pq.ParquetFile(staged / name).metadata.num_rows
+        except (OSError, ValueError) as exc:
+            raise BootstrapError(
+                f"the published dataset of {repo} is damaged ({name}: {exc}) — nothing was replaced"
+            ) from exc
+        if not rows and name in ("universe.parquet", "snapshot/snapshot.parquet"):
+            raise BootstrapError(f"the published dataset of {repo} is empty ({name}) — nothing was replaced")
 
 
 def bootstrap_data(
@@ -203,17 +190,19 @@ def bootstrap_data(
     """Initialize data_dir from the published data-latest release.
 
     Refuses to touch a data_dir that already holds a dataset unless ``force``
-    — an operator's crawled data is never silently clobbered. Extraction goes
-    through a staging directory so a failed download never leaves a partial
-    layer behind.
+    — an operator's crawled data is never silently clobbered. The new one is
+    unpacked and checked in a staging directory first, and the previous one
+    kept until it is in place: whatever fails, one whole dataset is there.
     """
     data_dir = Path(data_dir)
     repo = repo or default_repo()
-    if not force and _has_data(data_dir):
-        raise BootstrapError(
-            f"{data_dir} already contains a dataset (universe.parquet or snapshot/)"
-            " — pass --force to overwrite it"
-        )
+    try:
+        finish_interrupted(data_dir, STAGING_PREFIX)
+    except (SwapError, OSError) as exc:
+        raise BootstrapError(f"an interrupted bootstrap could not be finished — {exc}") from exc
+    held = None if force else held_data(data_dir)
+    if held:
+        raise BootstrapError(f"{data_dir} already contains a dataset ({held}) — pass --force to overwrite it")
     owned = http is None
     if owned:
         import httpx
@@ -300,6 +289,16 @@ def _download_and_extract(data_dir: Path, repo: str, http) -> BootstrapDataRepor
             ) from exc
         if files == 0:
             raise BootstrapError(f"no published dataset found for {repo} — archive contains no data/ layer")
-        _move_into(staging, data_dir)
+        _check_complete(staging, repo)
+        try:
+            swap_in(tmp, data_dir)
+        except SwapError as exc:
+            raise BootstrapError(str(exc)) from exc
+        except OSError as exc:
+            if exc.errno == errno.ENOSPC:
+                raise _disk_full(data_dir) from exc
+            raise BootstrapError(
+                f"the new dataset could not be put in place, {data_dir} is what it was — {exc}"
+            ) from exc
         log.info("bootstrap: restored %d files from the release (%s)", files, url)
         return BootstrapDataReport(source="release", files=files)

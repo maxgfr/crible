@@ -46,6 +46,17 @@ def _configure(
     if data_dir is not None:
         os.environ["CRIBLE_DATA_DIR"] = str(data_dir)
 
+    from crible import config
+    from crible.bootstrap import STAGING_PREFIX
+    from crible.dataset import SwapError, finish_interrupted
+
+    # a bootstrap killed between two renames: complete it before anything
+    # reads half a dataset, or writes into the gap
+    try:
+        finish_interrupted(config.data_dir(), STAGING_PREFIX)
+    except (SwapError, OSError) as exc:
+        typer.secho(f"warning: an interrupted bootstrap could not be finished — {exc}", err=True)
+
 
 def _fail(message: str) -> None:
     typer.secho(f"error: {message}", err=True, fg=typer.colors.RED)
@@ -306,7 +317,9 @@ def ingest(
 @app.command()
 def bootstrap(
     repo: str = typer.Option(None, "--repo", help="GitHub repo publishing the dataset (owner/name)"),
-    force: bool = typer.Option(False, "--force", help="Overwrite an existing data/ layer"),
+    force: bool = typer.Option(
+        False, "--force", help="Replace the data already there, once the new dataset is complete"
+    ),
 ) -> None:
     """Initialize data/ from the published open dataset — screen with zero crawl."""
     from crible import config
