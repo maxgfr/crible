@@ -73,3 +73,27 @@ def test_search_wildcards_are_literal(tmp_path) -> None:
     assert [r["symbol"] for r in runtime.search("_")] == ["A_B"]
     assert runtime.search("%") == []
     assert [r["symbol"] for r in runtime.search("BRK_B")] == []
+
+
+def test_search_puts_the_main_listing_first(tmp_path) -> None:
+    """The alphabet put LVMH's own Paris listing seventh, after 0HAU.IL and 1MC.MI."""
+    import pandas as pd
+
+    from crible.runtime import Runtime
+
+    pd.DataFrame(
+        {
+            "symbol": ["0HAU.IL", "1MC.MI", "MC.PA", "FCMC.PA", "LVMH.TI"],
+            "name": ["LVMH", "LVMH", "LVMH", "Fermiere", "LVMH"],
+            "country": ["FR"] * 5,
+            "sector": ["C"] * 5,
+            "primary_listing": [False, None, True, True, False],
+            "cap_rank_global": [None, None, 30, 9000, None],
+        }
+    ).to_parquet(tmp_path / "universe.parquet")
+    runtime = Runtime(data_dir=tmp_path)
+    assert [r["symbol"] for r in runtime.search("lvmh")] == ["MC.PA", "0HAU.IL", "1MC.MI", "LVMH.TI"]
+    assert [r["symbol"] for r in runtime.search("mc.pa")] == ["MC.PA", "FCMC.PA"]
+    # the symbol typed in full wins over a larger company
+    assert runtime.search("fcmc.pa")[0]["symbol"] == "FCMC.PA"
+    assert runtime.search("lvmh.ti")[0]["symbol"] == "LVMH.TI"

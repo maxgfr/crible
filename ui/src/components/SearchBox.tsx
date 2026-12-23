@@ -74,9 +74,10 @@ export function SearchBox({ onPick }: Props) {
           } else if (event.key === "ArrowUp") {
             event.preventDefault();
             setActive((i) => Math.max(i - 1, -1));
-          } else if (event.key === "Enter" && active >= 0) {
+          } else if (event.key === "Enter") {
+            // no arrow pressed: the first hit is the best one
             event.preventDefault();
-            pick(hits[active]);
+            pick(hits[Math.max(active, 0)]);
           } else if (event.key === "Escape") {
             setHits([]);
             setActive(-1);

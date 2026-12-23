@@ -49,7 +49,13 @@ function normalizeRow(row: Record<string, unknown>): Record<string, unknown> {
   return Object.fromEntries(Object.entries(row).map(([k, v]) => [k, normalizeValue(v)]));
 }
 
-const SEARCH_SELECT = "SELECT symbol, name, country, sector FROM universe";
+// A company can have twenty listings, the main one of the largest comes
+// first. A dataset without browser files can be older than the cap census, which
+// gives both columns: the alphabet alone orders it
+const searchSelect = (ranked: boolean): string =>
+  `SELECT symbol, name, country, sector, ${
+    ranked ? "row_number() OVER (ORDER BY coalesce(primary_listing, FALSE) DESC, cap_rank_global NULLS LAST, symbol)" : "0"
+  } AS listing_rank FROM universe`;
 
 /** The one shard that can hold the symbol — the last whose first symbol is not
  * after it (compared as code points, the order the export sorted in). */
@@ -367,17 +373,19 @@ export function createStaticClient(options: StaticClientOptions = {}): DataClien
     }),
 
     async search(q): Promise<SearchHit[]> {
-      if (!q.trim() || !(await published())) return [];
-      // the four searched columns, read once per engine (~1.5 MB): over HTTP
+      const site = q.trim() ? await manifest() : null;
+      if (!site) return [];
+      // the columns of the search, read once per engine (~1.5 MB): over HTTP
       // on every keystroke they would lag, at boot nobody needs them yet
       // a literal substring, like the API: LIKE's own % and _ are escaped
       const needle = q.trim().replace(/\\/g, "\\\\").replace(/%/g, "\\%").replace(/_/g, "\\_");
       const rows = await engine.attempt(async () => {
-        await engine.query(`CREATE TEMP TABLE IF NOT EXISTS search_names AS ${SEARCH_SELECT}`);
+        await engine.query(`CREATE TEMP TABLE IF NOT EXISTS search_names AS ${searchSelect(Boolean(site.browser))}`);
         return engine.query(
           "SELECT symbol, name, country, sector FROM search_names" +
-            " WHERE symbol ILIKE ? ESCAPE '\\' OR name ILIKE ? ESCAPE '\\' ORDER BY symbol LIMIT ?",
-          [`%${needle}%`, `%${needle}%`, 20],
+            " WHERE symbol ILIKE ? ESCAPE '\\' OR name ILIKE ? ESCAPE '\\'" +
+            " ORDER BY upper(symbol) = upper(?) DESC, listing_rank, symbol LIMIT ?",
+          [`%${needle}%`, `%${needle}%`, q.trim(), 20],
         );
       });
       return rows.map(normalizeRow) as unknown as SearchHit[];

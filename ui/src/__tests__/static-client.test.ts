@@ -231,7 +231,7 @@ describe("static client — company / search", () => {
     const hits = await client.search("air");
     expect(hits).toEqual([{ symbol: "AIR.PA", name: "Airbus", country: "FR", sector: "Industrials" }]);
     const search = calls.find((c) => c.sql.includes("ILIKE"));
-    expect(search?.params).toEqual(["%air%", "%air%", 20]);
+    expect(search?.params).toEqual(["%air%", "%air%", "air", 20]);
     // the searched columns are read when somebody searches, not at boot
     expect(calls.map((c) => c.sql.split(" AS ")[0])).toEqual([
       "CREATE TEMP TABLE IF NOT EXISTS search_names",
@@ -239,12 +239,24 @@ describe("static client — company / search", () => {
     ]);
   });
 
+  it("orders the hits by symbol typed in full, then by main listing, then by symbol", async () => {
+    const { runner, calls } = scriptedRunner();
+    await makeClient(runner).search("mc.pa");
+    expect(calls[0].sql).toContain("ORDER BY coalesce(primary_listing, FALSE) DESC, cap_rank_global NULLS LAST, symbol");
+    expect(calls[1].sql).toContain("ORDER BY upper(symbol) = upper(?) DESC, listing_rank, symbol LIMIT ?");
+    // a dataset older than the browser files may not have these columns
+    const older = scriptedRunner();
+    const { browser: _none, ...manifest } = FILES["manifest.json"];
+    await makeClient(older.runner, { ...FILES, "manifest.json": manifest }).search("mc.pa");
+    expect(older.calls[0].sql).not.toContain("primary_listing");
+  });
+
   it("searches a literal substring: % and _ are not wildcards (the API's rule)", async () => {
     const { runner, calls } = scriptedRunner();
     await makeClient(runner).search("BRK_B 100%");
     const search = calls.find((c) => c.sql.includes("ILIKE"));
     expect(search?.sql).toContain("ESCAPE '\\'");
-    expect(search?.params).toEqual(["%BRK\\_B 100\\%%", "%BRK\\_B 100\\%%", 20]);
+    expect(search?.params).toEqual(["%BRK\\_B 100\\%%", "%BRK\\_B 100\\%%", "BRK_B 100%", 20]);
   });
 });
 

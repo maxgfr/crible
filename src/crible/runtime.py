@@ -197,13 +197,23 @@ class Runtime:
             return []
         # the needle is a literal substring: LIKE's own % and _ are escaped
         pattern = "%" + needle.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+        path = self.universe_path().as_posix()
         con = duckdb.connect()
         try:
+            # a company can have twenty listings: the symbol typed in full, then
+            # the main listing of the largest, comes before the alphabet. A
+            # universe older than the cap census has neither column
+            columns = {r[0] for r in con.execute("DESCRIBE SELECT * FROM read_parquet(?)", [path]).fetchall()}
+            ranking = (
+                "coalesce(primary_listing, FALSE) DESC, cap_rank_global NULLS LAST, "
+                if {"primary_listing", "cap_rank_global"} <= columns
+                else ""
+            )
             rows = con.execute(
                 "SELECT symbol, name, country, sector FROM read_parquet(?)"
                 " WHERE symbol ILIKE ? ESCAPE '\\' OR name ILIKE ? ESCAPE '\\'"
-                " ORDER BY symbol LIMIT ?",
-                [self.universe_path().as_posix(), pattern, pattern, limit],
+                f" ORDER BY upper(symbol) = upper(?) DESC, {ranking}symbol LIMIT ?",
+                [path, pattern, pattern, needle, limit],
             ).fetchall()
         finally:
             con.close()

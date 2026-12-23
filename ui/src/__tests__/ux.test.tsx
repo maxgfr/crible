@@ -464,6 +464,25 @@ describe("search keyboard support", () => {
     expect(onPick).toHaveBeenCalledWith("AIRBNB");
     expect(input.getAttribute("aria-expanded")).toBe("false");
   });
+
+  it("Enter alone picks the first hit", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => ({
+        ok: true, status: 200,
+        json: async () => [{ symbol: "MC.PA", name: "LVMH", country: "FR", sector: "Consumer" }],
+      })),
+    );
+    const onPick = vi.fn();
+    render(<SearchBox onPick={onPick} />);
+    const input = rtl.getByLabelText("Search the universe");
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(onPick).not.toHaveBeenCalled();
+    fireEvent.change(input, { target: { value: "lvmh" } });
+    await waitFor(() => expect(rtl.getByRole("listbox")).toBeInTheDocument());
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(onPick).toHaveBeenCalledWith("MC.PA");
+  });
 });
 
 // App-level mock where the screen rows carry the curated keys — the grid
