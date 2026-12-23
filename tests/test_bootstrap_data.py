@@ -31,9 +31,11 @@ from crible.cli import app
 REPO = "maxgfr/crible"
 
 
-def _parquet_bytes() -> bytes:
+def _parquet_bytes(**columns) -> bytes:
+    """One table that passes for the universe, the snapshot and a statement."""
     buf = io.BytesIO()
-    pd.DataFrame({"symbol": ["AAPL"], "name": ["Apple"]}).to_parquet(buf, index=False)
+    columns = columns or {"symbol": ["AAPL"], "name": ["Apple"], "period": ["2025-09-30"]}
+    pd.DataFrame(columns).to_parquet(buf, index=False)
     return buf.getvalue()
 
 
@@ -438,6 +440,8 @@ def test_bootstrap_stopped_by_its_caller_leaves_nothing(tmp_path, sent) -> None:
 # ------------------------------------------------- the dataset that is replaced
 
 STATEMENT = "raw/provider=yfinance/symbol={}/income-annual-000000000001000.parquet"
+MARKER = "raw/provider=yfinance/symbol=AAPL/meta-none-000000000001000.parquet"
+BARS = "raw/provider=yfinance/symbol=AAPL/prices-daily-000000000001000.parquet"
 KILLED = -signal.SIGKILL
 
 
@@ -730,6 +734,7 @@ def test_a_store_written_after_an_interrupted_bootstrap_is_not_overwritten(tmp_p
         (["snapshot/base-schema.json"], "universe.parquet, no snapshot/snapshot.parquet, no raw/ statements"),
         (["universe.parquet", STATEMENT.format("B")], "snapshot/snapshot.parquet"),
         (["universe.parquet", "snapshot/snapshot.parquet"], "raw/ statements"),
+        (["universe.parquet", "snapshot/snapshot.parquet", MARKER, BARS], "raw/ statements"),
         (["snapshot/snapshot.parquet", STATEMENT.format("B")], "universe.parquet"),
     ],
 )
@@ -757,6 +762,34 @@ def test_bootstrap_refuses_a_dataset_that_does_not_open(tmp_path, content) -> No
             info.size = len(payload)
             archive.addfile(info, io.BytesIO(payload))
     with pytest.raises(BootstrapError, match="snapshot/snapshot.parquet.* — nothing was replaced"):
+        bootstrap_data(tmp_path / "data", repo=REPO, http=_release(body.getvalue()), force=True)
+    assert _content(tmp_path / "data") == before
+
+
+@pytest.mark.parametrize(
+    ("name", "content", "says"),
+    [
+        (STATEMENT.format("B"), b"PAR1 cut", "is damaged .raw/"),
+        (STATEMENT.format("B"), _parquet_bytes(period=[], TotalRevenue=[]), "statements .* are empty"),
+        (STATEMENT.format("B"), _parquet_bytes(note=["mine"]), "statements .* are empty"),
+        ("prices/stooq.parquet", b"<html>", "is damaged .prices/stooq"),
+        ("snapshot/snapshot.parquet", _parquet_bytes(symbol=["A"]), "has no period"),
+        ("universe.parquet", _parquet_bytes(name=["A"]), "has no symbol"),
+    ],
+)
+def test_bootstrap_refuses_what_crible_could_not_work_with(tmp_path, name, content, says) -> None:
+    """A dataset whose only raw file was the mark of an empty crawl replaced
+    one with statements; one unreadable statement stops every compute."""
+    before = _own_dataset(tmp_path / "data")
+    parts = ["universe.parquet", "snapshot/snapshot.parquet", STATEMENT.format("B")]
+    files = dict.fromkeys(parts, _parquet_bytes()) | {name: content}
+    body = io.BytesIO()
+    with tarfile.open(fileobj=body, mode="w:gz") as archive:
+        for path, payload in files.items():
+            info = tarfile.TarInfo(f"data/{path}")
+            info.size = len(payload)
+            archive.addfile(info, io.BytesIO(payload))
+    with pytest.raises(BootstrapError, match=f"{says}.* — nothing was replaced"):
         bootstrap_data(tmp_path / "data", repo=REPO, http=_release(body.getvalue()), force=True)
     assert _content(tmp_path / "data") == before
 

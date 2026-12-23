@@ -85,12 +85,30 @@ def _files(root: Path) -> Iterator[Path]:
             yield Path(folder) / name
 
 
+def is_statement(relative: str) -> bool:
+    """An income statement, a balance sheet or a cash flow: price bars and the
+    marks of the crawler are no fundamentals."""
+    match = _STATEMENT_FILE.fullmatch(relative)
+    return match is not None and match["figures"] is not None
+
+
 def missing_parts(names: Iterable[str]) -> list[str]:
     """What these dataset files lack to be a dataset: a half one replaces
     nothing and is not published."""
     names = list(names)
     missing = [name for name in ("universe.parquet", "snapshot/snapshot.parquet") if name not in names]
-    return missing if any(n.startswith("raw/") for n in names) else [*missing, "raw/ statements"]
+    return missing if any(map(is_statement, names)) else [*missing, "raw/ statements"]
+
+
+def is_cut(parquet: Path) -> bool:
+    """Whether this is no whole Parquet file: the format opens and closes a
+    file with the same four bytes."""
+    with open(parquet, "rb") as handle:
+        head, size = handle.read(4), handle.seek(0, os.SEEK_END)
+        if size < 12:
+            return True
+        handle.seek(-4, os.SEEK_END)
+        return (head, handle.read(4)) != (b"PAR1", b"PAR1")
 
 
 def held_data(data_dir: Path) -> str | None:
@@ -396,6 +414,11 @@ def _main(kind: str, directory: str) -> int:
         if missing:
             without = ", no ".join(missing)
             print(f"refusing: {root} is not a complete dataset, it has no {without}", file=sys.stderr)
+            return 1
+        # one that does not open stops every compute, and every bootstrap from it
+        cut = sorted(name for name in files if name.endswith(".parquet") and is_cut(root / name))
+        if cut:
+            print(f"refusing: not whole Parquet files ({len(cut)}): {', '.join(cut[:5])}", file=sys.stderr)
             return 1
         left = sorted(set(relative) - files)
         if left:

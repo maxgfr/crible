@@ -155,6 +155,11 @@ RAW = "raw/provider=edgar/symbol=AAPL/income-annual-001766000000000.parquet"
 SITE_JSON = ["presets.json", "providers.json", "status.json"]
 
 
+def _table(text: str) -> str:
+    """Passes for a Parquet file where nobody reads its rows."""
+    return f"PAR1 {text} PAR1"
+
+
 def _manifest(generation: str, symbols: int = 100) -> bytes:
     shard = OLD_SHARD if generation == "old" else NEW_SHARD
     return json.dumps(
@@ -214,11 +219,11 @@ class Release:
         for shard in site.glob("prices-*"):
             shard.unlink()
         for name in ("universe.parquet", "snapshot.parquet", NEW_SHARD, *SITE_JSON):
-            (site / name).write_text(f"{generation} {name}")
+            (site / name).write_text(_table(f"{generation} {name}"))
         (site / "manifest.json").write_bytes(_manifest(generation, symbols))
         (data / RAW).parent.mkdir(parents=True, exist_ok=True)
         for name in ("universe.parquet", "snapshot/snapshot.parquet", RAW):
-            (data / name).write_text(f"{generation} {name}")
+            (data / name).write_text(_table(f"{generation} {name}"))
         record = data / ".restored-manifest.json"
         record.unlink(missing_ok=True)
         if restored:
@@ -258,11 +263,11 @@ class Release:
                     "data/universe.parquet" if "crible" in asset["name"] else "site-data/universe.parquet"
                 )
                 with tarfile.open(file) as archive:
-                    found[asset["name"]] = archive.extractfile(member).read().decode().split()[0]
+                    found[asset["name"]] = archive.extractfile(member).read().decode().split()[1]
             elif asset["name"].endswith("manifest.json"):
                 found[asset["name"]] = json.loads(file.read_text())["generated_at"]
             else:
-                found[asset["name"]] = file.read_text().split()[0]
+                found[asset["name"]] = file.read_text().removeprefix("PAR1 ").split()[0]
         return found
 
 
@@ -585,7 +590,7 @@ def test_only_the_files_of_the_dataset_are_published(release, folder) -> None:
     private += ["prices/portfolio.parquet", "mirror/sec/companyfacts.zip", "crible.duckdb", ".env"]
     for name in kept + private:
         (data / name).parent.mkdir(parents=True, exist_ok=True)
-        (data / name).write_text(f"new {name}")
+        (data / name).write_text(_table(f"new {name}"))
     for name in ("notes.txt", "prices-mine.parquet", "drafts/letter.txt"):
         (site / name).parent.mkdir(exist_ok=True)
         (site / name).write_text("private")
@@ -596,7 +601,7 @@ def test_only_the_files_of_the_dataset_are_published(release, folder) -> None:
     assert release.generations() == NEW  # prices-mine.parquet is no asset either
     published = _members(release, "crible-data.tar.gz")
     expected = ["universe.parquet", "snapshot/snapshot.parquet", RAW, *kept]
-    assert published == {f"data/{name}": f"new {name}" for name in expected} | {
+    assert published == {f"data/{name}": _table(f"new {name}") for name in expected} | {
         "data/.restored-manifest.json": _manifest("new").decode()
     }
     assert set(_members(release, "site-data.tar.gz")) == {
@@ -616,6 +621,23 @@ def test_an_incomplete_dataset_is_refused_before_any_upload(release, lost) -> No
     assert done.returncode == 1
     assert "refusing: " in done.stderr
     assert release.state["calls"] == 0 and release.generations() == OLD
+
+
+@pytest.mark.parametrize("content", ["", "PAR1", "PAR1 cut in the middle", "<html>not found</html>"])
+def test_a_statement_that_is_no_whole_file_is_not_published(release, content) -> None:
+    """Every bootstrap would refuse the dataset, and every compute stop on it."""
+    (release.repo / "data" / RAW).write_text(content)
+    done = release.run()
+    assert done.returncode == 1 and "not whole Parquet files (1)" in done.stderr
+    assert release.state["calls"] == 0 and release.generations() == OLD
+
+
+def test_a_dataset_without_a_statement_is_not_published(release) -> None:
+    file = release.repo / "data" / RAW
+    file.rename(file.with_name("meta-none-001766000000000.parquet"))
+    done = release.run()
+    assert done.returncode == 1 and "no raw/ statements" in done.stderr
+    assert release.state["calls"] == 0
 
 
 # ------------------------------------------------------------ the workflows
