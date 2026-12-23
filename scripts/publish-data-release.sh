@@ -15,6 +15,9 @@
 #   universe.parquet     the site-data copies, individually downloadable
 #   snapshot.parquet
 #   prices-*.parquet     the OHLCV series shards (when series exist)
+# The archives are built from a list of crible's own files, never from whole
+# directories (src/crible/dataset.py): anything else kept in data/ or
+# site-data/ stays on this machine, and is named in a warning for data/.
 #
 # GitHub cannot replace an asset, only delete it and upload another. The new
 # assets are uploaded under other names, checked, then renamed in a few seconds
@@ -169,40 +172,49 @@ else
 fi
 
 # ---- build the assets -------------------------------------------------------
-# The tarball keeps the data/... layout whatever CRIBLE_DATA_DIR is: a staging
-# symlink named data points at the real dir (intermediate path components are
-# resolved by the OS, so members are stored as data/raw/..., not as a link).
+# Both lists come first: an incomplete dataset or export stops here. The
+# rolling budget window (budget-state.json) is on the first one, so chained CI
+# crawls resume it instead of double-spending the hour (NFR-007).
+python3 src/crible/dataset.py data "$data_dir" >"$workdir/data-files"
+python3 src/crible/dataset.py site site-data >"$workdir/site-files"
+
+# The tarball keeps the data/... layout whatever CRIBLE_DATA_DIR is: in the
+# staged data/, the directories are symlinks to the real ones (intermediate
+# path components are resolved by the OS, so members are stored as
+# data/raw/..., not as a link) and the files are copies.
 stage="$workdir/stage"
-mkdir -p "$stage/record/data"
-ln -s "$(cd "$data_dir" && pwd)" "$stage/data"
+mkdir -p "$stage/data"
+for part in $(cut -d/ -f1 "$workdir/data-files" | sort -u); do
+  if [ -d "$data_dir/$part" ]; then
+    ln -s "$(cd "$data_dir/$part" && pwd)" "$stage/data/$part"
+  else
+    cp -p "$data_dir/$part" "$stage/data/$part"
+  fi
+done
 # the restore record for the NEXT publisher = this publish's manifest. Taken
 # from a staged copy: the local record is only updated once the release is
 # verified, so a failed upload never makes the local data dir lie.
-cp site-data/manifest.json "$stage/record/data/.restored-manifest.json"
+cp site-data/manifest.json "$stage/data/.restored-manifest.json"
+echo .restored-manifest.json >>"$workdir/data-files"
+
+# macOS (seed-data.sh): no ._ companion file with the attributes of each member
+export COPYFILE_DISABLE=1
 
 tarball="$workdir/crible-data.tar.gz"
-paths=(data/raw data/universe.parquet data/snapshot)
-[ -f "$data_dir/status.json" ] && paths+=(data/status.json)
-# the rolling budget window rides along so chained CI crawls resume it
-# instead of double-spending the hour (NFR-007)
-[ -f "$data_dir/budget-state.json" ] && paths+=(data/budget-state.json)
-[ -f "$data_dir/prices-latest.parquet" ] && paths+=(data/prices-latest.parquet)
-[ -d "$data_dir/prices" ] && paths+=(data/prices)
-[ -d "$data_dir/events" ] && paths+=(data/events)
-[ -d "$data_dir/caps" ] && paths+=(data/caps)
-tar -czf "$tarball" -C "$stage" "${paths[@]}" \
-  -C "$stage/record" data/.restored-manifest.json
+sed 's|^|data/|' "$workdir/data-files" >"$workdir/data-members"
+tar -czf "$tarball" -C "$stage" -T "$workdir/data-members"
 
 site_tarball="$workdir/site-data.tar.gz"
-tar -czf "$site_tarball" site-data
+sed 's|^|site-data/|' "$workdir/site-files" >"$workdir/site-members"
+tar -czf "$site_tarball" -T "$workdir/site-members"
 
 # manifest.json rides along as a loose asset: a cheap generation stamp
 # (generated_at + commit) inspectable without untarring anything
 assets=("$tarball" "$site_tarball" site-data/manifest.json
         site-data/universe.parquet site-data/snapshot.parquet)
-for shard in site-data/prices-*.parquet; do
-  [ -f "$shard" ] && assets+=("$shard")
-done
+while IFS= read -r file; do
+  case "$file" in site-data/prices-*.parquet) assets+=("$file") ;; esac
+done <"$workdir/site-members"
 
 # a rolling release: created once, assets replaced nightly; --latest=false so
 # it never shadows the versioned application releases. Only create after a

@@ -120,8 +120,20 @@ else:
 '''
 
 
+RAW = "raw/provider=edgar/symbol=AAPL/income-annual-001766000000000.parquet"
+SITE_JSON = ["presets.json", "providers.json", "status.json"]
+
+
 def _manifest(generation: str, symbols: int = 100) -> bytes:
-    return json.dumps({"generated_at": generation, "commit": "c", "snapshot_symbols": symbols}).encode()
+    shard = OLD_SHARD if generation == "old" else NEW_SHARD
+    return json.dumps(
+        {
+            "generated_at": generation,
+            "commit": "c",
+            "snapshot_symbols": symbols,
+            "prices": {"shards": [{"file": shard}]},
+        }
+    ).encode()
 
 
 class Release:
@@ -132,7 +144,8 @@ class Release:
         for directory in (self.home, self.repo / "site-data", self.repo / "data/snapshot", bin_):
             directory.mkdir(parents=True)
         subprocess.run(["git", "init", "-q", str(self.repo)], check=True)
-        (self.repo / "scripts").symlink_to(ROOT / "scripts")
+        for directory in ("scripts", "src"):
+            (self.repo / directory).symlink_to(ROOT / directory)
         (bin_ / "gh").write_text(GH.replace("PYTHON", sys.executable, 1))
         (bin_ / "gh").chmod(0o755)
         (bin_ / "python3").symlink_to(sys.executable)
@@ -168,11 +181,11 @@ class Release:
         site, data = self.repo / "site-data", self.repo / "data"
         for shard in site.glob("prices-*"):
             shard.unlink()
-        for name in ("universe.parquet", "snapshot.parquet", NEW_SHARD):
+        for name in ("universe.parquet", "snapshot.parquet", NEW_SHARD, *SITE_JSON):
             (site / name).write_text(f"{generation} {name}")
         (site / "manifest.json").write_bytes(_manifest(generation, symbols))
-        (data / "raw").mkdir(exist_ok=True)
-        for name in ("universe.parquet", "snapshot/snapshot.parquet", "raw/a.parquet"):
+        (data / RAW).parent.mkdir(parents=True, exist_ok=True)
+        for name in ("universe.parquet", "snapshot/snapshot.parquet", RAW):
             (data / name).write_text(f"{generation} {name}")
         record = data / ".restored-manifest.json"
         record.unlink(missing_ok=True)
@@ -391,6 +404,60 @@ def test_an_empty_export_is_refused(release) -> None:
     (release.repo / "site-data/manifest.json").unlink()
     assert release.run().returncode == 1
     assert release.generations() == OLD
+
+
+# ------------------------------------------------------------ what is published
+
+
+def _members(release: Release, name: str) -> dict[str, str]:
+    (asset,) = [a for a in release.state["assets"] if a["name"] == name]
+    with tarfile.open(release.home / str(asset["id"])) as archive:
+        assert all(member.isfile() for member in archive.getmembers())  # no link, no bare directory
+        return {m.name: archive.extractfile(m).read().decode() for m in archive.getmembers()}
+
+
+@pytest.mark.parametrize("folder", ["data", "elsewhere"])
+def test_only_the_files_of_the_dataset_are_published(release, folder) -> None:
+    """Whole directories were archived: a private note kept in data/raw or in
+    site-data/ went online with the dataset."""
+    data, site = release.repo / "data", release.repo / "site-data"
+    kept = ["status.json", "budget-state.json", "prices-latest.parquet", "snapshot/base-schema.json"]
+    kept += ["prices/yfinance.parquet", "events/defeatbeta-dividends.parquet", "caps/tradingview.parquet"]
+    private = ["raw/notes.txt", f"{Path(RAW).parent}/notes.txt", "universe-2025.parquet", "snapshot/my.csv"]
+    private += ["prices/portfolio.parquet", "mirror/sec/companyfacts.zip", "crible.duckdb", ".env"]
+    for name in kept + private:
+        (data / name).parent.mkdir(parents=True, exist_ok=True)
+        (data / name).write_text(f"new {name}")
+    for name in ("notes.txt", "prices-mine.parquet", "drafts/letter.txt"):
+        (site / name).parent.mkdir(exist_ok=True)
+        (site / name).write_text("private")
+    data.rename(release.repo / folder)
+
+    done = release.run(CRIBLE_DATA_DIR=folder)
+    assert done.returncode == 0, done.stderr
+    assert release.generations() == NEW  # prices-mine.parquet is no asset either
+    published = _members(release, "crible-data.tar.gz")
+    expected = ["universe.parquet", "snapshot/snapshot.parquet", RAW, *kept]
+    assert published == {f"data/{name}": f"new {name}" for name in expected} | {
+        "data/.restored-manifest.json": _manifest("new").decode()
+    }
+    assert set(_members(release, "site-data.tar.gz")) == {
+        f"site-data/{name}"
+        for name in ("manifest.json", "universe.parquet", "snapshot.parquet", NEW_SHARD, *SITE_JSON)
+    }
+    assert "left out, not files of the dataset" in done.stderr and "raw/notes.txt" in done.stderr
+
+
+@pytest.mark.parametrize(
+    "lost",
+    ["data/universe.parquet", "data/snapshot/snapshot.parquet", f"data/{RAW}", f"site-data/{NEW_SHARD}"],
+)
+def test_an_incomplete_dataset_is_refused_before_any_upload(release, lost) -> None:
+    (release.repo / lost).unlink()
+    done = release.run()
+    assert done.returncode == 1
+    assert "refusing: " in done.stderr
+    assert release.state["calls"] == 0 and release.generations() == OLD
 
 
 # ------------------------------------------------------------ the workflows
