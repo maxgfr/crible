@@ -4,9 +4,11 @@ DSL, same whitelist, no side-effecting tool exposed."""
 from __future__ import annotations
 
 import asyncio
+import json
 
 import pandas as pd
 import pytest
+from mcp import Client
 
 from crible import mcp_server
 from crible.compute.snapshot import publish_snapshot
@@ -57,6 +59,35 @@ def test_mcp_rejects_a_negative_limit_or_offset(data_dir) -> None:
 def test_mcp_dsl_errors_surface_readably(data_dir) -> None:
     with pytest.raises(ValueError, match="unknown field"):
         mcp_server.screen("nonexistent_column > 1")
+
+
+def _over_the_protocol(name: str, arguments: dict) -> tuple[bool, str]:
+    """(is it an error, its text) — what an agent receives, not what Python raises."""
+
+    async def call():
+        async with Client(mcp_server.mcp) as client:
+            return await client.call_tool(name, arguments)
+
+    result = asyncio.run(call())
+    return bool(result.is_error), "".join(block.text for block in result.content)
+
+
+def test_mcp_agent_receives_the_reason_of_an_error(data_dir) -> None:
+    failed, text = _over_the_protocol("screen", {"query": "piotrosky_f > 1"})
+    assert failed and "DSL error" in text and "piotroski_f" in text  # the did-you-mean hint
+    failed, text = _over_the_protocol("screen", {"limit": 0})
+    assert failed and "limit must be" in text
+    failed, text = _over_the_protocol("stats", {"fields": ["piotroski"]})
+    assert failed and "unknown field" in text
+    failed, text = _over_the_protocol("screen", {"query": "piotroski_f >= 9"})
+    assert not failed and json.loads(text)["rows"][0]["symbol"] == "AAPL"
+
+
+def test_mcp_agent_is_told_when_there_is_no_snapshot(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("CRIBLE_DATA_DIR", str(tmp_path))
+    for name, arguments in (("screen", {}), ("stats", {"fields": ["piotroski_f"]})):
+        failed, text = _over_the_protocol(name, arguments)
+        assert failed and "no snapshot yet" in text, name
 
 
 def test_mcp_fields_presets_company_status(data_dir) -> None:

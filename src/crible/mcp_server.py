@@ -13,18 +13,23 @@ published dataset:
 
 from __future__ import annotations
 
+import functools
 import json
+from collections.abc import Callable
 from dataclasses import asdict
 
-from mcp.server.fastmcp import FastMCP
+from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
 
+from crible import __version__
 from crible.dsl.parser import DslError
 from crible.runtime import Runtime, SnapshotMissingError
 
 MAX_LIMIT = 200
 
-mcp = FastMCP(
+mcp = MCPServer(
     "crible",
+    version=__version__,
     instructions=(
         "Keyless fundamental stock screener over the published open dataset. "
         'screen() takes the crible DSL (e.g. "piotroski_f >= 7 AND country '
@@ -38,11 +43,33 @@ mcp = FastMCP(
 )
 
 
+class ToolInputError(ToolError, ValueError):
+    """What the agent can correct. The server sends the text of a ToolError
+    only: any other exception reaches the agent as a bare "Error executing
+    tool", without the reason."""
+
+
+def _tool[**P, R](fn: Callable[P, R]) -> Callable[P, R]:
+    """Register a read tool whose expected errors keep their text."""
+
+    @functools.wraps(fn)
+    def call(*args: P.args, **kwargs: P.kwargs) -> R:
+        try:
+            return fn(*args, **kwargs)
+        except DslError as exc:
+            # the message already carries position + did-you-mean hint
+            raise ToolInputError(f"DSL error: {exc}") from exc
+        except SnapshotMissingError as exc:
+            raise ToolInputError(str(exc)) from exc
+
+    return mcp.tool()(call)
+
+
 def _runtime() -> Runtime:
     return Runtime.from_env()
 
 
-@mcp.tool()
+@_tool
 def screen(query: str = "", sort: str | None = None, limit: int = 50, offset: int = 0) -> dict:
     """Screen the covered universe with the crible DSL.
 
@@ -52,28 +79,22 @@ def screen(query: str = "", sort: str | None = None, limit: int = 50, offset: in
     with offset += limit while offset < total.
     """
     if int(limit) < 1 or int(offset) < 0:
-        raise ValueError(f"limit must be ≥ 1 (≤ {MAX_LIMIT}) and offset ≥ 0")
+        raise ToolInputError(f"limit must be ≥ 1 (≤ {MAX_LIMIT}) and offset ≥ 0")
     limit = min(int(limit), MAX_LIMIT)
     offset = int(offset)
-    try:
-        rows, total = _runtime().screen(query, sort=sort, limit=limit, offset=offset)
-    except DslError as exc:
-        # the message already carries position + did-you-mean hint
-        raise ValueError(f"DSL error: {exc}") from exc
-    except SnapshotMissingError as exc:
-        raise ValueError(str(exc)) from exc
+    rows, total = _runtime().screen(query, sort=sort, limit=limit, offset=offset)
     records = json.loads(rows.to_json(orient="records"))  # NaN → null
     return {"total": total, "offset": offset, "returned": len(records), "rows": records}
 
 
-@mcp.tool()
+@_tool
 def fields() -> list[dict]:
     """Every filterable snapshot column with its coarse type — the DSL
     whitelist, derived from the live schema."""
     return _runtime().fields()
 
 
-@mcp.tool()
+@_tool
 def presets() -> list[dict]:
     """The published preset screens: id, name, description, the FULL DSL
     (editable starting points, never hidden logic) and the columns each
@@ -83,14 +104,14 @@ def presets() -> list[dict]:
     return [asdict(p) for p in PRESETS.values()]
 
 
-@mcp.tool()
+@_tool
 def company(symbol: str) -> dict | None:
     """One symbol's profile and full period history (every computed
     indicator, newest first). None when the symbol is not in the universe."""
     return _runtime().company(symbol)
 
 
-@mcp.tool()
+@_tool
 def stats(fields: list[str], symbol: str | None = None, query: str = "") -> dict | None:
     """Where a company sits among its peers: per numeric field, n, mean, min,
     p10, p25, median, p75, p90, max over the group — and, with a symbol, its
@@ -98,22 +119,17 @@ def stats(fields: list[str], symbol: str | None = None, query: str = "") -> dict
     when given, else the symbol's region×sector (the percentile ranks' rule:
     at least 5 rows, else the whole universe), else the universe. None when
     the symbol is not in the snapshot."""
-    try:
-        return _runtime().stats(fields, query=query, symbol=symbol)
-    except DslError as exc:
-        raise ValueError(f"DSL error: {exc}") from exc
-    except SnapshotMissingError as exc:
-        raise ValueError(str(exc)) from exc
+    return _runtime().stats(fields, query=query, symbol=symbol)
 
 
-@mcp.tool()
+@_tool
 def prices(symbol: str) -> list[dict]:
     """One symbol's published daily bars (date, open, high, low, close,
     volume), oldest first — [] when the symbol has no series."""
     return _runtime().prices(symbol)
 
 
-@mcp.tool()
+@_tool
 def status() -> dict:
     """Dataset coverage: universe size, by-region split, crawl heartbeat,
     snapshot presence."""
