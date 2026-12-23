@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import pandas as pd
 
-from crible.providers.audited import merge_audited, write_audited_frames
+from crible.providers.audited import merge_audited, merge_filings, write_audited_frames
 
 
 def test_merge_audited_prefers_primary_and_backfills_from_fallback() -> None:
@@ -53,3 +53,34 @@ def test_write_audited_frames_writes_provider_tagged_raw(tmp_path) -> None:
     assert written == 2
     files = list((tmp_path / "raw" / "provider=edgar-fsds" / "symbol=AIR.PA").glob("*.parquet"))
     assert len(files) == 2
+
+
+def test_merge_filings_takes_each_figure_from_the_newest_filing_that_has_it() -> None:
+    nan = float("nan")
+    amended = {
+        ("income", "annual"): pd.DataFrame({"period": ["2023-12-31"], "TotalRevenue": [980.0]}),
+    }
+    original = {
+        ("income", "annual"): pd.DataFrame(
+            {
+                "period": ["2022-12-31", "2023-12-30"],  # a 52/53-week label of the same year
+                "TotalRevenue": [900.0, 1000.0],
+                "NetIncome": [nan, 120.0],
+                "_symbol": ["X", "X"],
+            }
+        ),
+        ("balance", "annual"): pd.DataFrame({"period": ["2023-12-31"], "TotalAssets": [500.0]}),
+    }
+    merged = merge_filings(amended, original)
+    income = merged[("income", "annual")]
+    assert income.columns.tolist() == ["period", "TotalRevenue", "NetIncome"]
+    assert income["period"].tolist() == ["2023-12-31", "2022-12-31"]
+    assert income["TotalRevenue"].tolist() == [980.0, 900.0]
+    assert income["NetIncome"].tolist()[0] == 120.0 and income["NetIncome"].isna().tolist() == [False, True]
+    assert merged[("balance", "annual")]["TotalAssets"].tolist() == [500.0]
+    # with nothing to fill, the frames are what merge_audited makes of them
+    both = {("income", "annual"): original[("income", "annual")].drop(columns="_symbol")}
+    for frame, same in zip(
+        merge_filings(both, both).values(), merge_audited(both, both).values(), strict=True
+    ):
+        pd.testing.assert_frame_equal(frame, same)

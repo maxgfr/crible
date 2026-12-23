@@ -88,7 +88,9 @@ from the mirror. This is the "self-hosted at the call level" contract.
 All audited sources write through the same helpers (`src/crible/providers/audited.py`)
 and keep only full-year figures with deterministic concept
 precedence. `merge_audited` lets companyfacts win recent US periods while FSDS
-backfills the deep history.
+backfills the deep history. `merge_filings` merges the filings of one source
+(FSDS, Companies House) per figure, the newest first: an amendment replaces the
+figures it corrects, and the original report keeps the others.
 
 ### Two dataset tiers (redistribution, stated plainly)
 

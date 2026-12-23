@@ -376,3 +376,71 @@ def test_frames_from_fsds_the_latest_filed_report_of_a_quarter_stands() -> None:
             {"period": "2025-12-31", "TotalAssets": 480.0}
         ]
         assert frames[88][("income", "annual")]["TotalRevenue"].tolist() == [11.0]
+
+
+def test_an_amendment_of_a_later_quarter_keeps_the_figures_it_does_not_correct(tmp_path, monkeypatch) -> None:
+    """The 10-K is in the archive of the first quarter, its 10-K/A, which
+    corrects the revenue and nothing else, in the one of the second: the
+    amended year had no earnings left."""
+    import io
+
+    from crible.compute.snapshot import latest_raw_frames
+    from crible.ingest.enrichment import run_fsds
+
+    def archive(form: str, adsh: str, filed: str, facts: list[tuple[str, str, str, str]]) -> bytes:
+        sub = [["adsh", "cik", "name", "form", "period", "fy", "fp", "filed"]]
+        sub += [[adsh, "77", "X", form, "20231231", "2023", "FY", filed]]
+        num = [["adsh", "tag", "version", "coreg", "ddate", "qtrs", "uom", "value", "footnote"]]
+        num += [[adsh, tag, "us-gaap/2023", "", ddate, qtrs, "USD", v, ""] for tag, ddate, qtrs, v in facts]
+        body = io.BytesIO()
+        with zipfile.ZipFile(body, "w") as bundle:
+            bundle.writestr("sub.txt", _tsv(sub))
+            bundle.writestr("num.txt", _tsv(num))
+        return body.getvalue()
+
+    original = [
+        ("Revenues", "20231231", "4", "1000"),
+        ("Revenues", "20221231", "4", "900"),
+        ("NetIncomeLoss", "20231231", "4", "120"),
+        ("NetIncomeLoss", "20221231", "4", "90"),
+        ("OperatingIncomeLoss", "20231231", "4", "170"),
+        ("Assets", "20231231", "0", "5000"),
+        ("StockholdersEquity", "20231231", "0", "2000"),
+        ("NetCashProvidedByUsedInOperatingActivities", "20231231", "4", "150"),
+    ]
+    bodies = {
+        "2024q1": archive("10-K", "A1", "20240215", original),
+        "2024q2": archive("10-K/A", "A2", "20240510", [("Revenues", "20231231", "4", "980")]),
+    }
+    monkeypatch.setenv("CRIBLE_DATA_DIR", str(tmp_path))
+    _us_universe(tmp_path, ["X"])
+
+    def figures(quarters) -> dict[str, dict]:
+        run_fsds(quarters, ticker_map={"X": 77}, http=_QuarterHttp(bodies))
+        frames = latest_raw_frames(tmp_path, "X", provider="edgar-fsds")
+        return {
+            statement: {
+                row["period"][:4]: {k: v for k, v in row.items() if k != "period" and not k.startswith("_")}
+                for row in frame.to_dict("records")
+            }
+            for (statement, _), frame in frames.items()
+        }
+
+    expected = {
+        "income": {
+            "2022": {"TotalRevenue": 900.0, "NetIncome": 90.0, "OperatingIncome": None},
+            "2023": {"TotalRevenue": 980.0, "NetIncome": 120.0, "OperatingIncome": 170.0},
+        },
+        "balance": {"2023": {"TotalAssets": 5000.0, "StockholdersEquity": 2000.0}},
+        "cashflow": {"2023": {"OperatingCashFlow": 150.0}},
+    }
+
+    def blank(found: dict) -> dict:
+        return {
+            s: {y: {k: None if v != v else v for k, v in row.items()} for y, row in years.items()}
+            for s, years in found.items()
+        }
+
+    assert blank(figures([(2024, 2), (2024, 1)])) == expected
+    # the night the older archive leaves the window, the raw layer has the rest
+    assert blank(figures([(2024, 2)])) == expected
