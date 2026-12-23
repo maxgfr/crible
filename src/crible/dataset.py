@@ -56,6 +56,11 @@ _DATASET_FILE = re.compile(
 # exist before there is any data
 _DATA = ("raw", "snapshot", "universe.parquet", "prices-latest.parquet", "prices", "events", "caps")
 
+# what a new dataset replaces, whether it has one or not: prices of the old
+# one next to the statements of the new would be computed together. The
+# request window (budget-state.json) is about this machine's calls, not data
+_REPLACED = (*_DATA, "status.json", ".restored-manifest.json")
+
 SITE_FILES = (
     "universe.parquet",
     "snapshot.parquet",
@@ -231,7 +236,8 @@ def work_directory(data_dir: Path, prefix: str) -> Iterator[Path]:
 
 
 def swap_in(work: Path, data_dir: Path) -> None:
-    """Put the entries of ``work/data`` in the place of those of ``data_dir``.
+    """Put the entries of ``work/data`` in the place of those of ``data_dir``,
+    a store that the new dataset does not have included.
 
     Renames only: deleting 100k raw files takes long enough to be stopped in
     the middle. The previous entries wait in ``work/replaced`` until every new
@@ -239,14 +245,15 @@ def swap_in(work: Path, data_dir: Path) -> None:
     disk before each of the two begins, so what a killed or failed process
     leaves half done is finished by the next command, in the same direction."""
     names = sorted(entry.name for entry in (work / NEW).iterdir())
+    retired = sorted(n for n in _REPLACED if n not in names and os.path.lexists(data_dir / n))
     (work / OLD).mkdir()
     if hasattr(os, "sync"):  # a power cut must not find the renames without the files
         os.sync()
-    _mark(work, "swap", names=names)
+    _mark(work, "swap", names=names, retired=retired)
     (work / WANTED).touch()
     _sync(work)
     try:
-        _forward(work, data_dir, names)
+        _forward(work, data_dir, names, retired)
     except BaseException as exc:
         kept = f"The previous one is in {work / OLD}, the new one in {work / NEW}. Nothing was deleted"
         try:
@@ -258,7 +265,7 @@ def swap_in(work: Path, data_dir: Path) -> None:
                 f" {kept}, the next crible command on {data_dir} finishes the change"
             ) from exc
         try:
-            _back(work, data_dir, names)
+            _back(work, data_dir, names, retired)
         except OSError as again:
             raise SwapError(
                 f"the previous dataset could not be put back ({again})."
@@ -286,8 +293,14 @@ def _sync(directory: Path) -> None:
             os.close(handle)
 
 
-def _forward(work: Path, data_dir: Path, names: list[str]) -> None:
+def _forward(work: Path, data_dir: Path, names: list[str], retired: list[str]) -> None:
     """Every step looks at what is there: a second call goes on from anywhere."""
+    for name in retired:
+        old, target = work / OLD / name, data_dir / name
+        if os.path.lexists(target):
+            if os.path.lexists(old):
+                _free(work, target)
+            os.rename(target, old)
     for name in names:
         new, old, target = work / NEW / name, work / OLD / name, data_dir / name
         if not os.path.lexists(new):
@@ -299,11 +312,11 @@ def _forward(work: Path, data_dir: Path, names: list[str]) -> None:
         os.rename(new, target)
 
 
-def _back(work: Path, data_dir: Path, names: list[str]) -> None:
+def _back(work: Path, data_dir: Path, names: list[str], retired: list[str]) -> None:
     """The way back, from anywhere too."""
-    for name in reversed(names):
+    for name in reversed([*retired, *names]):
         new, old, target = work / NEW / name, work / OLD / name, data_dir / name
-        if not os.path.lexists(new):
+        if name in names and not os.path.lexists(new):
             os.rename(target, new)
         if os.path.lexists(old):
             _free(work, target)
@@ -347,13 +360,13 @@ def finish_interrupted(data_dir: Path, prefix: str) -> bool:
     for work, state in _abandoned(data_dir, prefix) if data_dir.is_dir() else ():
         if state.get("step") != "swap":
             continue
-        names = list(state.get("names") or ())
+        names, retired = list(state.get("names") or ()), list(state.get("retired") or ())
         if (work / WANTED).exists():
-            _forward(work, data_dir, names)
+            _forward(work, data_dir, names, retired)
             _settle(work, data_dir)
             log.info("finished the change of dataset an interrupted bootstrap had started in %s", data_dir)
         else:
-            _back(work, data_dir, names)
+            _back(work, data_dir, names, retired)
             log.info("put back the dataset a failed bootstrap had started to replace in %s", data_dir)
         _discard(work)
         finished = True

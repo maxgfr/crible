@@ -471,6 +471,7 @@ def _is_the_release(data_dir: Path) -> bool:
         pd.read_parquet(data_dir / "snapshot/snapshot.parquet")["symbol"].tolist() == ["AAPL"]
         and STATEMENT.format("AAPL") in content
         and STATEMENT.format("MINE") not in content
+        and "prices/stooq.parquet" not in content
         and content["raw/notes.txt"] == b"mine raw/notes.txt"
         and content["isin-lei.csv"] == b"mine isin-lei.csv"
         and _staged(data_dir) == []
@@ -514,6 +515,24 @@ def test_bootstrap_force_keeps_the_files_crible_did_not_write(tmp_path) -> None:
     assert _is_the_release(tmp_path / "data")
 
 
+def test_bootstrap_replaces_the_stores_the_new_dataset_does_not_have(tmp_path) -> None:
+    """Splits and prices of the old dataset stayed under the statements of the
+    new one, and the next compute priced one with the other."""
+    data_dir = tmp_path / "data"
+    _own_dataset(data_dir)
+    stores = ["prices-latest.parquet", "events/defeatbeta-splits.parquet", "caps/tradingview.parquet"]
+    for name in [*stores, "status.json", "prices/notes.txt", "budget-state.json"]:
+        (data_dir / name).parent.mkdir(exist_ok=True)
+        (data_dir / name).write_text("mine")
+    bootstrap_data(data_dir, repo=REPO, http=_release(), force=True)
+    assert _is_the_release(data_dir)
+    # the user's note, and the requests this machine made in the last hour, stay
+    assert sorted(name for name, content in _content(data_dir).items() if content == b"mine") == [
+        "budget-state.json",
+        "prices/notes.txt",
+    ]
+
+
 def test_bootstrap_takes_only_dataset_files_out_of_the_archive(tmp_path) -> None:
     """Anything else would take the place of the user's own file."""
     _own_dataset(tmp_path / "data")
@@ -523,8 +542,9 @@ def test_bootstrap_takes_only_dataset_files_out_of_the_archive(tmp_path) -> None
     assert _is_the_release(tmp_path / "data")
 
 
-# universe, snapshot and raw take two renames each, notes.txt goes back with one
-RENAMES = 7
+# prices, which the release does not have, takes one rename, raw, snapshot and
+# universe two each, notes.txt goes back with one
+RENAMES = 8
 
 
 def _failing_rename(monkeypatch, fails) -> list[int]:
@@ -689,7 +709,7 @@ def test_a_store_written_after_an_interrupted_bootstrap_is_not_overwritten(tmp_p
     data_dir = tmp_path / "data"
     _own_dataset(data_dir)
     with monkeypatch.context() as patched:
-        _failing_rename(patched, lambda number: number >= 2)  # raw/ has left, nothing came
+        _failing_rename(patched, lambda number: number >= 3)  # raw/ has left, nothing came
         with pytest.raises(BootstrapError):
             bootstrap_data(data_dir, repo=REPO, http=_release(), force=True)
     recrawled = data_dir / STATEMENT.format("NEW")
