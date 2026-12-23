@@ -1,227 +1,95 @@
 ---
 name: crible-cli
-description: Screen stocks by fundamentals and manage Crible datasets, prices, snapshots, and site publishing. Use only when the user explicitly asks for crible-cli or a Crible screen, dataset, or publishing task.
+description: Screen stocks by fundamentals with the crible CLI, compare a company with its peers, and manage a Crible dataset, its prices, snapshot and site export. Use only when the user explicitly asks for crible-cli or for a Crible screen, dataset or publishing task.
 ---
 
-# Run stock screens with the crible CLI
+# crible
 
-Inside the repo, run every command with `uv run crible …` (run `uv sync` once
-if the environment is missing). Outside the repo, crible is an installable
-tool — uv auto-provisions the required Python 3.12, and `bootstrap` pulls the
-FULL published dataset (zero crawl), so three commands stand up a working
-screener anywhere:
+`crible` filters a local snapshot of company fundamentals, one row per symbol (its latest fiscal period), with a small query language. It needs no API key. Your answer to the user comes from what the command printed: give the query you ran, the number of matches and the date of the prices (`price_asof`), and do not complete a missing figure from memory.
+
+In a clone of the repository, prefix every command with `uv run` (`uv sync` once). Elsewhere, install it and always name the data directory, because the default is `./data` under the current directory:
 
 ```bash
-uv tool install git+https://github.com/maxgfr/crible
-crible --data-dir ~/.crible-data bootstrap
+uv tool install git+https://github.com/maxgfr/crible    # or: brew install maxgfr/tap/crible
 crible --data-dir ~/.crible-data screen "piotroski_f >= 7" --sort -composite_rank
 ```
 
-(Alternatives: `brew install maxgfr/tap/crible` on macOS / Linux, or one-shot
-`uvx --from git+https://github.com/maxgfr/crible crible …`. Every release also
-carries its wheel, for `uv tool install --python 3.12 <wheel URL>` of one exact version.)
+`--data-dir` goes before the subcommand; `CRIBLE_DATA_DIR` does the same. `crible <command> --help` lists the options.
 
-The global `--data-dir` option (before the subcommand) selects the dataset
-location. Default: `$CRIBLE_DATA_DIR`, else `./data` **relative to the
-current directory** — outside the repo, ALWAYS pass `--data-dir` (or export
-`CRIBLE_DATA_DIR`) so bootstrap and screen see the same dataset.
+## Data first
 
-## 0. Make sure data exists
+`crible status` shows the coverage and whether a snapshot is present. The age of the data is in `price_asof` and `period`, not in `generated_at`, which is only the time of the call. If there is none, `crible bootstrap` pulls the published dataset without crawling. It downloads 2 GB and unpacks to 4.5 GB, so tell the user, and allow at least 15 minutes. It refuses a directory that already holds data.
 
-```bash
-uv run crible status        # universe count, coverage, snapshot present?
-```
+**These replace or delete the user's data: run them only when the user asked for it.** `bootstrap --force` replaces all of the dataset, crawled data and imported prices included, even when the new one has no such prices; the old one stays until the new one is complete. Asking for the published dataset is not asking for this: say what would be lost and offer another `--data-dir`, which keeps both. `clean --yes` deletes it without a question; without `--yes`, it asks.
 
-If there is no snapshot yet, pull the published open dataset instead of
-crawling (a 2 GB download, 4.5 GB once unpacked: several minutes on a home
-connection — give the command a timeout of at least 15 minutes):
+## Query
 
 ```bash
-uv run crible bootstrap     # refuses a data/ that holds any crawled or imported data; --force replaces it
+crible fields                      # every column you can use, with its type
+crible presets                     # ready-made screens and their query
+crible screen "piotroski_f >= 7 AND country IN ('FR','DE')" --sort -composite_rank --limit 20
+crible screen --preset quality --format json
+crible screen "symbol = 'AIR.PA'" --format csv         # everything about one company
+crible stats --symbol AIR.PA roic gross_margin         # its value and percentile among its peers
+crible export "altman_z > 2.99" --out results.csv      # up to 10,000 rows
 ```
 
+- `field op value` with `> >= < <= = !=` or `IN (…)`, joined by `AND`, `OR`, `NOT` and parentheses. Strings are quoted (`'FR'`), numbers and `true` or `false` are bare. An empty query means no filter.
+- `--sort` takes `-field` for descending, and several fields separated by commas.
+- The table prints eight fixed columns. To see the field you filtered on, use `--format csv` or `json`, which print them all. Every format stops at 50 rows unless you pass `--limit`; the total is in the table and in the JSON, not in the CSV.
+- There are no aliases: `roe`, `pe` and `per` do not exist. P/E is `price_to_earnings_ratio`, ROE is `return_on_equity`, dividend yield is `weighted_dividend_yield`. An unknown field fails with the closest name.
+- 0 rows does not prove that no company matches: check the coverage in `status`, then loosen one clause at a time.
 
-## 1. Discover what is filterable
+## What the fields mean
+
+`crible fields` has the complete list; [INDICATORS.md](https://github.com/maxgfr/crible/blob/main/docs/INDICATORS.md) (`docs/INDICATORS.md` in a clone) has each formula and its limits. What is easy to get wrong:
+
+- **Ratios, growth and returns are decimals**: 15 % is `0.15`. `<field>_growth` is year on year, `*_cagr_3y` is compound.
+- **A missing value never matches**, under `NOT` either. Nothing is estimated. `missing_inputs` and `rank_missing_pillars` say what was missing.
+- **Amounts are in the company's reporting currency.** To compare sizes between countries, use the columns in euros: `cap_eur` for the market capitalisation, `revenue_eur`, `net_income_eur`, `total_assets_eur`, `total_equity_eur`.
+- **Identity**: `country` is ISO-2 in capitals; `region` is `'europe'`, `'us'` or `'world'`; `sector` is GICS-like (`'Information Technology'`, `'Health Care'`). A company listed on several exchanges has several symbols: `primary_listing = true` keeps one, when `fields` lists that column.
+- **Ranks** (`composite_rank`, `quality_rank`, `value_rank`, `momentum_rank`, `magic_formula_rank`) are percentiles from 0 to 100, higher is better, within the region and sector, or within the whole snapshot when that group is too small.
+
+| Field | Reading |
+|---|---|
+| `piotroski_f` | 0 to 9, 7 and more is strong |
+| `altman_z` | above 2.99 safe, below 1.81 distress |
+| `altman_z_double_prime` | above 2.6 safe, below 1.1 distress; prefer it outside manufacturing |
+| `beneish_m` | above **-1.78** possible earnings manipulation, so clean is `< -1.78` |
+| `zmijewski_score`, `ohlson_o` | above 0 distress |
+| `montier_c` | 0 to 6 warning signs, 1 or less is clean |
+| `dechow_f` | below 1 normal, 1.85 and more substantial misstatement risk |
+| `mohanram_g` | partial, 0 to 6: 6 of the paper's 8 signals, so no published threshold applies |
+| `peg_ratio` | positive only, 1 or less is cheap for its growth |
+| `rule_of_40` | 0.4 and more passes |
+| `roic`, `croic` | after-tax profit, or free cash flow, over invested capital; `return_on_invested_capital` was removed |
+| `net_share_issuance` | above 0 dilutes, below 0 buys back |
+| `sloan_accruals`, `ev_to_fcf`, `cash_conversion_cycle` (days) | lower is better |
+| `net_operating_assets` | lower is leaner, 1.2 and more is a bloated balance sheet |
+| `cash_runway_years` | only for companies that burn cash, below 1 is a warning |
+| `net_cash_to_market_cap` | below 0 is net debt |
+| `ttm_*`, `price_to_earnings_ttm`, `price_to_sales_ttm`, `ttm_fcf_yield` | the last four quarters, empty for companies without separate quarters |
+| `return_6m`, `return_12_1`, `high_52w_proximity`, `volatility_1y` | from prices; `return_12_1` skips the last month, `high_52w_proximity` is 1 at the high |
+
+## Run a dataset
+
+Everything is keyless. After any change of raw data, `crible compute` rebuilds the ratios, the ranks and the snapshot.
 
 ```bash
-uv run crible fields              # every column + its type (number|string)
-uv run crible presets             # ready-made screens with their editable DSL
+crible ingest --bootstrap                   # load the list of companies, once (not the dataset)
+crible ingest --once --limit 50             # one crawl cycle; --symbols OVH.PA,MC.PA for chosen ones
+crible ingest --loop                        # continuous crawl
+crible refresh --deadline 9000              # one bounded pass with the audited sources (SEC, ESEF)
+crible import-prices huggingface            # US prices; tradingview for the world, or a Stooq zip
+crible compute
+crible export-site --out site-data          # the files of the hosted screener; refuses a thin snapshot
 ```
 
-The field list IS the whitelist: any column it prints can be used in a query.
-An unknown field fails with a "did you mean …?" hint when a close match
-exists — but there are NO aliases: `roe`, `per`, `pe` do not resolve. Map
-finance shorthand to exact names first (`crible fields | grep -i equity`):
-P/E → `price_to_earnings_ratio`, ROE → `return_on_equity`,
-market cap → `market_cap`, dividend yield → `weighted_dividend_yield`.
+- `refresh --max-minutes N` limits the whole run and still computes and publishes; partial work resumes at the next one. `--edgar-bulk` downloads about 1.4 GB more.
+- `export-site` writes `inventory.json`, the digests of its files. Publish the files of one export together: a publish refuses a mix of two.
+- `docker compose up` runs the crawl and compute loop as a service.
+- `stooq-download <code> --import` fetches a bulk archive that Stooq protects with a CAPTCHA, which the command solves itself (it needs the `captcha` extra). Run it only when the user asks for that source; the archive can also be downloaded by hand from stooq.com/db/h/.
 
-## 2. The filter DSL
+## As an MCP server
 
-`field op value`, combined with `AND` / `OR` / `NOT` and parentheses.
-Operators: `> >= < <= = != <>` and `field IN (v1, v2, …)`.
-Strings are single-quoted: `country = 'FR'`. Numbers are bare: `piotroski_f >= 7`.
-**A blank query is valid and means NO filter** — `crible screen "" --sort
--composite_rank` screens the whole covered universe (the hosted UI's default).
-
-```bash
-uv run crible screen "piotroski_f >= 7 AND country IN ('FR','DE')" \
-  --sort -composite_rank --limit 20
-uv run crible screen "return_on_equity > 0.15" --format csv   # csv to stdout
-uv run crible screen --preset quality                          # run a preset by id
-uv run crible export "altman_z > 2.99 AND price_to_book_ratio < 1.5" --out results.csv
-```
-
-`--sort` takes `-field` for descending, `field` (or `+field`) for ascending,
-comma-separated for multi-key (`--sort "country,-piotroski_f"`).
-
-## 3. Field semantics you must get right
-
-- **Ratios are decimals, not percent**: ROE 15 % is `return_on_equity > 0.15`.
-- **Scores**: `piotroski_f` is 0–9 (≥7 strong); `altman_z` > 2.99 = safe zone,
-  < 1.81 = distress; `beneish_m` > **-1.78** flags possible earnings
-  manipulation (so `beneish_m < -1.78` selects the clean ones).
-- **Distress & forensics (newer)**: `zmijewski_score` and `ohlson_o` < 0 =
-  safe (> 0 = modelled distress); `montier_c` counts 0–6 red flags (≤1 clean);
-  `dechow_f` < 1 = below-normal misstatement risk, ≥ 1.85 substantial;
-  `mohanram_g` is a PARTIAL 0–6 growth-quality score (6 of the paper's 8
-  signals — no published cutoff transfers).
-- **GARP & cash**: `peg_ratio` (positive-only; ≤ 1 = growth at a reasonable
-  price), `rule_of_40` (revenue growth + FCF margin, ≥ 0.4 passes),
-  `shareholder_yield` (dividends + net buybacks / market cap),
-  `sloan_accruals` (lower/negative is better), `cash_conversion_cycle` (days,
-  lower is better — negative means suppliers finance operations).
-- **Capital efficiency & dilution**: `roic` (NOPAT / average invested capital,
-  equity + debt − cash), `gross_profitability` (gross profit / assets,
-  Novy-Marx), `net_share_issuance` (YoY change of the share count: > 0
-  dilutes, < 0 = net buybacks), `positive_fcf_years_5y` (0–5),
-  `altman_z_double_prime` (Altman Z″ on book equity, no price needed: > 2.6
-  safe, < 1.1 distress — prefer it to `altman_z` outside manufacturing).
-- **Cash & balance-sheet quality (engine schema 13)**: `croic` (free cash
-  flow / the invested capital of `roic`), `net_operating_assets`
-  ((debt + equity − cash) / prior-year assets — lower is leaner, ≥ 1.2 is a
-  bloated balance sheet), `cash_runway_years` (cash / annual burn, defined
-  for cash burners only: < 1 flags), `sustainable_growth_rate` (retained
-  earnings / opening equity, Higgins), `gross_margin_stability` (mean / σ of
-  the gross margin over up to 8 years, higher is steadier),
-  `net_cash_to_market_cap` (cash net of all debt / market cap, < 0 = net
-  debt), `ev_to_fcf` (enterprise value / free cash flow, lower is cheaper).
-- **Removed**: `return_on_invested_capital` (financetoolkit's formula was not
-  a ROIC) — use `roic`.
-- **TTM**: `ttm_revenue`/`ttm_net_income`/`ttm_operating_cashflow`/
-  `ttm_free_cash_flow` + `price_to_earnings_ttm`/`price_to_sales_ttm`/
-  `ttm_fcf_yield` — the last four discrete quarters (crawled symbols +
-  audited US issuers reporting discrete 10-Q quarters).
-- **Momentum (price-derived, latest period)**: `return_6m`, `return_12_1`
-  (12-month skipping the last month), `high_52w_proximity` (1.0 = at the
-  52-week high), `volatility_1y` (annualized).
-- **Ranks** (`composite_rank`, `quality_rank`, `value_rank`, `momentum_rank`)
-  are 0–100 percentiles within region×sector peer groups; `return_6m` is the
-  momentum input (decimal).
-- **3-year trajectory**: `revenue_cagr_3y` / `net_income_cagr_3y` (compound,
-  decimals; `peg_ratio` divides by exactly the latter).
-- The list above is a compass, not a catalog — `crible fields` prints every
-  filterable column.
-- **Identity fields**: `country` is ISO-2 uppercase (`'FR'`), `region` is one
-  of `'europe' | 'us' | 'world'`, `sector` is GICS-like
-  (`'Information Technology'`, `'Health Care'`, …).
-- **Growth**: every fundamental/ratio has a `_growth` companion (YoY decimal),
-  e.g. `revenue_growth > 0.10`.
-- **NULLs never match**: a company missing an input simply drops out of any
-  filter on it — nothing is imputed. `missing_inputs` / `rank_missing_pillars`
-  explain why a value is NULL.
-
-## 4. Recipes
-
-```bash
-# Quality + value in Europe, best composite first
-uv run crible screen "region = 'europe' AND piotroski_f >= 7 AND earnings_yield > 0.08" \
-  --sort -composite_rank --limit 25
-
-# Cheap and safe: low P/B, Altman safe zone, no manipulation red flag
-uv run crible screen "price_to_book_ratio < 1.5 AND altman_z > 2.99 AND beneish_m < -1.78"
-
-# One company's full detail: filter on symbol
-uv run crible screen "symbol = 'AIR.PA'" --format csv
-
-# Where it sits among its peers: each field's p10…p90 over its region×sector,
-# its value and percentile (--query sets another peer group; --format json)
-uv run crible stats --symbol AIR.PA roic gross_margin price_to_earnings_ratio
-```
-
-When a screen returns 0 rows, loosen one clause at a time (coverage is bounded:
-`crible status` shows how many companies are crawled) — do not conclude "no
-company matches" from a thin dataset.
-
-## 5. Operating crible (managing the data lifecycle)
-
-Every command below is keyless. Pick the path that matches the setup.
-
-**Consume-only (fastest — no crawl):** pull the published open dataset.
-```bash
-uv run crible bootstrap                 # 2 GB to download; refuses a data/ that holds any data
-uv run crible bootstrap --force         # replace it: the old data stays until the new is checked and in place
-uv run crible bootstrap --repo owner/name   # pull from a fork's published dataset
-```
-
-**Uninstall / start over:** delete the dataset directory (marker-guarded so a
-mistyped `--data-dir` never removes an arbitrary folder; re-bootstrap anytime).
-```bash
-crible --data-dir ~/.crible-data clean          # interactive confirmation
-crible --data-dir ~/.crible-data clean --yes    # for scripts
-```
-
-**Crawl your own universe:**
-```bash
-uv run crible ingest --bootstrap        # load the universe from FinanceDatabase (once)
-uv run crible ingest --once --limit 50  # one bounded crawl cycle
-uv run crible ingest --loop             # continuous crawl loop
-uv run crible ingest --once --fetch-gleif   # also mirror GLEIF ISIN→LEI (unlocks audited EU)
-```
-
-**Nightly bounded refresh (the real dataset run — audited enrichment):**
-```bash
-uv run crible refresh --deadline 9000   # keyless pass: ESEF + EDGAR enrich, self-heal GLEIF, mirror ECB FX; prints a JSON report
-```
-Flags: `--edgar-bulk` (download companyfacts.zip ~1.4 GB and ingest ALL
-resolved US issuers), `--fsds-quarters N` (backfill deep US history from the N
-most recent SEC FSDS quarters), `--esef-limit` / `--edgar-limit` (per-run
-caps, default 25), `--no-fetch-gleif` / `--no-fetch-fx` (skip those steps),
-`--max-minutes N` (WHOLE-RUN wall-clock guard: enrichment stages stop early so
-compute+publish always run; partial passes resume next run; 0 = unbounded).
-
-**Prices (dump-based, no API):**
-```bash
-uv run crible import-prices huggingface           # US OHLCV dump, plain HTTPS
-uv run crible import-prices path/to/stooq.zip     # worldwide (manual dl from stooq.com/db/h/)
-uv run crible import-prices huggingface --max-age-days 1   # skip if imported < 1 day ago
-uv run crible stooq-download d_world_txt --import # auto-fetch the captcha-gated Stooq bulk (clears PoW + OCR), then import
-uv run crible solve-captcha shot.png              # standalone captcha OCR helper (optional 'captcha' extra)
-```
-Distillate = last close + as-of date + trailing 6-month return in
-`data/prices-latest.parquet`; the windowed series lands in `data/prices/`.
-
-**Rebuild & publish:**
-```bash
-uv run crible compute                   # build + atomically publish the wide snapshot (incremental: skips the republish when nothing changed)
-uv run crible export-site --out site-data --min-symbols 50   # write the static artifacts the hosted screener serves (refuses below --min-symbols), and inventory.json, their digests: a publish refuses files of two exports
-```
-
-`docker compose up` runs the continuous crawl+compute loop as a service.
-After any raw change, `crible compute` is what refreshes ratios/ranks. Check
-`price_asof` in results — staleness is reported honestly, never imputed.
-
-## 6. Use from agents (MCP)
-
-`crible mcp` serves a READ-ONLY MCP tool surface over stdio — `screen`
-(the same DSL; blank = whole universe), `fields`, `presets`, `company`,
-`stats` (a peer group's distribution and one symbol's percentile), `prices`
-(daily bars), `status`. No crawl/refresh tool is exposed. Register it in the active host
-after bootstrap, with that host's own MCP command:
-
-```bash
-claude mcp add crible -e CRIBLE_DATA_DIR=$HOME/.crible-data -- crible mcp         # Claude Code
-codex mcp add crible --env CRIBLE_DATA_DIR=$HOME/.crible-data -- crible mcp       # Codex
-opencode mcp add crible --env CRIBLE_DATA_DIR=$HOME/.crible-data -- crible mcp    # OpenCode
-```
-
-Any other MCP client runs `crible mcp` over stdio with `CRIBLE_DATA_DIR` set.
+`crible mcp` serves the same screens over stdio, read-only: `screen`, `fields`, `presets`, `company`, `stats`, `prices`, `status`. Set `CRIBLE_DATA_DIR` and register it with the host's own command, for example `claude mcp add crible -e CRIBLE_DATA_DIR=$HOME/.crible-data -- crible mcp`. Codex and OpenCode take `--env` instead of `-e`.
