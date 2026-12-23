@@ -9,7 +9,10 @@
 # Assets:
 #   crible-data.tar.gz   data/raw + data/universe.parquet + data/snapshot
 #                        (+ status.json, prices-latest.parquet, data/prices)
-#                        — what `crible bootstrap` and the CI restore steps pull
+#                        — what `crible bootstrap` and the CI restore steps pull.
+#                        Over 2.0 GB, crible-data.tar.gz.part-* and
+#                        crible-data.tar.gz.parts.json take its place: GitHub
+#                        refuses an asset of 2 GiB (src/crible/archive_parts.py)
 #   site-data.tar.gz     the full site-data/ export (parquet + JSON manifest)
 #                        — what the Pages deploy attaches to the SPA
 #   universe.parquet     the site-data copies, individually downloadable
@@ -211,10 +214,24 @@ site_tarball="$workdir/site-data.tar.gz"
 sed 's|^|site-data/|' "$workdir/site-files" >"$workdir/site-members"
 tar -czf "$site_tarball" -T "$workdir/site-members"
 
+# one file, or its parts once it is near the limit of GitHub. The form that is
+# not published leaves the release in the same swap: a reader would find in it
+# the dataset of another day
+tarball_size="$(du -h "$tarball" | cut -f1 | tr -d ' ')"
+python3 src/crible/archive_parts.py split "$tarball" >"$workdir/archive-files"
+assets=()
+while IFS= read -r file; do assets+=("$file"); done <"$workdir/archive-files"
+if [ "${assets[0]}" = "$tarball" ]; then
+  retired=crible-data.tar.gz.parts.json
+else
+  retired=crible-data.tar.gz
+  echo "crible-data.tar.gz ($tarball_size) is published in $((${#assets[@]} - 1)) parts"
+fi
+
 # manifest.json rides along as a loose asset: a cheap generation stamp
 # (generated_at + commit) inspectable without untarring anything
-assets=("$tarball" "$site_tarball" site-data/manifest.json
-        site-data/universe.parquet site-data/snapshot.parquet)
+assets+=("$site_tarball" site-data/manifest.json
+         site-data/universe.parquet site-data/snapshot.parquet)
 while IFS= read -r file; do
   case "$file" in site-data/prices-*.parquet) assets+=("$file") ;; esac
 done <"$workdir/site-members"
@@ -235,9 +252,10 @@ if [ "$live_exists" = 0 ]; then
     fi
   fi
 fi
-python3 scripts/release-assets.py replace ${guarded[@]+"${guarded[@]}"} "${assets[@]}"
+python3 scripts/release-assets.py replace --retire "$retired" \
+  ${guarded[@]+"${guarded[@]}"} "${assets[@]}"
 
 # verified single-generation: the local data dir now matches the live release
 cp site-data/manifest.json "$restored_record"
 
-echo "released data-latest assets ($(du -h "$tarball" | cut -f1 | tr -d ' ') tarball) — verified single-generation"
+echo "released data-latest assets ($tarball_size tarball) — verified single-generation"

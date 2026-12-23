@@ -29,8 +29,12 @@ if release_out="$(gh release download data-latest --pattern manifest.json \
     --dir "$restore_dir" --clobber 2>&1)"; then
   # manifest BEFORE the tarball: if a publish lands in between, the record is
   # older than the tarball and the publish guard errs on the safe side (abort)
-  gh release download data-latest --pattern crible-data.tar.gz \
-    --dir "$restore_dir" --clobber
+  # The script the CI jobs restore with: the archive can be in parts
+  if [ -z "${GITHUB_REPOSITORY:-}" ]; then
+    GITHUB_REPOSITORY="$(gh repo view --json nameWithOwner --jq .nameWithOwner)"
+    export GITHUB_REPOSITORY
+  fi
+  bash scripts/download-data-asset.sh crible-data.tar.gz "$restore_dir/crible-data.tar.gz"
   # a record left by an older local publish must not outlive this restore
   rm -f "$CRIBLE_DATA_DIR/.restored-manifest.json"
   # the tarball stores data/...; strip it so CRIBLE_DATA_DIR can be anywhere

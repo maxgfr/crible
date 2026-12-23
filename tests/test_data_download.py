@@ -66,7 +66,8 @@ class _GitHub:
                     answer, body = release, b"{}"
                 else:
                     answer = answers.pop(0) if len(answers) > 1 else answers[0]
-                    body = ASSETS[self.path.rsplit("/", 1)[1]]
+                    # nothing of its own to send for the index of an archive in parts
+                    body = ASSETS.get(self.path.rsplit("/", 1)[1], b"")
                 cut = str(answer).startswith("cut")
                 self.send_response(200 if cut else answer)
                 if answer != "cut, no length":

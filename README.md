@@ -157,6 +157,11 @@ uv run crible screen "piotroski_f >= 7"     # rows, right now — no crawl neede
 
 It downloads 2 GB and unpacks 4.5 GB, in the data directory: 7 GB free are checked first.
 
+The dataset is one file, `crible-data.tar.gz`. GitHub refuses a file of 2 GiB, so past 2.0 GB it
+will be published in parts, with their order and their SHA-256 in `crible-data.tar.gz.parts.json`.
+`bootstrap` reads both. Versions up to 0.19.0 read the single file only, and will say that the
+archive is missing: update crible. By hand, `cat crible-data.tar.gz.part-* > crible-data.tar.gz` joins them.
+
 `bootstrap` refuses a data directory that already holds crawled or imported data, with or
 without a snapshot. `--force` replaces that data: the new dataset is downloaded and checked
 first, the previous one is kept until the new one is in place and comes back if anything fails.

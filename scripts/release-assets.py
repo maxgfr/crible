@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Replace the assets of the rolling `data-latest` release without a gap.
 
-    python3 scripts/release-assets.py replace [--guarded FILE] FILE...
+    python3 scripts/release-assets.py replace [--guarded FILE] [--retire NAME] FILE...
     python3 scripts/release-assets.py recover
 
 `gh release upload --clobber` deletes an asset, then uploads its replacement:
@@ -17,9 +17,10 @@ the 1.9 GB crible-data.tar.gz answered 404 for three minutes at every publish
    release as it was;
 3. the names are swapped, manifest.json last: NAME becomes outgoing-ID-NAME,
    then incoming-ID-NAME becomes NAME. An asset is missing for one API call.
-   If a rename fails, everything is renamed back;
+   If a rename fails, everything is renamed back. An asset to --retire, that
+   the new ones make obsolete, is renamed away just before the manifest;
 4. the outgoing assets are deleted, each once its replacement was seen live,
-   then the price shards nobody lists any more, and publish-in-progress.json.
+   then the price shards and archive parts nobody lists any more, and publish-in-progress.json.
 
 The label of that asset is what the publisher says it is doing: "uploading",
 "swapping" or "aborting", and a counter that grows every BEAT_S seconds.
@@ -66,6 +67,8 @@ MANIFEST = "manifest.json"
 PLAN = "publish-in-progress.json"
 UPLOADING, SWAPPING, ABORTING = "uploading", "swapping", "aborting"
 BUSY = "another publisher is at work on the release: publish again when it has finished"
+# named after their content: the new ones do not take the place of the old
+SHARD = re.compile(r"prices-.+\.parquet|crible-data\.tar\.gz\.part-.+")
 LEFTOVER = re.compile(r"(incoming|outgoing)-([0-9a-f]{12})-(.+)")
 RELEASES = "repos/{owner}/{repo}/releases"  # gh fills the placeholders in
 # the swap must not wait long with an asset missing, the uploads can
@@ -140,6 +143,11 @@ def fits(asset: dict | None, file: dict) -> bool:
     )
 
 
+def retires(file: dict) -> bool:
+    """Whether this entry of the plan is an asset to take away, with no upload."""
+    return file.get("retire", False)
+
+
 def tidy(assets: dict[str, dict], names: list[str]) -> None:
     """Deletes what no reader looks at: a failure is said, never fatal."""
     for name in names:
@@ -156,8 +164,10 @@ class Publication:
 
     def __init__(self, plan: dict, asset: int, phase: str) -> None:
         self.id, self.asset, self.phase = plan["id"], asset, phase
-        # the manifest names the generation: last in, first out
-        self.files = sorted(plan["files"], key=lambda file: (file["name"] == MANIFEST, file["name"]))
+        # the manifest names the generation: last in, first out. Before it, what
+        # is retired: its replacement is live by then. The index of the archive
+        # comes after its parts, which is the order of their names
+        self.files = sorted(plan["files"], key=lambda f: (f["name"] == MANIFEST, retires(f), f["name"]))
         self.beats = 0
         self.saying = threading.Lock()
 
@@ -199,26 +209,35 @@ class Publication:
             thread.join()
 
     def is_live(self, assets: dict[str, dict], file: dict) -> bool:
+        if retires(file):
+            return False
         asset = assets.get(file["name"])
         return asset is not None and asset["id"] != file["replaces"] and fits(asset, file)
 
+    def is_done(self, assets: dict[str, dict], file: dict) -> bool:
+        return file["name"] not in assets if retires(file) else self.is_live(assets, file)
+
     def has_every_upload(self) -> bool:
         assets = self.assets()
-        return all(self.is_live(assets, f) or fits(assets.get(self.incoming(f["name"])), f) for f in self.files)
+        return all(
+            retires(f) or self.is_live(assets, f) or fits(assets.get(self.incoming(f["name"])), f)
+            for f in self.files
+        )
 
     def forward(self) -> None:
         for file in self.files:
             name = file["name"]
             assets = self.assets()
-            if self.is_live(assets, file):
+            if self.is_done(assets, file):
                 continue
-            if not fits(assets.get(self.incoming(name)), file):
+            if not retires(file) and not fits(assets.get(self.incoming(name)), file):
                 raise Failed(f"{name}: its upload is not on the release any more")
             if name in assets:
                 if assets[name]["id"] != file["replaces"]:
                     raise Failed(f"{name}: replaced by something that is not a publish of this script")
                 rename(assets, name, self.outgoing(name))
-            rename(assets, self.incoming(name), name)
+            if not retires(file):
+                rename(assets, self.incoming(name), name)
 
     def back(self) -> None:
         for file in reversed(self.files):
@@ -234,7 +253,7 @@ class Publication:
     def close(self) -> None:
         """Deletes what the publication leaves behind, itself last."""
         assets = self.assets()
-        replaced = [self.outgoing(f["name"]) for f in self.files if self.is_live(assets, f)]
+        replaced = [self.outgoing(f["name"]) for f in self.files if self.is_done(assets, f)]
         uploads = [name for name in assets if name.startswith(self.incoming(""))]
         tidy(assets, [name for name in replaced if name in assets] + uploads)
         tidy(assets, [PLAN])
@@ -242,7 +261,7 @@ class Publication:
     def complete(self) -> None:
         self.forward()
         assets = self.assets()
-        foreign = [file["name"] for file in self.files if not self.is_live(assets, file)]
+        foreign = [file["name"] for file in self.files if not self.is_done(assets, file)]
         if foreign:
             raise Failed(
                 f"release verification FAILED: {', '.join(foreign)} not from this publish, something"
@@ -319,7 +338,7 @@ def recover() -> None:
         ) from exc
 
 
-def start(files: list[Path]) -> Publication:
+def start(files: list[Path], retired: list[str]) -> Publication:
     """Take the release: the upload of the plan succeeds for one publisher."""
     assets = list_assets()
     if PLAN in assets:
@@ -334,6 +353,11 @@ def start(files: list[Path]) -> Publication:
                 "replaces": assets.get(file.name, {}).get("id"),
             }
             for file in files
+        ]
+        + [
+            {"name": name, "retire": True, "replaces": assets[name]["id"]}
+            for name in retired
+            if name in assets
         ],
     }
     try:
@@ -388,6 +412,8 @@ def upload(mine: Publication, files: list[Path]) -> None:
 def check(mine: Publication, assets: dict[str, dict]) -> None:
     problems = []
     for file in mine.files:
+        if retires(file):
+            continue
         asset = assets.get(mine.incoming(file["name"]))
         if asset is None:
             problems.append(f"{file['name']}: missing")
@@ -426,9 +452,9 @@ def sweep(mine: Publication) -> None:
     tidy(assets, [name for name, m in ended.items() if m[1] == "incoming" or m[3] in assets])
 
 
-def replace(files: list[Path], guarded: Path | None) -> None:
+def replace(files: list[Path], guarded: Path | None, retired: list[str]) -> None:
     try:
-        mine = start(files)
+        mine = start(files, retired)
     except BaseException:
         say("nothing was replaced: the live release is what it was before this publish")
         raise
@@ -460,7 +486,7 @@ def replace(files: list[Path], guarded: Path | None) -> None:
         with contextlib.suppress(Evicted):  # ended by another one: it is live all the same
             assets = mine.assets()
             names = [file.name for file in files]
-            orphans = [n for n in assets if n.startswith("prices-") and n.endswith(".parquet") and n not in names]
+            orphans = [n for n in assets if SHARD.fullmatch(n) and n not in names]
             tidy(assets, orphans)
             for name in orphans:
                 say(f"pruned orphan shard {name}")
@@ -473,6 +499,9 @@ def main() -> None:
     commands.add_parser("recover")
     options = commands.add_parser("replace")
     options.add_argument("--guarded", type=Path, help="the live manifest the guards were run against")
+    options.add_argument(
+        "--retire", action="append", default=[], help="an asset to take away, if it is there"
+    )
     options.add_argument("files", type=Path, nargs="+")
     given = parser.parse_args()
     # unwind on a cancelled job too: roll back, or remove the uploads
@@ -482,7 +511,7 @@ def main() -> None:
         if given.command == "recover":
             recover()
         else:
-            replace(given.files, given.guarded)
+            replace(given.files, given.guarded, given.retire)
     except Failed as exc:
         say(f"::error::{exc}" if os.environ.get("GITHUB_ACTIONS") else str(exc))
         sys.exit(1)

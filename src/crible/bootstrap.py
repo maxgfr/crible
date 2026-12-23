@@ -3,7 +3,8 @@
 The nightly refresh publishes the dataset as GitHub Release assets on the
 rolling ``data-latest`` release — the only distribution channel (no data ever
 travels in git; main stays code-only). ``crible bootstrap`` pulls the
-``crible-data.tar.gz`` asset, extracts only the ``data/`` layer (safe
+``crible-data.tar.gz`` asset, or its parts once it is too big for one asset
+(archive_parts.py), extracts only the ``data/`` layer (safe
 extraction: no links, no path escapes), and leaves keeping it fresh to the
 normal ingest loop. A dataset already there is replaced with ``force`` only,
 once the new one was unpacked and checked, and comes back if anything fails.
@@ -12,6 +13,8 @@ once the new one was unpacked and checked, and comes back if anything fails.
 from __future__ import annotations
 
 import errno
+import hashlib
+import io
 import logging
 import os
 import shutil
@@ -23,6 +26,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
+from crible import archive_parts
 from crible.dataset import (
     SwapError,
     finish_interrupted,
@@ -37,8 +41,8 @@ from crible.dataset import (
 log = logging.getLogger("crible.bootstrap")
 
 DATA_RELEASE_TAG = "data-latest"
-DATA_ASSET_NAME = "crible-data.tar.gz"
-# the archive is ~1.3 GB today; anything past this is not the dataset and
+DATA_ASSET_NAME = archive_parts.ARCHIVE
+# the archive is 1.9 GB today; anything past this is not the dataset and
 # must not be allowed to fill the disk
 MAX_ARCHIVE_BYTES = 16 * 1024**3
 STAGING_PREFIX = ".crible-bootstrap-"
@@ -64,8 +68,8 @@ def default_repo() -> str:
     return os.environ.get("CRIBLE_DATA_REPO", "maxgfr/crible")
 
 
-def release_asset_url(repo: str) -> str:
-    return f"https://github.com/{repo}/releases/download/{DATA_RELEASE_TAG}/{DATA_ASSET_NAME}"
+def release_asset_url(repo: str, name: str = DATA_ASSET_NAME) -> str:
+    return f"https://github.com/{repo}/releases/download/{DATA_RELEASE_TAG}/{name}"
 
 
 def release_api_url(repo: str) -> str:
@@ -233,15 +237,65 @@ def bootstrap_data(
             http.close()
 
 
-@contextmanager
-def _open_archive(url: str, repo: str, http) -> Iterator:
-    """The response that carries the archive. A 404 is waited out when the
-    release itself exists: its archive is being replaced."""
+def _save(response, out, limit: int, repo: str) -> tuple[int, str]:
+    """Stream a body to the disk, never whole in memory. Its size and SHA-256."""
+    digest, written = hashlib.sha256(), 0
+    for chunk in response.iter_bytes(1 << 20):
+        written += len(chunk)
+        if written > limit:
+            raise BootstrapError(
+                f"the published archive for {repo} is larger than {limit} bytes — refusing to download it"
+            )
+        digest.update(chunk)
+        out.write(chunk)
+    return written, digest.hexdigest()
+
+
+def _get_whole(repo: str, http, data_dir: Path, archive: Path) -> bool:
+    """The archive in one asset. False when the release does not have it."""
+    with http.stream("GET", release_asset_url(repo)) as response:
+        if response.status_code == 404:
+            return False
+        response.raise_for_status()
+        _check_room(data_dir, int(response.headers.get("content-length") or 0))
+        with open(archive, "wb") as out:
+            _save(response, out, MAX_ARCHIVE_BYTES, repo)
+    return True
+
+
+def _get_parts(repo: str, http, data_dir: Path, archive: Path) -> bool:
+    """The archive put together from its parts. False when the release does not
+    have them, or not any more: a publish has just replaced them."""
+    with http.stream("GET", release_asset_url(repo, archive_parts.INDEX)) as response:
+        if response.status_code == 404:
+            return False
+        response.raise_for_status()
+        text = io.BytesIO()
+        _save(response, text, archive_parts.MAX_INDEX_BYTES, repo)
+    parts = archive_parts.read_index(text.getvalue())
+    size = sum(part["size"] for part in parts)
+    if size > MAX_ARCHIVE_BYTES:
+        raise BootstrapError(
+            f"the published archive for {repo} is larger than {MAX_ARCHIVE_BYTES} bytes — refusing to download it"
+        )
+    _check_room(data_dir, size)
+    with open(archive, "wb") as out:
+        for part in parts:
+            with http.stream("GET", release_asset_url(repo, part["name"])) as response:
+                if response.status_code == 404:
+                    return False
+                response.raise_for_status()
+                archive_parts.check(part, *_save(response, out, part["size"], repo))
+    return True
+
+
+def _download(repo: str, http, data_dir: Path, archive: Path) -> None:
+    """The archive, whole or in parts. A 404 is waited out when the release
+    itself exists: its archive is being replaced."""
+    url = release_asset_url(repo)
     for delay in (*RETRY_DELAYS_S, None):
-        with http.stream("GET", url) as response:
-            if response.status_code != 404:
-                yield response
-                return
+        if _get_whole(repo, http, data_dir, archive):
+            return
         with http.stream("GET", release_api_url(repo)) as lookup:
             release = lookup.status_code
         if release == 404:
@@ -249,6 +303,8 @@ def _open_archive(url: str, repo: str, http) -> Iterator:
                 f"no published dataset found for {repo}"
                 f" — the {DATA_RELEASE_TAG} release is not published yet ({url})"
             )
+        if _get_parts(repo, http, data_dir, archive):
+            return
         # any other answer (a rate limit, an outage) does not say it is missing
         found = "exists" if release == 200 else f"could not be looked up (HTTP {release})"
         if delay is None:
@@ -271,21 +327,7 @@ def _download_and_extract(data_dir: Path, repo: str, http) -> BootstrapDataRepor
     with _staging(data_dir) as tmp:
         archive_path = tmp / "archive.tar.gz"
         try:
-            # stream the (multi-hundred-MB) archive to disk — never buffer
-            # it whole in memory (OOM on a small self-hosted host, F13)
-            with _open_archive(url, repo, http) as response:
-                response.raise_for_status()
-                _check_room(data_dir, int(response.headers.get("content-length") or 0))
-                written = 0
-                with open(archive_path, "wb") as out:
-                    for chunk in response.iter_bytes(1 << 20):
-                        written += len(chunk)
-                        if written > MAX_ARCHIVE_BYTES:
-                            raise BootstrapError(
-                                f"the published archive for {repo} is larger than"
-                                f" {MAX_ARCHIVE_BYTES} bytes — refusing to download it ({url})"
-                            )
-                        out.write(chunk)
+            _download(repo, http, data_dir, archive_path)
         except BootstrapError:
             raise
         except Exception as exc:  # noqa: BLE001 — network/HTTP failures surface as one error

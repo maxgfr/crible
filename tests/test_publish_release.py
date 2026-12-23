@@ -47,8 +47,9 @@ def names():
     return sorted(a["name"] for a in state["assets"])
 
 def plain(name):
-    """Without the id of the publication, which no test can know."""
-    return re.sub("-[0-9a-f]{12}-", "-", name)
+    """Without the id of the publication, nor those of the archive parts,
+    which no test can know."""
+    return re.sub("-[0-9a-f]{12}(?![0-9a-f])", "", name)
 
 def change(what, action):
     """Every call that changes the release goes through here."""

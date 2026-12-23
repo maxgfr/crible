@@ -22,7 +22,11 @@ pipeline and publish Parquet + JSON artifacts as assets on the rolling
 [`data-latest` release](https://github.com/maxgfr/crible/releases/tag/data-latest)
 (ADR-0006, ADR-0007) — the only distribution channel: `crible bootstrap`
 restores `crible-data.tar.gz`, the Pages deploy attaches `site-data.tar.gz`,
-and no data ever travels in git (main stays code-only). The site's Providers
+and no data ever travels in git (main stays code-only). Past 2.0 GB (GitHub
+refuses an asset of 2 GiB), parts of 1 GB at most and their index
+`crible-data.tar.gz.parts.json` take the place of `crible-data.tar.gz`: the
+publish cuts it, every reader checks and joins them
+(`src/crible/archive_parts.py`). The site's Providers
 view is exported with an empty environment, so it always reports the honest
 keyless state.
 
