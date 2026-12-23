@@ -5,13 +5,14 @@
 own files from whatever else lies next to them, by the same rule.
 
     python3 src/crible/dataset.py data DATA_DIR    # its dataset files
-    python3 src/crible/dataset.py site SITE_DIR    # the files of an export
+    python3 src/crible/dataset.py site SITE_DIR DATA_DIR    # those of its export
 
 Standard library only: the release runners call it with their own python3.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
@@ -25,9 +26,20 @@ from pathlib import Path
 
 log = logging.getLogger("crible.dataset")
 
-# every file of the published data/ layer, as its writer names it
+# every file of the published data/ layer, as its writer names it: what is on
+# this list goes online, and is replaced with the dataset. No part of a name is
+# left open but the listing and the date
+RAW_NAME = (
+    r"((?P<figures>(income|balance|cashflow)-(annual|quarterly))|prices-daily|meta-none)-\d{15}\.parquet"
+)
+_STATEMENT_FILE = re.compile(
+    r"raw/provider=(yfinance|defeatbeta|edgar|edgar-fsds|esef|companies-house|cvm|twse)/symbol=[^/]+/"
+    + RAW_NAME
+)
+STOOQ_MARKETS = ("de", "fr", "hk", "hu", "it", "jp", "pl", "uk", "us")
+_MARKET = f"({'|'.join(STOOQ_MARKETS)})"
 _DATASET_FILE = re.compile(
-    r"""
+    rf"""
       universe\.parquet
     | prices-latest\.parquet
     | status\.json
@@ -35,9 +47,8 @@ _DATASET_FILE = re.compile(
     | \.restored-manifest\.json
     | snapshot/(snapshot|base|base-quotes|base-reference)\.parquet
     | snapshot/base-schema\.json
-    | raw/provider=[^/]+/symbol=[^/]+/[^/.-][^/-]*-[^/-]+-\d+\.parquet
-    | prices/(yfinance|defeatbeta|huggingface|stooq(-[A-Za-z0-9_-]+)?)\.parquet
-    | events/defeatbeta-[a-z_]+\.parquet
+    | prices/(yfinance|defeatbeta|huggingface|stooq(-{_MARKET})*)\.parquet
+    | events/defeatbeta-(dividends|splits|shares)\.parquet
     | caps/tradingview\.parquet
     """,
     re.VERBOSE,
@@ -46,6 +57,11 @@ _DATASET_FILE = re.compile(
 # exist before there is any data
 _DATA = ("raw", "snapshot", "universe.parquet", "prices-latest.parquet", "prices", "events", "caps")
 
+# what a new dataset replaces, whether it has one or not: prices of the old
+# one next to the statements of the new would be computed together. The
+# request window (budget-state.json) is about this machine's calls, not data
+_REPLACED = (*_DATA, "status.json", ".restored-manifest.json")
+
 SITE_FILES = (
     "universe.parquet",
     "snapshot.parquet",
@@ -53,11 +69,13 @@ SITE_FILES = (
     "providers.json",
     "status.json",
     "manifest.json",
+    "inventory.json",
 )
+INVENTORY = "inventory.json"
 
 
 def is_dataset_file(relative: str) -> bool:
-    return _DATASET_FILE.fullmatch(relative) is not None
+    return any(names.fullmatch(relative) for names in (_STATEMENT_FILE, _DATASET_FILE))
 
 
 def _files(root: Path) -> Iterator[Path]:
@@ -70,12 +88,30 @@ def _files(root: Path) -> Iterator[Path]:
             yield Path(folder) / name
 
 
+def is_statement(relative: str) -> bool:
+    """An income statement, a balance sheet or a cash flow: price bars and the
+    marks of the crawler are no fundamentals."""
+    match = _STATEMENT_FILE.fullmatch(relative)
+    return match is not None and match["figures"] is not None
+
+
 def missing_parts(names: Iterable[str]) -> list[str]:
     """What these dataset files lack to be a dataset: a half one replaces
     nothing and is not published."""
     names = list(names)
     missing = [name for name in ("universe.parquet", "snapshot/snapshot.parquet") if name not in names]
-    return missing if any(n.startswith("raw/") for n in names) else [*missing, "raw/ statements"]
+    return missing if any(map(is_statement, names)) else [*missing, "raw/ statements"]
+
+
+def is_cut(parquet: Path) -> bool:
+    """Whether this is no whole Parquet file: the format opens and closes a
+    file with the same four bytes."""
+    with open(parquet, "rb") as handle:
+        head, size = handle.read(4), handle.seek(0, os.SEEK_END)
+        if size < 12:
+            return True
+        handle.seek(-4, os.SEEK_END)
+        return (head, handle.read(4)) != (b"PAR1", b"PAR1")
 
 
 def held_data(data_dir: Path) -> str | None:
@@ -103,9 +139,43 @@ def site_files(manifest: dict) -> list[str]:
     return [*SITE_FILES, *(n for n in named if n and re.fullmatch(r"[\w-]+\.parquet", n))]
 
 
+def content(file: Path) -> str:
+    digest = hashlib.sha256()  # hashlib.file_digest is newer than the python3 of macOS
+    with open(file, "rb") as handle:
+        while block := handle.read(1 << 20):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def write_inventory(site: Path) -> None:
+    """The content of every other file of an export. They are put in place one
+    after the other: this is how a publish tells one export from the halves of
+    two, whatever their dates say."""
+    files = {file.name: content(file) for file in sorted(site.iterdir()) if file.name != INVENTORY}
+    (site / INVENTORY).write_text(json.dumps(files, indent=2))
+
+
+def not_of_one_export(site: Path, names: Iterable[str], data_dir: Path) -> list[str]:
+    """The files that are not those of the last export, or an export that is
+    not the one of this dataset."""
+    try:
+        inventory = json.loads((site / INVENTORY).read_text())
+    except (OSError, ValueError):
+        return [INVENTORY]
+    wrong = {n for n in names if n != INVENTORY and inventory.get(n) != content(site / n)}
+    sources = {"universe.parquet": "universe.parquet", "snapshot.parquet": "snapshot/snapshot.parquet"}
+    for name, source in sources.items():
+        if inventory.get(name) != content(data_dir / source):
+            wrong.add(f"{name} (not the one of {data_dir})")
+    return sorted(wrong)
+
+
 # ------------------------------------------------------- a work directory of ours
 
 STATE_FILE = ".crible-staging.json"
+# next to a state "swap": the change of dataset is still wanted. Taking the
+# file away calls it off, and needs no room on a full disk
+WANTED = "go"
 NEW, OLD = "data", "replaced"
 
 
@@ -135,7 +205,7 @@ def _discard(work: Path) -> None:
     """Our own directory, its marker last: whatever stops this in the middle,
     the next run still knows whose it is."""
     for entry in list(work.iterdir()):
-        if entry.name == STATE_FILE:
+        if entry.name in (STATE_FILE, WANTED):
             continue
         if entry.is_dir() and not entry.is_symlink():
             shutil.rmtree(entry, ignore_errors=True)
@@ -218,29 +288,42 @@ def work_directory(data_dir: Path, prefix: str) -> Iterator[Path]:
 
 
 def swap_in(work: Path, data_dir: Path) -> None:
-    """Put the entries of ``work/data`` in the place of those of ``data_dir``.
+    """Put the entries of ``work/data`` in the place of those of ``data_dir``,
+    a store that the new dataset does not have included.
 
     Renames only: deleting 100k raw files takes long enough to be stopped in
     the middle. The previous entries wait in ``work/replaced`` until every new
-    one is in place, and come back if one cannot be. The marker lists them
-    first, so what a killed process leaves is finished by the next command."""
+    one is in place, and come back if one cannot be. What is wanted is on the
+    disk before each of the two begins, so what a killed or failed process
+    leaves half done is finished by the next command, in the same direction."""
     names = sorted(entry.name for entry in (work / NEW).iterdir())
+    retired = sorted(n for n in _REPLACED if n not in names and os.path.lexists(data_dir / n))
     (work / OLD).mkdir()
     if hasattr(os, "sync"):  # a power cut must not find the renames without the files
         os.sync()
-    _mark(work, "swap", names=names)
+    _mark(work, "swap", names=names, retired=retired)
+    (work / WANTED).touch()
+    _sync(work)
     try:
-        _forward(work, data_dir, names)
+        _forward(work, data_dir, names, retired)
     except BaseException as exc:
+        kept = f"The previous one is in {work / OLD}, the new one in {work / NEW}. Nothing was deleted"
         try:
-            _back(work, data_dir, names)
+            (work / WANTED).unlink()
+            _sync(work)
         except OSError as again:
             raise SwapError(
-                f"the previous dataset could not be put back ({again}): it is in {work / OLD}, the new one in"
-                f" {work / NEW}. Nothing was deleted, the next crible command on {data_dir} finishes"
-                " the change"
+                f"the new dataset is half in place, and the change could not be called off ({again})."
+                f" {kept}, the next crible command on {data_dir} finishes the change"
             ) from exc
-        with suppress(OSError):  # still "swap": the next command installs the checked dataset
+        try:
+            _back(work, data_dir, names, retired)
+        except OSError as again:
+            raise SwapError(
+                f"the previous dataset could not be put back ({again})."
+                f" {kept}, the next crible command on {data_dir} puts it back"
+            ) from exc
+        with suppress(OSError):  # else the next command finds that all is back, and tidies up
             _mark(work, "prepare")
         raise
     try:
@@ -252,29 +335,52 @@ def swap_in(work: Path, data_dir: Path) -> None:
         ) from exc
 
 
-def _forward(work: Path, data_dir: Path, names: list[str]) -> None:
+def _sync(directory: Path) -> None:
+    """A file made or taken away is on the disk when this returns."""
+    with suppress(OSError):  # a platform that cannot open a directory
+        handle = os.open(directory, os.O_RDONLY)
+        try:
+            os.fsync(handle)
+        finally:
+            os.close(handle)
+
+
+def _forward(work: Path, data_dir: Path, names: list[str], retired: list[str]) -> None:
     """Every step looks at what is there: a second call goes on from anywhere."""
+    for name in retired:
+        old, target = work / OLD / name, data_dir / name
+        if os.path.lexists(target):
+            if os.path.lexists(old):
+                _free(work, target)
+            os.rename(target, old)
     for name in names:
         new, old, target = work / NEW / name, work / OLD / name, data_dir / name
         if not os.path.lexists(new):
             continue  # in place already
         if os.path.lexists(target):
             if os.path.lexists(old):
-                raise SwapError(
-                    f"{target} was written after an interrupted bootstrap: the dataset it was replacing is in"
-                    f" {work / OLD}, the new one in {work / NEW}. Move away the one you do not want"
-                )
+                _free(work, target)
             os.rename(target, old)
         os.rename(new, target)
 
 
-def _back(work: Path, data_dir: Path, names: list[str]) -> None:
-    for name in reversed(names):
+def _back(work: Path, data_dir: Path, names: list[str], retired: list[str]) -> None:
+    """The way back, from anywhere too."""
+    for name in reversed([*retired, *names]):
         new, old, target = work / NEW / name, work / OLD / name, data_dir / name
-        if not os.path.lexists(new):
+        if name in names and not os.path.lexists(new):
             os.rename(target, new)
         if os.path.lexists(old):
+            _free(work, target)
             os.rename(old, target)
+
+
+def _free(work: Path, target: Path) -> None:
+    if os.path.lexists(target):
+        raise SwapError(
+            f"{target} was written after an interrupted bootstrap: the dataset it was replacing is in"
+            f" {work / OLD}, the new one in {work / NEW}. Move away the one you do not want"
+        )
 
 
 def _settle(work: Path, data_dir: Path) -> None:
@@ -299,21 +405,27 @@ def _settle(work: Path, data_dir: Path) -> None:
 
 
 def finish_interrupted(data_dir: Path, prefix: str) -> bool:
-    """Complete the change of dataset a killed process left half done (the new
-    one had been checked before the first rename). True when there was one."""
+    """End the change of dataset a process left half done: complete it (the
+    new one had been checked before the first rename), or put the previous one
+    back when it had been called off. True when there was one."""
     finished = False
     for work, state in _abandoned(data_dir, prefix) if data_dir.is_dir() else ():
         if state.get("step") != "swap":
             continue
-        _forward(work, data_dir, list(state.get("names") or ()))
-        _settle(work, data_dir)
+        names, retired = list(state.get("names") or ()), list(state.get("retired") or ())
+        if (work / WANTED).exists():
+            _forward(work, data_dir, names, retired)
+            _settle(work, data_dir)
+            log.info("finished the change of dataset an interrupted bootstrap had started in %s", data_dir)
+        else:
+            _back(work, data_dir, names, retired)
+            log.info("put back the dataset a failed bootstrap had started to replace in %s", data_dir)
         _discard(work)
-        log.info("finished the change of dataset an interrupted bootstrap had started in %s", data_dir)
         finished = True
     return finished
 
 
-def _main(kind: str, directory: str) -> int:
+def _main(kind: str, directory: str, data_dir: str = "") -> int:
     """The files to publish on stdout, one per line; the others on stderr."""
     root = Path(directory)
     if kind == "site":
@@ -321,7 +433,19 @@ def _main(kind: str, directory: str) -> int:
         files = set(named)
         missing = sorted(name for name in files if not (root / name).is_file())
         if missing:
-            print(f"refusing: files of the export are not in {root}: {', '.join(missing)}", file=sys.stderr)
+            print(
+                f"refusing: files of the export are not in {root}: {', '.join(missing)}"
+                " — run `crible export-site` again",
+                file=sys.stderr,
+            )
+            return 1
+        mixed = not_of_one_export(root, files, Path(data_dir))
+        if mixed:
+            print(
+                f"refusing: {root} is not one whole export of {data_dir}: {', '.join(mixed)}"
+                " — run `crible export-site` again",
+                file=sys.stderr,
+            )
             return 1
     else:
         # the stores of the data directory, not the mirrors and the database next to them
@@ -336,6 +460,11 @@ def _main(kind: str, directory: str) -> int:
         if missing:
             without = ", no ".join(missing)
             print(f"refusing: {root} is not a complete dataset, it has no {without}", file=sys.stderr)
+            return 1
+        # one that does not open stops every compute, and every bootstrap from it
+        cut = sorted(name for name in files if name.endswith(".parquet") and is_cut(root / name))
+        if cut:
+            print(f"refusing: not whole Parquet files ({len(cut)}): {', '.join(cut[:5])}", file=sys.stderr)
             return 1
         left = sorted(set(relative) - files)
         if left:

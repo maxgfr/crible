@@ -160,7 +160,8 @@ It downloads 2 GB and unpacks 4.5 GB, in the data directory: 7 GB free are check
 `bootstrap` refuses a data directory that already holds crawled or imported data, with or
 without a snapshot. `--force` replaces that data: the new dataset is downloaded and checked
 first, the previous one is kept until the new one is in place and comes back if anything fails.
-If the process is killed in between, the next `crible` command finishes the replacement. Files
+All of it is replaced: prices you imported go too, even when the new dataset has none. If the
+process is killed in between, the next `crible` command finishes what it had started. Files
 that crible did not write (notes, exports) are kept where they are.
 
 The normal ingest loop then extends the dataset from wherever the bootstrap left it.

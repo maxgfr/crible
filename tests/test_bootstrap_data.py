@@ -31,9 +31,11 @@ from crible.cli import app
 REPO = "maxgfr/crible"
 
 
-def _parquet_bytes() -> bytes:
+def _parquet_bytes(**columns) -> bytes:
+    """One table that passes for the universe, the snapshot and a statement."""
     buf = io.BytesIO()
-    pd.DataFrame({"symbol": ["AAPL"], "name": ["Apple"]}).to_parquet(buf, index=False)
+    columns = columns or {"symbol": ["AAPL"], "name": ["Apple"], "period": ["2025-09-30"]}
+    pd.DataFrame(columns).to_parquet(buf, index=False)
     return buf.getvalue()
 
 
@@ -438,6 +440,8 @@ def test_bootstrap_stopped_by_its_caller_leaves_nothing(tmp_path, sent) -> None:
 # ------------------------------------------------- the dataset that is replaced
 
 STATEMENT = "raw/provider=yfinance/symbol={}/income-annual-000000000001000.parquet"
+MARKER = "raw/provider=yfinance/symbol=AAPL/meta-none-000000000001000.parquet"
+BARS = "raw/provider=yfinance/symbol=AAPL/prices-daily-000000000001000.parquet"
 KILLED = -signal.SIGKILL
 
 
@@ -471,6 +475,7 @@ def _is_the_release(data_dir: Path) -> bool:
         pd.read_parquet(data_dir / "snapshot/snapshot.parquet")["symbol"].tolist() == ["AAPL"]
         and STATEMENT.format("AAPL") in content
         and STATEMENT.format("MINE") not in content
+        and "prices/stooq.parquet" not in content
         and content["raw/notes.txt"] == b"mine raw/notes.txt"
         and content["isin-lei.csv"] == b"mine isin-lei.csv"
         and _staged(data_dir) == []
@@ -514,6 +519,24 @@ def test_bootstrap_force_keeps_the_files_crible_did_not_write(tmp_path) -> None:
     assert _is_the_release(tmp_path / "data")
 
 
+def test_bootstrap_replaces_the_stores_the_new_dataset_does_not_have(tmp_path) -> None:
+    """Splits and prices of the old dataset stayed under the statements of the
+    new one, and the next compute priced one with the other."""
+    data_dir = tmp_path / "data"
+    _own_dataset(data_dir)
+    stores = ["prices-latest.parquet", "events/defeatbeta-splits.parquet", "caps/tradingview.parquet"]
+    for name in [*stores, "status.json", "prices/notes.txt", "budget-state.json"]:
+        (data_dir / name).parent.mkdir(exist_ok=True)
+        (data_dir / name).write_text("mine")
+    bootstrap_data(data_dir, repo=REPO, http=_release(), force=True)
+    assert _is_the_release(data_dir)
+    # the user's note, and the requests this machine made in the last hour, stay
+    assert sorted(name for name, content in _content(data_dir).items() if content == b"mine") == [
+        "budget-state.json",
+        "prices/notes.txt",
+    ]
+
+
 def test_bootstrap_takes_only_dataset_files_out_of_the_archive(tmp_path) -> None:
     """Anything else would take the place of the user's own file."""
     _own_dataset(tmp_path / "data")
@@ -523,8 +546,9 @@ def test_bootstrap_takes_only_dataset_files_out_of_the_archive(tmp_path) -> None
     assert _is_the_release(tmp_path / "data")
 
 
-# universe, snapshot and raw take two renames each, notes.txt goes back with one
-RENAMES = 7
+# prices, which the release does not have, takes one rename, raw, snapshot and
+# universe two each, notes.txt goes back with one
+RENAMES = 8
 
 
 def _failing_rename(monkeypatch, fails) -> list[int]:
@@ -563,7 +587,8 @@ def test_bootstrap_puts_the_dataset_back_when_a_rename_fails(tmp_path, monkeypat
 @pytest.mark.parametrize("call", range(2, RENAMES + 1))
 def test_bootstrap_that_cannot_put_it_back_loses_nothing(tmp_path, monkeypatch, call) -> None:
     """Every rename fails from there on: both datasets stay on the disk, and
-    the next crible command, whatever it is, ends with one whole."""
+    the next crible command, whatever it is, ends with one whole. It is the
+    previous one as long as bootstrap said that it failed to replace it."""
     data_dir = tmp_path / "data"
     before = _own_dataset(data_dir)
     with monkeypatch.context() as patched:
@@ -576,7 +601,71 @@ def test_bootstrap_that_cannot_put_it_back_loses_nothing(tmp_path, monkeypatch, 
     monkeypatch.setenv("CRIBLE_DATA_DIR", str(data_dir))
     result = CliRunner().invoke(app, ["presets"])
     assert result.exit_code == 0, result.output
-    assert _is_the_release(data_dir)
+    if call < RENAMES:
+        assert _content(data_dir) == before
+    else:  # the last rename gives the user's note back: the new dataset is in
+        assert _is_the_release(data_dir)
+
+
+def test_a_failed_bootstrap_is_not_completed_by_a_later_command(tmp_path, monkeypatch) -> None:
+    """The disk was full: the old dataset came back, bootstrap said that it
+    had failed, and the marker still said « swap ». With some room again, the
+    next command installed the new dataset and deleted the old one."""
+    from crible import dataset
+
+    data_dir = tmp_path / "data"
+    before = _own_dataset(data_dir)
+    mark = dataset._mark
+
+    def full(work, step, **fields):
+        if calls and step != "swap":
+            raise OSError(errno.ENOSPC, "No space left on device")
+        mark(work, step, **fields)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(dataset, "_mark", full)
+        calls = _failing_rename(patched, lambda number: number == 4)
+        with pytest.raises(BootstrapError, match="is full, nothing was replaced"):
+            bootstrap_data(data_dir, repo=REPO, http=_release(), force=True)
+    monkeypatch.setenv("CRIBLE_DATA_DIR", str(data_dir))
+    assert CliRunner().invoke(app, ["presets"]).exit_code == 0
+    assert _content(data_dir) == before
+
+
+@pytest.mark.skipif(not hasattr(signal, "SIGKILL"), reason="POSIX signals")
+@pytest.mark.parametrize("call", [6, 7, 8, 9])
+def test_a_bootstrap_killed_while_it_puts_the_dataset_back(tmp_path, monkeypatch, call) -> None:
+    """The fifth rename fails, the way back takes four: killed on it."""
+    pytest.importorskip("fcntl")
+    data_dir = tmp_path / "data"
+    before = _own_dataset(data_dir)
+    script = textwrap.dedent("""
+        import os, signal, sys
+        from pathlib import Path
+        from crible.bootstrap import bootstrap_data
+        from tests.test_bootstrap_data import REPO, _release
+
+        rename, calls = os.rename, []
+
+        def broken(source, target):
+            calls.append(target)
+            if len(calls) == 5:
+                raise OSError(28, "No space left on device")
+            if len(calls) == int(sys.argv[2]):
+                os.kill(os.getpid(), signal.SIGKILL)
+            rename(source, target)
+
+        os.rename = broken
+        bootstrap_data(Path(sys.argv[1]), repo=REPO, http=_release(), force=True)
+    """)
+    root = Path(__file__).resolve().parent.parent
+    done = subprocess.run(
+        [sys.executable, "-c", script, str(data_dir), str(call)], cwd=root, capture_output=True, timeout=120
+    )
+    assert done.returncode == KILLED, done.stderr
+    monkeypatch.setenv("CRIBLE_DATA_DIR", str(data_dir))
+    assert CliRunner().invoke(app, ["presets"]).exit_code == 0
+    assert _content(data_dir) == before
 
 
 @pytest.mark.skipif(not hasattr(signal, "SIGKILL"), reason="POSIX signals")
@@ -624,7 +713,7 @@ def test_a_store_written_after_an_interrupted_bootstrap_is_not_overwritten(tmp_p
     data_dir = tmp_path / "data"
     _own_dataset(data_dir)
     with monkeypatch.context() as patched:
-        _failing_rename(patched, lambda number: number >= 2)  # raw/ has left, nothing came
+        _failing_rename(patched, lambda number: number >= 3)  # raw/ has left, nothing came
         with pytest.raises(BootstrapError):
             bootstrap_data(data_dir, repo=REPO, http=_release(), force=True)
     recrawled = data_dir / STATEMENT.format("NEW")
@@ -645,6 +734,7 @@ def test_a_store_written_after_an_interrupted_bootstrap_is_not_overwritten(tmp_p
         (["snapshot/base-schema.json"], "universe.parquet, no snapshot/snapshot.parquet, no raw/ statements"),
         (["universe.parquet", STATEMENT.format("B")], "snapshot/snapshot.parquet"),
         (["universe.parquet", "snapshot/snapshot.parquet"], "raw/ statements"),
+        (["universe.parquet", "snapshot/snapshot.parquet", MARKER, BARS], "raw/ statements"),
         (["snapshot/snapshot.parquet", STATEMENT.format("B")], "universe.parquet"),
     ],
 )
@@ -676,6 +766,34 @@ def test_bootstrap_refuses_a_dataset_that_does_not_open(tmp_path, content) -> No
     assert _content(tmp_path / "data") == before
 
 
+@pytest.mark.parametrize(
+    ("name", "content", "says"),
+    [
+        (STATEMENT.format("B"), b"PAR1 cut", "is damaged .raw/"),
+        (STATEMENT.format("B"), _parquet_bytes(period=[], TotalRevenue=[]), "statements .* are empty"),
+        (STATEMENT.format("B"), _parquet_bytes(note=["mine"]), "statements .* are empty"),
+        ("prices/stooq.parquet", b"<html>", "is damaged .prices/stooq"),
+        ("snapshot/snapshot.parquet", _parquet_bytes(symbol=["A"]), "has no period"),
+        ("universe.parquet", _parquet_bytes(name=["A"]), "has no symbol"),
+    ],
+)
+def test_bootstrap_refuses_what_crible_could_not_work_with(tmp_path, name, content, says) -> None:
+    """A dataset whose only raw file was the mark of an empty crawl replaced
+    one with statements; one unreadable statement stops every compute."""
+    before = _own_dataset(tmp_path / "data")
+    parts = ["universe.parquet", "snapshot/snapshot.parquet", STATEMENT.format("B")]
+    files = dict.fromkeys(parts, _parquet_bytes()) | {name: content}
+    body = io.BytesIO()
+    with tarfile.open(fileobj=body, mode="w:gz") as archive:
+        for path, payload in files.items():
+            info = tarfile.TarInfo(f"data/{path}")
+            info.size = len(payload)
+            archive.addfile(info, io.BytesIO(payload))
+    with pytest.raises(BootstrapError, match=f"{says}.* — nothing was replaced"):
+        bootstrap_data(tmp_path / "data", repo=REPO, http=_release(body.getvalue()), force=True)
+    assert _content(tmp_path / "data") == before
+
+
 @pytest.mark.parametrize("name", [".crible-bootstrap-backup", ".crible-bootstrap-a1b2c3d4"])
 def test_bootstrap_leaves_a_directory_it_did_not_make(tmp_path, caplog, name) -> None:
     """The name was the only proof: a backup of the user's, called like the
@@ -693,9 +811,10 @@ def test_bootstrap_leaves_a_directory_it_did_not_make(tmp_path, caplog, name) ->
 def test_the_files_crible_writes_are_the_files_of_a_dataset(tmp_path) -> None:
     """The archive and the restore keep nothing else: a file its own writers
     name differently would silently leave the published dataset."""
-    from crible.compute.snapshot import _publish_base, publish_snapshot
-    from crible.dataset import is_dataset_file
+    from crible.compute.snapshot import AUDITED_PRECEDENCE, _publish_base, publish_snapshot
+    from crible.dataset import STOOQ_MARKETS, is_dataset_file
     from crible.ingest.defeatbeta import _EVENT_SELECTS
+    from crible.ingest.price_import import STOOQ_SUFFIXES
     from crible.ingest.raw import write_raw_statement
     from crible.ingest.tradingview import CAPS_DIR, CENSUS_FILE
     from crible.price_series import write_series
@@ -704,11 +823,13 @@ def test_the_files_crible_writes_are_the_files_of_a_dataset(tmp_path) -> None:
 
     frame = pd.DataFrame({"period": ["2025"], "TotalRevenue": [1.0]})
     kinds = [(s, f) for s in ("income", "balance", "cashflow") for f in ("annual", "quarterly")]
-    for statement, freq in [*kinds, ("prices", "daily"), ("meta", "none")]:
+    kinds = [("edgar-fsds", s, f) for s, f in [*kinds, ("prices", "daily"), ("meta", "none")]]
+    providers = {"yfinance", "defeatbeta", *AUDITED_PRECEDENCE} - {"edgar-fsds"}
+    for provider, statement, freq in [*kinds, *((p, "income", "annual") for p in providers)]:
         write_raw_statement(
             tmp_path,
             symbol="BRK-B",
-            provider="edgar-fsds",
+            provider=provider,
             statement_type=statement,
             freq=freq,
             frame=frame,
@@ -719,10 +840,37 @@ def test_the_files_crible_writes_are_the_files_of_a_dataset(tmp_path) -> None:
     publish_snapshot(frame, tmp_path)
     _publish_base(frame, tmp_path, 1.0, quotes=frame, reference={})
     written = [f.relative_to(tmp_path).as_posix() for f in tmp_path.rglob("*") if f.is_file()]
-    assert len(written) == 8 + 4 + 5
+    assert len(written) == 8 + 7 + 4 + 5
+    assert set(STOOQ_MARKETS) == set(STOOQ_SUFFIXES)
     written += [f"events/defeatbeta-{name}.parquet" for name in _EVENT_SELECTS]
     written += [f"{CAPS_DIR}/{CENSUS_FILE}", "universe.parquet", "prices-latest.parquet"]
     assert [name for name in written if not is_dataset_file(name)] == []
-    copy = "raw/provider=x/symbol=A/income-annual-copy.parquet"
-    for name in ("raw/notes.txt", "snapshot/old.parquet", copy):
-        assert not is_dataset_file(name)
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "raw/notes.txt",
+        "snapshot/old.parquet",
+        "raw/provider=yfinance/symbol=AAPL/income-annual-copy.parquet",
+        "raw/provider=yfinance/symbol=AAPL/trades-personal-2025.parquet",
+        "raw/provider=yfinance/symbol=AAPL/income-annual-2025.parquet",
+        "raw/provider=yfinance/symbol=AAPL/income-monthly-000000000001000.parquet",
+        "raw/provider=broker/symbol=AAPL/income-annual-000000000001000.parquet",
+        "prices/stooq-backup.parquet",
+        "prices/stooq-us-old.parquet",
+        "events/defeatbeta-mine.parquet",
+    ],
+)
+def test_a_name_that_only_looks_like_ours_is_the_users(tmp_path, name) -> None:
+    """A backup of a price store and a table of trades went online with the
+    dataset, and were deleted by a bootstrap --force."""
+    from crible.dataset import is_dataset_file
+
+    assert not is_dataset_file(name)
+    file = tmp_path / "data" / name
+    _own_dataset(tmp_path / "data")
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_bytes(b"private")
+    bootstrap_data(tmp_path / "data", repo=REPO, http=_release(), force=True)
+    assert file.read_bytes() == b"private"

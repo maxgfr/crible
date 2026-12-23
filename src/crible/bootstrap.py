@@ -28,6 +28,7 @@ from crible.dataset import (
     finish_interrupted,
     held_data,
     is_dataset_file,
+    is_statement,
     missing_parts,
     swap_in,
     work_directory,
@@ -160,7 +161,8 @@ def _disk_full(data_dir: Path) -> BootstrapError:
 
 def _check_complete(staged: Path, repo: str) -> None:
     """Before anything is replaced: the parts a dataset cannot do without are
-    there, and what the screener reads opens."""
+    there, every table opens (compute stops on one that does not), and those
+    crible starts from have the columns it looks for, and rows."""
     import pyarrow.parquet as pq
 
     names = [f.relative_to(staged).as_posix() for f in staged.rglob("*") if f.is_file()]
@@ -170,15 +172,31 @@ def _check_complete(staged: Path, repo: str) -> None:
             f"the published dataset of {repo} is incomplete (no {', no '.join(missing)})"
             " — nothing was replaced"
         )
-    for name in sorted(n for n in names if n.endswith(".parquet") and not n.startswith("raw/")):
+    needed = {"universe.parquet": {"symbol"}, "snapshot/snapshot.parquet": {"symbol", "period"}}
+    statements = 0
+    for name in sorted(n for n in names if n.endswith(".parquet")):
         try:
-            rows = pq.ParquetFile(staged / name).metadata.num_rows
+            table = pq.read_metadata(staged / name)
+            columns = (
+                set(table.schema.to_arrow_schema().names) if name in needed or is_statement(name) else set()
+            )
         except (OSError, ValueError) as exc:
             raise BootstrapError(
                 f"the published dataset of {repo} is damaged ({name}: {exc}) — nothing was replaced"
             ) from exc
-        if not rows and name in ("universe.parquet", "snapshot/snapshot.parquet"):
+        if is_statement(name):
+            statements += table.num_rows > 0 and "period" in columns
+        elif not needed.get(name, set()) <= columns:
+            without = ", ".join(sorted(needed[name] - columns))
+            raise BootstrapError(
+                f"the published dataset of {repo} is damaged ({name} has no {without}) — nothing was replaced"
+            )
+        elif not table.num_rows and name in needed:
             raise BootstrapError(f"the published dataset of {repo} is empty ({name}) — nothing was replaced")
+    if not statements:
+        raise BootstrapError(
+            f"the statements of the published dataset of {repo} are empty — nothing was replaced"
+        )
 
 
 def bootstrap_data(

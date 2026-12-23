@@ -203,7 +203,7 @@ Distillate = last close + as-of date + trailing 6-month return in
 **Rebuild & publish:**
 ```bash
 uv run crible compute                   # build + atomically publish the wide snapshot (incremental: skips the republish when nothing changed)
-uv run crible export-site --out site-data --min-symbols 50   # write the static artifacts the hosted screener serves (refuses below --min-symbols)
+uv run crible export-site --out site-data --min-symbols 50   # write the static artifacts the hosted screener serves (refuses below --min-symbols), and inventory.json, their digests: a publish refuses files of two exports
 ```
 
 `docker compose up` runs the continuous crawl+compute loop as a service.

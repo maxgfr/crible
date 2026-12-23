@@ -211,3 +211,10 @@ def test_an_overlong_symbol_is_a_miss_not_an_error(tmp_path) -> None:
 
     (tmp_path / "raw" / "provider=yfinance").mkdir(parents=True)
     assert load_symbol_series(tmp_path, "a" * 300).empty
+
+
+def test_only_the_stores_of_the_imports_are_read(tmp_path) -> None:
+    """A copy of a store kept next to it was read, and its rows published."""
+    write_series(tmp_path, "stooq", store_frame("AAPL", days=2, start="2026-01-05"))
+    write_series(tmp_path, "stooq-backup", store_frame("OLD", days=2, start="2026-01-05"))
+    assert set(load_all_series(tmp_path)["symbol"]) == {"AAPL"}

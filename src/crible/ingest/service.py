@@ -210,11 +210,11 @@ def defer_covered_symbols(
     import pandas as pd
 
     from crible.ingest.defeatbeta import statement_served_symbols
-    from crible.price_series import series_dir
+    from crible.price_series import series_stores
 
     now = time.time() if now is None else now
     priced: set[str] = set()
-    for store in sorted(series_dir(data_dir).glob("*.parquet")):
+    for store in series_stores(data_dir):
         priced |= set(pd.read_parquet(store, columns=["symbol"])["symbol"].unique())
     if not priced:
         return 0
@@ -560,9 +560,17 @@ def _heal_statement_currencies(data) -> str:
     the snapshot prices ADRs in the currency of their statements."""
     from crible.compute.snapshot import STATEMENT_CURRENCIES_FILE, STATEMENT_CURRENCIES_URL
     from crible.ingest.mirror import fetch_if_stale
+    from crible.providers.edgar import is_ticker_directory
 
     source, name = STATEMENT_CURRENCIES_FILE
-    return fetch_if_stale(data, source, name, STATEMENT_CURRENCIES_URL, max_age_seconds=20 * 3600).source
+    return fetch_if_stale(
+        data,
+        source,
+        name,
+        STATEMENT_CURRENCIES_URL,
+        max_age_seconds=20 * 3600,
+        expects=is_ticker_directory,
+    ).source
 
 
 def _self_heal_reference_data(data, *, gleif: bool = True, fx: bool = True) -> dict:
@@ -601,12 +609,18 @@ def _crawl_status(fetched: int, failed: int, stopped: str | None) -> str | None:
 
 def _provider_statuses(result: dict, crawl_provider: str | None = None, crawl: str | None = None) -> dict:
     """The REAL per-provider status of a run (it was hard-coded "healthy").
-    ``crawl`` is the _crawl_status of the run: None keeps the last known one."""
+    ``crawl`` is the _crawl_status of the run, None when it asked nothing; the
+    price refresh asks the same provider, and can be the only one that did.
+    With neither, the last known status stays."""
     statuses: dict[str, str] = {}
     if crawl_provider:
-        down = any(isinstance(result.get(k), dict) and result[k].get("outage") for k in ("crawl", "prices"))
-        if crawl or down:
-            statuses[crawl_provider] = "outage" if down and crawl != "rate-limited" else crawl
+        stages = [result[k] for k in ("crawl", "prices") if isinstance(result.get(k), dict)]
+        found = {crawl, *("rate-limited" for stage in stages if stage.get("stopped") == "rate-limited")}
+        found |= {"outage" for stage in stages if stage.get("outage")}
+        found |= {"healthy" for stage in stages if stage.get("answered")}
+        worst = next((status for status in ("rate-limited", "outage", "healthy") if status in found), None)
+        if worst:
+            statuses[crawl_provider] = worst
         elif crawl_provider not in (read_heartbeat().get("providers") or {}):
             statuses[crawl_provider] = "healthy"  # nothing was due, nothing is known against it
     for key, provider in _STAGE_PROVIDERS.items():
@@ -736,6 +750,9 @@ def run_price_refresh(budget: TokenBucket, provider=None, topup_limit: int = 500
         "refreshed": len(outcome.refreshed),
         "skipped": len(outcome.skipped),
         "aborted": outcome.aborted,
+        "answered": outcome.answered,
+        "stopped": "rate-limited" if outcome.rate_limited else None,
+        "outage": outcome.outage,
         "topup_candidates": len(gaps),
     }
 

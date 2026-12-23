@@ -67,6 +67,45 @@ def merge_audited(
     return out
 
 
+def merge_filings(
+    newest: dict[tuple[str, str], pd.DataFrame],
+    *older: dict[tuple[str, str], pd.DataFrame],
+) -> dict[tuple[str, str], pd.DataFrame]:
+    """Merge the filings of ONE source for one listing, per figure: the newest
+    filing wins each figure it reports, an older one fills what it does not.
+
+    An amendment (10-K/A) can correct the revenue alone, and next year's report
+    shows a few lines of this year next to its own. ``merge_audited`` gave the
+    whole year to such a row, and the net income of the original report
+    disappeared. It stays the rule between two sources, whose definitions and
+    units differ. The order of rows and columns is the one it gives, so that a
+    merge with nothing to fill writes nothing."""
+    from crible.compute.canonical import same_fiscal_year
+
+    out: dict[tuple[str, str], pd.DataFrame] = {}
+    for frames in (newest, *older):
+        for key, frame in frames.items():
+            # the raw layer's own columns are written again with the result
+            figures = frame[[c for c in frame.columns if not str(c).startswith("_")]]
+            figures = figures.assign(period=figures["period"].astype(str)).set_index("period")
+            if key in out:
+                held = out[key]
+                if key[1] == "annual":
+                    figures = figures.rename(
+                        index=lambda label: (
+                            label
+                            if label in held.index
+                            else next((h for h in held.index if same_fiscal_year(label, h)), label)
+                        )
+                    )
+                figures = figures[~figures.index.duplicated()]
+                rows = [*held.index, *(label for label in figures.index if label not in held.index)]
+                columns = [*held.columns, *(c for c in figures.columns if c not in held.columns)]
+                figures = held.combine_first(figures).loc[rows, columns]
+            out[key] = figures
+    return {key: frame.reset_index() for key, frame in out.items()}
+
+
 def write_audited_frames(
     data_dir: Path | str,
     *,

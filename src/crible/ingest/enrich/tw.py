@@ -24,7 +24,7 @@ def run_twse(limit: int = 0, http=None, time_budget_seconds: float | None = None
     from crible.compute.snapshot import latest_raw_frames
     from crible.ingest.mirror import fetch_if_stale
     from crible.providers.audited import merge_audited, write_audited_frames
-    from crible.providers.twse import BALANCE_URL, INCOME_URL, frames_from_reports
+    from crible.providers.twse import BALANCE_URL, INCOME_URL, frames_from_reports, is_report
 
     data = config.data_dir()
     started = time.monotonic()
@@ -49,7 +49,13 @@ def run_twse(limit: int = 0, http=None, time_budget_seconds: float | None = None
     for name, url in (("income", INCOME_URL), ("balance", BALANCE_URL)):
         try:
             result = fetch_if_stale(
-                data, "twse", f"{name}.json", url, http=http, max_age_seconds=TWSE_MAX_AGE
+                data,
+                "twse",
+                f"{name}.json",
+                url,
+                http=http,
+                max_age_seconds=TWSE_MAX_AGE,
+                expects=is_report,
             )
             payloads[name] = json.loads(result.path.read_text(encoding="utf-8"))
         except Exception as exc:  # noqa: BLE001 — outage: record, resume next run

@@ -39,6 +39,19 @@ class PriceRefreshOutcome:
     refreshed: list[str] = field(default_factory=list)
     skipped: list[str] = field(default_factory=list)
     aborted: bool = False
+    # what the provider did with the requests: « no bars » is an answer, and a
+    # symbol the budget skipped was never asked
+    answered: int = 0
+    failed: int = 0
+    rate_limited: bool = False
+    error: str | None = None
+
+    @property
+    def outage(self) -> str | None:
+        """Why the provider passes for down, None when it answers."""
+        if self.rate_limited or not (self.aborted or (self.failed and not self.answered)):
+            return None
+        return f"{self.failed} price request(s) failed, the last one: {self.error}"
 
 
 @dataclass
@@ -53,15 +66,6 @@ class PriceRefresher:
         outcome = PriceRefreshOutcome()
         consecutive_failures = 0
         for symbol in symbols:
-            if consecutive_failures >= MAX_CONSECUTIVE_FAILURES:
-                outcome.aborted = True
-                outcome.skipped.extend(symbols[len(outcome.refreshed) + len(outcome.skipped) :])
-                log.warning(
-                    "price refresh aborted after %d consecutive rate-limits or hangs — "
-                    "remaining symbols keep their last price (visible via price_asof)",
-                    consecutive_failures,
-                )
-                break
             if not self.budget.try_acquire():
                 outcome.skipped.append(symbol)
                 continue
@@ -77,13 +81,26 @@ class PriceRefresher:
                 # out the full timeout on every remaining symbol
                 log.info("price fetch for %s: %s — skipped", symbol, exc)
                 consecutive_failures += 1
+                outcome.failed, outcome.error = outcome.failed + 1, str(exc)
                 outcome.skipped.append(symbol)
+                if consecutive_failures >= MAX_CONSECUTIVE_FAILURES:
+                    outcome.aborted = True
+                    outcome.rate_limited = isinstance(exc, RateLimitedError)
+                    outcome.skipped.extend(symbols[len(outcome.refreshed) + len(outcome.skipped) :])
+                    log.warning(
+                        "price refresh aborted after %d consecutive rate-limits or hangs — "
+                        "remaining symbols keep their last price (visible via price_asof)",
+                        consecutive_failures,
+                    )
+                    break
                 continue
             except Exception as exc:  # noqa: BLE001 — one symbol's error: skip, never freeze
                 log.info("price fetch failed for %s: %s — skipped", symbol, exc)
+                outcome.failed, outcome.error = outcome.failed + 1, str(exc)
                 outcome.skipped.append(symbol)
                 continue
             consecutive_failures = 0
+            outcome.answered += 1
             if bars is None or not len(bars):
                 outcome.skipped.append(symbol)
                 continue

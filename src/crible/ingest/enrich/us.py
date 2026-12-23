@@ -321,7 +321,7 @@ def run_fsds(
     pre-8-year history companyfacts drops. Public domain — redistributable."""
     from crible.compute.snapshot import latest_raw_frames
     from crible.ingest.mirror import fetch_if_stale
-    from crible.providers.audited import merge_audited, write_audited_frames
+    from crible.providers.audited import merge_filings, write_audited_frames
     from crible.providers.edgar import resolve_ciks
     from crible.providers.edgar_fsds import iter_fsds, quarter_url
 
@@ -366,8 +366,8 @@ def run_fsds(
         by_cik = symbols_by_cik(resolved)
         headers = {"User-Agent": config.sec_user_agent()}
         # one archive holds ~2 fiscal years per filer: accumulate every
-        # quarter's frames per CIK (the first quarter given wins its periods —
-        # pass them newest first, as recent_quarters does) and write ONCE per
+        # quarter's frames per CIK (the first quarter given wins the figures it
+        # has: pass them newest first, as recent_quarters does) and write ONCE per
         # symbol at the end; one write per quarter used to replace the deeper
         # history the previous quarter had just written
         accumulated: dict[int, dict] = {}
@@ -391,7 +391,7 @@ def run_fsds(
                 continue
             count = 0
             for cik, frames in iter_fsds(result.path, set(by_cik)):
-                accumulated[cik] = merge_audited(accumulated[cik], frames) if cik in accumulated else frames
+                accumulated[cik] = merge_filings(accumulated[cik], frames) if cik in accumulated else frames
                 count += 1
                 outcome["enriched"] += 1
                 if limit is not None and outcome["enriched"] >= limit:
@@ -402,9 +402,9 @@ def run_fsds(
         fetched_at = time.time()
         for cik, frames in accumulated.items():
             for symbol in by_cik[cik]:
-                # this run's quarters win their periods; the raw layer keeps
+                # this run's quarters win the figures they have; the raw layer keeps
                 # the history earlier runs reached (deep pre-8-year backfill)
-                merged = merge_audited(frames, latest_raw_frames(data, symbol, provider="edgar-fsds"))
+                merged = merge_filings(frames, latest_raw_frames(data, symbol, provider="edgar-fsds"))
                 write_audited_frames(
                     data,
                     symbol=symbol,

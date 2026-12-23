@@ -69,7 +69,8 @@ fallback; the audited, redistributable bulk grows toward the primary layer.
 Every bulk archive is fetched **once** into `data/mirror/<source>/`, kept as the
 last-good copy, and re-fetched only when stale (ETag/`If-None-Match`, so an
 unchanged re-fetch is nearly free). In steady state the ingestion reads the
-local mirror, not a live API; on a network failure it serves the last-good copy
+local mirror, not a live API; on a network failure, or an answer without the
+data expected (an error message under HTTP 200), it serves the last-good copy
 so **coverage never regresses**, and a whole `crible refresh` can run offline
 from the mirror. This is the "self-hosted at the call level" contract.
 
@@ -87,7 +88,9 @@ from the mirror. This is the "self-hosted at the call level" contract.
 All audited sources write through the same helpers (`src/crible/providers/audited.py`)
 and keep only full-year figures with deterministic concept
 precedence. `merge_audited` lets companyfacts win recent US periods while FSDS
-backfills the deep history.
+backfills the deep history. `merge_filings` merges the filings of one source
+(FSDS, Companies House) per figure, the newest first: an amendment replaces the
+figures it corrects, and the original report keeps the others.
 
 ### Two dataset tiers (redistribution, stated plainly)
 

@@ -54,6 +54,17 @@ def _mirror_file(data_dir: Path | str) -> Path:
     return Path(data_dir) / "mirror" / "fx" / "rates.json"
 
 
+def is_rates(payload) -> bool:
+    """The day's rates, a number per currency: an error message under HTTP 200
+    left the snapshot without a single converted amount."""
+    rates = payload.get("rates") if isinstance(payload, dict) else None
+    return (
+        isinstance(rates, dict)
+        and bool(rates)
+        and all(isinstance(rate, (int, float)) and rate > 0 for rate in rates.values())
+    )
+
+
 def fetch_rates(data_dir: Path | str, http=None, max_age_seconds: float = 24 * 3600) -> dict[str, float]:
     """Mirror the ECB daily reference rates and return {currency: units-per-EUR}
     (EUR itself omitted; treated as 1.0 in ``to_eur``)."""
@@ -66,6 +77,7 @@ def fetch_rates(data_dir: Path | str, http=None, max_age_seconds: float = 24 * 3
         FRANKFURTER_URL,
         http=http,
         max_age_seconds=max_age_seconds,
+        expects=is_rates,
     )
     payload = json.loads(result.path.read_text())
     return {k: float(v) for k, v in payload.get("rates", {}).items()}

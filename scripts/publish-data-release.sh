@@ -22,7 +22,8 @@
 # GitHub cannot replace an asset, only delete it and upload another. The new
 # assets are uploaded under other names, checked, then renamed in a few seconds
 # (scripts/release-assets.py): a reader never waits for an upload, and a failed
-# publish leaves the previous generation complete. Two generations on one
+# publish leaves the previous generation complete. One publisher at a time,
+# local or CI: the second one stops before it touches anything. Two generations on one
 # release were observed live on 2026-07-15 (site-data.tar.gz 8h newer than
 # crible-data.tar.gz). Price shards of earlier publishes are pruned.
 # The existence check distinguishes a confirmed 404 from transient API errors
@@ -109,7 +110,8 @@ if release_exists; then live_exists=1; fi
 guarded=() # the live manifest the guards ran against, when there is one
 
 if [ "$live_exists" = 1 ]; then
-  # end what a killed publish left BEFORE comparing anything with the release
+  # end what a killed publish left BEFORE comparing anything with the release;
+  # stops here while another publisher is at work
   python3 scripts/release-assets.py recover
   live_assets="$(retry 3 gh release view data-latest --json assets --jq '.assets[].name')"
   if grep -qx "manifest.json" <<<"$live_assets"; then
@@ -172,11 +174,12 @@ else
 fi
 
 # ---- build the assets -------------------------------------------------------
-# Both lists come first: an incomplete dataset or export stops here. The
+# Both lists come first: an incomplete dataset stops here, and so does an
+# export that mixes two, or that is not the one of this dataset. The
 # rolling budget window (budget-state.json) is on the first one, so chained CI
 # crawls resume it instead of double-spending the hour (NFR-007).
 python3 src/crible/dataset.py data "$data_dir" >"$workdir/data-files"
-python3 src/crible/dataset.py site site-data >"$workdir/site-files"
+python3 src/crible/dataset.py site site-data "$data_dir" >"$workdir/site-files"
 
 # The tarball keeps the data/... layout whatever CRIBLE_DATA_DIR is: in the
 # staged data/, the directories are symlinks to the real ones (intermediate
