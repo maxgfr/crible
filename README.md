@@ -7,7 +7,7 @@
 
 **The fundamental stock screener that runs on your own machine — zero API keys, zero subscription, forever.**
 
-**[Open the screener →](https://maxgfr.github.io/crible/)** — the real screener running entirely in your browser (DuckDB-WASM, open data, no backend).
+**[Open the screener →](https://crible.maxgfr.fr/)** — the real screener running entirely in your browser (DuckDB-WASM, open data, no backend).
 
 Screen a worldwide universe of ~150k equities (Europe-depth priority) on real fundamentals —
 Piotroski F, Altman Z, Ohlson O, Zmijewski, Beneish M, Montier C, Greenblatt magic formula,
@@ -249,7 +249,7 @@ kept out of `composite_rank` so the quality/value/momentum blend stays stable.
 
 ## The hosted screener — how it works
 
-The [hosted screener](https://maxgfr.github.io/crible/) is not a video or a mock: it is the real
+The [hosted screener](https://crible.maxgfr.fr/) is not a video or a mock: it is the real
 screener running **entirely in your browser**. The same filter DSL is compiled client-side (a
 TypeScript port, golden-locked to the Python compiler by shared test vectors) and executed by
 **DuckDB-WASM** over Parquet artifacts fetched with HTTP range requests from GitHub Pages —

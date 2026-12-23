@@ -34,7 +34,8 @@ function selfHostDuckDbExtensions(): Plugin {
 }
 
 // FR-007 — SPA served by the FastAPI api service in production (ui/dist).
-// The GitHub Pages demo builds with VITE_BASE=/crible/ VITE_DATA_MODE=static.
+// The GitHub Pages demo builds with VITE_DATA_MODE=static, at the root of its
+// own domain; VITE_BASE is for a site served from a folder.
 export default defineConfig({
   base: process.env.VITE_BASE ?? "/",
   // literal replacement so the unused mode's client (and duckdb-wasm's ~77 MB

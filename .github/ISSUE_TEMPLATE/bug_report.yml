@@ -19,7 +19,7 @@ body:
       options:
         - Self-hosted (docker compose)
         - Self-hosted (uv / local dev)
-        - Hosted site (maxgfr.github.io/crible)
+        - Hosted site (crible.maxgfr.fr)
         - CLI
         - API
     validations:

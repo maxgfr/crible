@@ -48,7 +48,11 @@ jobs:
         run: npm --prefix ui run build
         env:
           VITE_DATA_MODE: static
-          VITE_BASE: /crible/
+
+      # the page that copies a visitor's settings from the site's old address:
+      # for this site only, so it stays out of the build self-hosters get
+      - name: Add the move page
+        run: cp ui/pages/move.html ui/dist/move.html
 
       # a download that fails must fail the deploy: the site online keeps its
       # data. Only a repository that never published (exit code 3) goes on.

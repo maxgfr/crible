@@ -45,7 +45,6 @@ jobs:
       - run: npm --prefix ui run build
         env:
           VITE_DATA_MODE: static
-          VITE_BASE: /crible/
 
   docker:
     runs-on: ubuntu-latest

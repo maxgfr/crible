@@ -39,7 +39,7 @@ Run the full stack locally with `docker compose up`, or the API alone with
 The GitHub Pages build (the hosted screener) is a separate mode of the same SPA:
 
 ```bash
-VITE_DATA_MODE=static VITE_BASE=/crible/ npm --prefix ui run build
+VITE_DATA_MODE=static npm --prefix ui run build
 ```
 
 ### Seeding the published dataset (maintainers)

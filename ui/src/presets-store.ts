@@ -1,14 +1,13 @@
 // FR-009 AC-2 — edited queries can be saved as new named presets.
 // Custom presets live in localStorage (self-hosted, single operator) —
-// same try/catch contract as theme.ts: storage may be missing or full (on
-// GitHub Pages the origin's quota is shared with every other site served
-// from maxgfr.github.io), so writes report whether they landed.
+// same try/catch contract as theme.ts: storage may be missing or full, so
+// writes report whether they landed.
 
 import type { Preset } from "./data/types";
 
 const KEY = "crible.custom-presets";
 
-// storage is outside our control (hand edits, another app on the shared
+// storage is outside our control (hand edits, another app on the same
 // origin): only entries with the three strings the menu reads are presets —
 // a numeric id threw in the menu's grouping and took the whole app down
 function isPreset(entry: unknown): entry is Preset {
