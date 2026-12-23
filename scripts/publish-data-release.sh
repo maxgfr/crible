@@ -174,11 +174,12 @@ else
 fi
 
 # ---- build the assets -------------------------------------------------------
-# Both lists come first: an incomplete dataset or export stops here. The
+# Both lists come first: an incomplete dataset stops here, and so does an
+# export that mixes two, or that is not the one of this dataset. The
 # rolling budget window (budget-state.json) is on the first one, so chained CI
 # crawls resume it instead of double-spending the hour (NFR-007).
 python3 src/crible/dataset.py data "$data_dir" >"$workdir/data-files"
-python3 src/crible/dataset.py site site-data >"$workdir/site-files"
+python3 src/crible/dataset.py site site-data "$data_dir" >"$workdir/site-files"
 
 # The tarball keeps the data/... layout whatever CRIBLE_DATA_DIR is: in the
 # staged data/, the directories are symlinks to the real ones (intermediate

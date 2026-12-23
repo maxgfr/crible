@@ -15,6 +15,8 @@ from pathlib import Path
 import pytest
 import yaml
 
+from crible.dataset import write_inventory
+
 ROOT = Path(__file__).resolve().parent.parent
 PUBLISH = ["bash", "scripts/publish-data-release.sh"]
 RECOVER = ["python3", "scripts/release-assets.py", "recover"]
@@ -153,6 +155,8 @@ else:
 
 RAW = "raw/provider=edgar/symbol=AAPL/income-annual-001766000000000.parquet"
 SITE_JSON = ["presets.json", "providers.json", "status.json"]
+# the site's name of a table → where the dataset has it
+TABLES = {"universe.parquet": "universe.parquet", "snapshot.parquet": "snapshot/snapshot.parquet"}
 
 
 def _table(text: str) -> str:
@@ -222,8 +226,11 @@ class Release:
             (site / name).write_text(_table(f"{generation} {name}"))
         (site / "manifest.json").write_bytes(_manifest(generation, symbols))
         (data / RAW).parent.mkdir(parents=True, exist_ok=True)
-        for name in ("universe.parquet", "snapshot/snapshot.parquet", RAW):
-            (data / name).write_text(_table(f"{generation} {name}"))
+        (data / RAW).write_text(_table(f"{generation} {RAW}"))
+        for name, source in TABLES.items():
+            shutil.copy(site / name, data / source)
+        (site / "inventory.json").unlink(missing_ok=True)
+        write_inventory(site)
         record = data / ".restored-manifest.json"
         record.unlink(missing_ok=True)
         if restored:
@@ -600,13 +607,13 @@ def test_only_the_files_of_the_dataset_are_published(release, folder) -> None:
     assert done.returncode == 0, done.stderr
     assert release.generations() == NEW  # prices-mine.parquet is no asset either
     published = _members(release, "crible-data.tar.gz")
-    expected = ["universe.parquet", "snapshot/snapshot.parquet", RAW, *kept]
-    assert published == {f"data/{name}": _table(f"new {name}") for name in expected} | {
+    expected = {name: _table(f"new {name}") for name in [RAW, *kept]}
+    expected |= {source: _table(f"new {name}") for name, source in TABLES.items()}
+    assert published == {f"data/{name}": content for name, content in expected.items()} | {
         "data/.restored-manifest.json": _manifest("new").decode()
     }
     assert set(_members(release, "site-data.tar.gz")) == {
-        f"site-data/{name}"
-        for name in ("manifest.json", "universe.parquet", "snapshot.parquet", NEW_SHARD, *SITE_JSON)
+        f"site-data/{name}" for name in ("manifest.json", "inventory.json", *TABLES, NEW_SHARD, *SITE_JSON)
     }
     assert "left out, not files of the dataset" in done.stderr and "stooq-backup" in done.stderr
 
@@ -630,6 +637,29 @@ def test_a_statement_that_is_no_whole_file_is_not_published(release, content) ->
     done = release.run()
     assert done.returncode == 1 and "not whole Parquet files (1)" in done.stderr
     assert release.state["calls"] == 0 and release.generations() == OLD
+
+
+@pytest.mark.parametrize(
+    "name", ["manifest.json", "snapshot.parquet", NEW_SHARD, "presets.json", "inventory.json"]
+)
+def test_the_files_of_two_exports_are_refused(release, name) -> None:
+    """An export killed before it replaced the manifest left the snapshot of
+    one generation under the manifest of another: they were published."""
+    before = (release.repo / "site-data" / name).read_bytes()
+    release.dataset("newer", restored="old")
+    (release.repo / "site-data" / name).write_bytes(before)
+    done = release.run()
+    assert done.returncode == 1 and "is not one whole export of data" in done.stderr
+    assert release.state["calls"] == 0 and release.generations() == OLD
+
+
+@pytest.mark.parametrize("source", TABLES.values())
+def test_an_export_of_another_dataset_is_refused(release, source) -> None:
+    """A compute after the export: the two archives would not be of one generation."""
+    (release.repo / "data" / source).write_text(_table("since then"))
+    done = release.run()
+    assert done.returncode == 1 and "(not the one of data)" in done.stderr
+    assert release.state["calls"] == 0
 
 
 def test_a_dataset_without_a_statement_is_not_published(release) -> None:

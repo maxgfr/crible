@@ -10,6 +10,10 @@ data instead.
 from __future__ import annotations
 
 import json
+import signal
+import subprocess
+import sys
+import textwrap
 
 import duckdb
 import pandas as pd
@@ -60,6 +64,7 @@ def test_export_site_emits_all_artifacts_and_manifest(data_dir, tmp_path_factory
         "providers.json",
         "status.json",
         "manifest.json",
+        "inventory.json",
     ):
         assert (out / name).exists(), name
 
@@ -358,15 +363,15 @@ def test_export_site_does_not_write_over_files_that_may_be_the_users(data_dir, t
     assert _names(out) == {"manifest.json": b'{"name": "my web app"}'}
 
 
-@pytest.mark.parametrize("call", range(1, 10))
+@pytest.mark.parametrize("call", range(1, 11))
 def test_export_site_puts_the_previous_export_back(data_dir, tmp_path_factory, monkeypatch, call) -> None:
-    """universe, snapshot, their three browser files, four JSON files."""
+    """universe, snapshot, their three browser files, five JSON files."""
     import os
 
     out = tmp_path_factory.mktemp("site")
     export_site(data_dir, out, min_symbols=2)
     before = _names(out)
-    assert len(before) == 9
+    assert len(before) == 10
     publish_snapshot(make_snapshot(["AIR.PA", "SAP.DE"]), data_dir)
     calls: list[int] = []
     replace = os.replace
@@ -383,3 +388,46 @@ def test_export_site_puts_the_previous_export_back(data_dir, tmp_path_factory, m
         export_site(data_dir, out, min_symbols=2)
     assert _names(out) == before
     assert not list(out.parent.glob(f".tmp-{out.name}*"))
+
+
+@pytest.mark.skipif(not hasattr(signal, "SIGKILL"), reason="POSIX signals")
+@pytest.mark.parametrize("call", [1, 2, 6])
+def test_export_site_killed_between_two_files_cannot_be_published(data_dir, tmp_path_factory, call) -> None:
+    """The snapshot of the new export under the manifest of the old one passed
+    for an export: every file was there, and had a name of ours."""
+    from crible.dataset import not_of_one_export, site_files
+
+    out = tmp_path_factory.mktemp("killed") / "site-data"
+    export_site(data_dir, out, min_symbols=1)
+    names = site_files(json.loads((out / "manifest.json").read_text()))
+    assert not_of_one_export(out, names, data_dir) == []
+
+    snapshot = data_dir / "snapshot" / "snapshot.parquet"
+    pd.read_parquet(snapshot).assign(piotroski_f=1).to_parquet(snapshot, index=False)
+    script = textwrap.dedent("""
+        import os, signal, sys
+        from pathlib import Path
+        from crible.site_export import export_site
+
+        replace, calls = os.replace, []
+
+        def killed(source, target):
+            calls.append(target)
+            if len(calls) == int(sys.argv[3]):
+                os.kill(os.getpid(), signal.SIGKILL)
+            replace(source, target)
+
+        os.replace = killed
+        export_site(Path(sys.argv[1]), Path(sys.argv[2]), min_symbols=1)
+    """)
+    done = subprocess.run(
+        [sys.executable, "-c", script, str(data_dir), str(out), str(call)], capture_output=True, timeout=120
+    )
+    assert done.returncode == -signal.SIGKILL, done.stderr
+    names = site_files(json.loads((out / "manifest.json").read_text()))
+    assert not_of_one_export(out, names, data_dir)
+
+    # the next export is whole, and keeps nothing of the one that was killed
+    manifest = export_site(data_dir, out, min_symbols=1)
+    assert not_of_one_export(out, site_files(manifest), data_dir) == []
+    assert sorted(f.name for f in out.iterdir()) == sorted(site_files(manifest))

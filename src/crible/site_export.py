@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import tempfile
 import time
@@ -22,7 +23,7 @@ from pathlib import Path
 
 import duckdb
 
-from crible.dataset import SITE_FILES, site_files
+from crible.dataset import INVENTORY, SITE_FILES, site_files, write_inventory
 from crible.ingest.service import bootstrap_sample
 from crible.presets import PRESETS
 from crible.price_series import ShardSizeError, content_id, export_price_shards
@@ -140,6 +141,7 @@ def export_site(data_dir: Path | str, out_dir: Path | str, min_symbols: int = 50
             top10k=top10k,
         )
         (staging / "manifest.json").write_text(json.dumps(manifest, indent=2))
+        write_inventory(staging)
         _swap_in(staging, out, previous)
     except ShardSizeError as exc:
         raise SiteExportError(str(exc)) from exc
@@ -152,13 +154,14 @@ def export_site(data_dir: Path | str, out_dir: Path | str, min_symbols: int = 50
 
 def _previous_export(out: Path) -> set[str]:
     """The files of the export ``out`` holds, by its manifest: the only ones a
-    new export may replace or remove."""
+    new export may replace or remove. And those of its inventory: an export
+    that was killed had started with that one."""
     try:
         manifest = json.loads((out / "manifest.json").read_text())
     except (OSError, ValueError):
         manifest = None
     if isinstance(manifest, dict) and "snapshot_symbols" in manifest:
-        return set(site_files(manifest))
+        return set(site_files(manifest)) | _inventoried(out)
     foreign = [name for name in SITE_FILES if os.path.lexists(out / name)]
     if foreign:
         raise SiteExportError(
@@ -168,12 +171,24 @@ def _previous_export(out: Path) -> set[str]:
     return set()
 
 
+def _inventoried(out: Path) -> set[str]:
+    try:
+        names = json.loads((out / INVENTORY).read_text())
+        return {name for name in names if re.fullmatch(r"[\w-]+\.parquet", name)}
+    except (OSError, ValueError, TypeError):
+        return set()
+
+
 def _swap_in(staging: Path, out: Path, previous: set[str]) -> None:
     """Move every staged file over ``out`` (per-file atomic rename), then drop
     the files of the previous export the new one no longer has. A failure puts
     back what was replaced; any other file in ``out`` stays."""
-    # the manifest last: a reader that sees it sees every file it names
-    fresh = sorted((f.name for f in staging.iterdir()), key=lambda n: (n == "manifest.json", n))
+    # the inventory first: from then on, whatever stops this, a publish sees
+    # that the files are not of one export. The manifest last: a reader that
+    # sees it sees every file it names
+    fresh = sorted(
+        (f.name for f in staging.iterdir()), key=lambda n: (n == "manifest.json", n != INVENTORY, n)
+    )
     kept = staging / "replaced"
     kept.mkdir()
     placed: list[str] = []

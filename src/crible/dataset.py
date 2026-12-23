@@ -5,13 +5,14 @@
 own files from whatever else lies next to them, by the same rule.
 
     python3 src/crible/dataset.py data DATA_DIR    # its dataset files
-    python3 src/crible/dataset.py site SITE_DIR    # the files of an export
+    python3 src/crible/dataset.py site SITE_DIR DATA_DIR    # those of its export
 
 Standard library only: the release runners call it with their own python3.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
@@ -68,7 +69,9 @@ SITE_FILES = (
     "providers.json",
     "status.json",
     "manifest.json",
+    "inventory.json",
 )
+INVENTORY = "inventory.json"
 
 
 def is_dataset_file(relative: str) -> bool:
@@ -134,6 +137,37 @@ def site_files(manifest: dict) -> list[str]:
         *(f"{history.get('prefix')}{i:03d}.parquet" for i in range(len(history.get("first_symbols") or ()))),
     ]
     return [*SITE_FILES, *(n for n in named if n and re.fullmatch(r"[\w-]+\.parquet", n))]
+
+
+def content(file: Path) -> str:
+    digest = hashlib.sha256()  # hashlib.file_digest is newer than the python3 of macOS
+    with open(file, "rb") as handle:
+        while block := handle.read(1 << 20):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def write_inventory(site: Path) -> None:
+    """The content of every other file of an export. They are put in place one
+    after the other: this is how a publish tells one export from the halves of
+    two, whatever their dates say."""
+    files = {file.name: content(file) for file in sorted(site.iterdir()) if file.name != INVENTORY}
+    (site / INVENTORY).write_text(json.dumps(files, indent=2))
+
+
+def not_of_one_export(site: Path, names: Iterable[str], data_dir: Path) -> list[str]:
+    """The files that are not those of the last export, or an export that is
+    not the one of this dataset."""
+    try:
+        inventory = json.loads((site / INVENTORY).read_text())
+    except (OSError, ValueError):
+        return [INVENTORY]
+    wrong = {n for n in names if n != INVENTORY and inventory.get(n) != content(site / n)}
+    sources = {"universe.parquet": "universe.parquet", "snapshot.parquet": "snapshot/snapshot.parquet"}
+    for name, source in sources.items():
+        if inventory.get(name) != content(data_dir / source):
+            wrong.add(f"{name} (not the one of {data_dir})")
+    return sorted(wrong)
 
 
 # ------------------------------------------------------- a work directory of ours
@@ -391,7 +425,7 @@ def finish_interrupted(data_dir: Path, prefix: str) -> bool:
     return finished
 
 
-def _main(kind: str, directory: str) -> int:
+def _main(kind: str, directory: str, data_dir: str = "") -> int:
     """The files to publish on stdout, one per line; the others on stderr."""
     root = Path(directory)
     if kind == "site":
@@ -399,7 +433,19 @@ def _main(kind: str, directory: str) -> int:
         files = set(named)
         missing = sorted(name for name in files if not (root / name).is_file())
         if missing:
-            print(f"refusing: files of the export are not in {root}: {', '.join(missing)}", file=sys.stderr)
+            print(
+                f"refusing: files of the export are not in {root}: {', '.join(missing)}"
+                " — run `crible export-site` again",
+                file=sys.stderr,
+            )
+            return 1
+        mixed = not_of_one_export(root, files, Path(data_dir))
+        if mixed:
+            print(
+                f"refusing: {root} is not one whole export of {data_dir}: {', '.join(mixed)}"
+                " — run `crible export-site` again",
+                file=sys.stderr,
+            )
             return 1
     else:
         # the stores of the data directory, not the mirrors and the database next to them
