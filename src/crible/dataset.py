@@ -106,6 +106,9 @@ def site_files(manifest: dict) -> list[str]:
 # ------------------------------------------------------- a work directory of ours
 
 STATE_FILE = ".crible-staging.json"
+# next to a state "swap": the change of dataset is still wanted. Taking the
+# file away calls it off, and needs no room on a full disk
+WANTED = "go"
 NEW, OLD = "data", "replaced"
 
 
@@ -135,7 +138,7 @@ def _discard(work: Path) -> None:
     """Our own directory, its marker last: whatever stops this in the middle,
     the next run still knows whose it is."""
     for entry in list(work.iterdir()):
-        if entry.name == STATE_FILE:
+        if entry.name in (STATE_FILE, WANTED):
             continue
         if entry.is_dir() and not entry.is_symlink():
             shutil.rmtree(entry, ignore_errors=True)
@@ -222,25 +225,36 @@ def swap_in(work: Path, data_dir: Path) -> None:
 
     Renames only: deleting 100k raw files takes long enough to be stopped in
     the middle. The previous entries wait in ``work/replaced`` until every new
-    one is in place, and come back if one cannot be. The marker lists them
-    first, so what a killed process leaves is finished by the next command."""
+    one is in place, and come back if one cannot be. What is wanted is on the
+    disk before each of the two begins, so what a killed or failed process
+    leaves half done is finished by the next command, in the same direction."""
     names = sorted(entry.name for entry in (work / NEW).iterdir())
     (work / OLD).mkdir()
     if hasattr(os, "sync"):  # a power cut must not find the renames without the files
         os.sync()
     _mark(work, "swap", names=names)
+    (work / WANTED).touch()
+    _sync(work)
     try:
         _forward(work, data_dir, names)
     except BaseException as exc:
+        kept = f"The previous one is in {work / OLD}, the new one in {work / NEW}. Nothing was deleted"
+        try:
+            (work / WANTED).unlink()
+            _sync(work)
+        except OSError as again:
+            raise SwapError(
+                f"the new dataset is half in place, and the change could not be called off ({again})."
+                f" {kept}, the next crible command on {data_dir} finishes the change"
+            ) from exc
         try:
             _back(work, data_dir, names)
         except OSError as again:
             raise SwapError(
-                f"the previous dataset could not be put back ({again}): it is in {work / OLD}, the new one in"
-                f" {work / NEW}. Nothing was deleted, the next crible command on {data_dir} finishes"
-                " the change"
+                f"the previous dataset could not be put back ({again})."
+                f" {kept}, the next crible command on {data_dir} puts it back"
             ) from exc
-        with suppress(OSError):  # still "swap": the next command installs the checked dataset
+        with suppress(OSError):  # else the next command finds that all is back, and tidies up
             _mark(work, "prepare")
         raise
     try:
@@ -252,6 +266,16 @@ def swap_in(work: Path, data_dir: Path) -> None:
         ) from exc
 
 
+def _sync(directory: Path) -> None:
+    """A file made or taken away is on the disk when this returns."""
+    with suppress(OSError):  # a platform that cannot open a directory
+        handle = os.open(directory, os.O_RDONLY)
+        try:
+            os.fsync(handle)
+        finally:
+            os.close(handle)
+
+
 def _forward(work: Path, data_dir: Path, names: list[str]) -> None:
     """Every step looks at what is there: a second call goes on from anywhere."""
     for name in names:
@@ -260,21 +284,28 @@ def _forward(work: Path, data_dir: Path, names: list[str]) -> None:
             continue  # in place already
         if os.path.lexists(target):
             if os.path.lexists(old):
-                raise SwapError(
-                    f"{target} was written after an interrupted bootstrap: the dataset it was replacing is in"
-                    f" {work / OLD}, the new one in {work / NEW}. Move away the one you do not want"
-                )
+                _free(work, target)
             os.rename(target, old)
         os.rename(new, target)
 
 
 def _back(work: Path, data_dir: Path, names: list[str]) -> None:
+    """The way back, from anywhere too."""
     for name in reversed(names):
         new, old, target = work / NEW / name, work / OLD / name, data_dir / name
         if not os.path.lexists(new):
             os.rename(target, new)
         if os.path.lexists(old):
+            _free(work, target)
             os.rename(old, target)
+
+
+def _free(work: Path, target: Path) -> None:
+    if os.path.lexists(target):
+        raise SwapError(
+            f"{target} was written after an interrupted bootstrap: the dataset it was replacing is in"
+            f" {work / OLD}, the new one in {work / NEW}. Move away the one you do not want"
+        )
 
 
 def _settle(work: Path, data_dir: Path) -> None:
@@ -299,16 +330,22 @@ def _settle(work: Path, data_dir: Path) -> None:
 
 
 def finish_interrupted(data_dir: Path, prefix: str) -> bool:
-    """Complete the change of dataset a killed process left half done (the new
-    one had been checked before the first rename). True when there was one."""
+    """End the change of dataset a process left half done: complete it (the
+    new one had been checked before the first rename), or put the previous one
+    back when it had been called off. True when there was one."""
     finished = False
     for work, state in _abandoned(data_dir, prefix) if data_dir.is_dir() else ():
         if state.get("step") != "swap":
             continue
-        _forward(work, data_dir, list(state.get("names") or ()))
-        _settle(work, data_dir)
+        names = list(state.get("names") or ())
+        if (work / WANTED).exists():
+            _forward(work, data_dir, names)
+            _settle(work, data_dir)
+            log.info("finished the change of dataset an interrupted bootstrap had started in %s", data_dir)
+        else:
+            _back(work, data_dir, names)
+            log.info("put back the dataset a failed bootstrap had started to replace in %s", data_dir)
         _discard(work)
-        log.info("finished the change of dataset an interrupted bootstrap had started in %s", data_dir)
         finished = True
     return finished
 

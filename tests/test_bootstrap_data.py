@@ -563,7 +563,8 @@ def test_bootstrap_puts_the_dataset_back_when_a_rename_fails(tmp_path, monkeypat
 @pytest.mark.parametrize("call", range(2, RENAMES + 1))
 def test_bootstrap_that_cannot_put_it_back_loses_nothing(tmp_path, monkeypatch, call) -> None:
     """Every rename fails from there on: both datasets stay on the disk, and
-    the next crible command, whatever it is, ends with one whole."""
+    the next crible command, whatever it is, ends with one whole. It is the
+    previous one as long as bootstrap said that it failed to replace it."""
     data_dir = tmp_path / "data"
     before = _own_dataset(data_dir)
     with monkeypatch.context() as patched:
@@ -576,7 +577,71 @@ def test_bootstrap_that_cannot_put_it_back_loses_nothing(tmp_path, monkeypatch, 
     monkeypatch.setenv("CRIBLE_DATA_DIR", str(data_dir))
     result = CliRunner().invoke(app, ["presets"])
     assert result.exit_code == 0, result.output
-    assert _is_the_release(data_dir)
+    if call < RENAMES:
+        assert _content(data_dir) == before
+    else:  # the last rename gives the user's note back: the new dataset is in
+        assert _is_the_release(data_dir)
+
+
+def test_a_failed_bootstrap_is_not_completed_by_a_later_command(tmp_path, monkeypatch) -> None:
+    """The disk was full: the old dataset came back, bootstrap said that it
+    had failed, and the marker still said « swap ». With some room again, the
+    next command installed the new dataset and deleted the old one."""
+    from crible import dataset
+
+    data_dir = tmp_path / "data"
+    before = _own_dataset(data_dir)
+    mark = dataset._mark
+
+    def full(work, step, **fields):
+        if calls and step != "swap":
+            raise OSError(errno.ENOSPC, "No space left on device")
+        mark(work, step, **fields)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(dataset, "_mark", full)
+        calls = _failing_rename(patched, lambda number: number == 4)
+        with pytest.raises(BootstrapError, match="is full, nothing was replaced"):
+            bootstrap_data(data_dir, repo=REPO, http=_release(), force=True)
+    monkeypatch.setenv("CRIBLE_DATA_DIR", str(data_dir))
+    assert CliRunner().invoke(app, ["presets"]).exit_code == 0
+    assert _content(data_dir) == before
+
+
+@pytest.mark.skipif(not hasattr(signal, "SIGKILL"), reason="POSIX signals")
+@pytest.mark.parametrize("call", [6, 7, 8, 9])
+def test_a_bootstrap_killed_while_it_puts_the_dataset_back(tmp_path, monkeypatch, call) -> None:
+    """The fifth rename fails, the way back takes four: killed on it."""
+    pytest.importorskip("fcntl")
+    data_dir = tmp_path / "data"
+    before = _own_dataset(data_dir)
+    script = textwrap.dedent("""
+        import os, signal, sys
+        from pathlib import Path
+        from crible.bootstrap import bootstrap_data
+        from tests.test_bootstrap_data import REPO, _release
+
+        rename, calls = os.rename, []
+
+        def broken(source, target):
+            calls.append(target)
+            if len(calls) == 5:
+                raise OSError(28, "No space left on device")
+            if len(calls) == int(sys.argv[2]):
+                os.kill(os.getpid(), signal.SIGKILL)
+            rename(source, target)
+
+        os.rename = broken
+        bootstrap_data(Path(sys.argv[1]), repo=REPO, http=_release(), force=True)
+    """)
+    root = Path(__file__).resolve().parent.parent
+    done = subprocess.run(
+        [sys.executable, "-c", script, str(data_dir), str(call)], cwd=root, capture_output=True, timeout=120
+    )
+    assert done.returncode == KILLED, done.stderr
+    monkeypatch.setenv("CRIBLE_DATA_DIR", str(data_dir))
+    assert CliRunner().invoke(app, ["presets"]).exit_code == 0
+    assert _content(data_dir) == before
 
 
 @pytest.mark.skipif(not hasattr(signal, "SIGKILL"), reason="POSIX signals")
