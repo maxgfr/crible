@@ -25,9 +25,20 @@ from pathlib import Path
 
 log = logging.getLogger("crible.dataset")
 
-# every file of the published data/ layer, as its writer names it
+# every file of the published data/ layer, as its writer names it: what is on
+# this list goes online, and is replaced with the dataset. No part of a name is
+# left open but the listing and the date
+RAW_NAME = (
+    r"((?P<figures>(income|balance|cashflow)-(annual|quarterly))|prices-daily|meta-none)-\d{15}\.parquet"
+)
+_STATEMENT_FILE = re.compile(
+    r"raw/provider=(yfinance|defeatbeta|edgar|edgar-fsds|esef|companies-house|cvm|twse)/symbol=[^/]+/"
+    + RAW_NAME
+)
+STOOQ_MARKETS = ("de", "fr", "hk", "hu", "it", "jp", "pl", "uk", "us")
+_MARKET = f"({'|'.join(STOOQ_MARKETS)})"
 _DATASET_FILE = re.compile(
-    r"""
+    rf"""
       universe\.parquet
     | prices-latest\.parquet
     | status\.json
@@ -35,9 +46,8 @@ _DATASET_FILE = re.compile(
     | \.restored-manifest\.json
     | snapshot/(snapshot|base|base-quotes|base-reference)\.parquet
     | snapshot/base-schema\.json
-    | raw/provider=[^/]+/symbol=[^/]+/[^/.-][^/-]*-[^/-]+-\d+\.parquet
-    | prices/(yfinance|defeatbeta|huggingface|stooq(-[A-Za-z0-9_-]+)?)\.parquet
-    | events/defeatbeta-[a-z_]+\.parquet
+    | prices/(yfinance|defeatbeta|huggingface|stooq(-{_MARKET})*)\.parquet
+    | events/defeatbeta-(dividends|splits|shares)\.parquet
     | caps/tradingview\.parquet
     """,
     re.VERBOSE,
@@ -57,7 +67,7 @@ SITE_FILES = (
 
 
 def is_dataset_file(relative: str) -> bool:
-    return _DATASET_FILE.fullmatch(relative) is not None
+    return any(names.fullmatch(relative) for names in (_STATEMENT_FILE, _DATASET_FILE))
 
 
 def _files(root: Path) -> Iterator[Path]:

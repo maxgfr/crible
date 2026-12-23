@@ -19,6 +19,8 @@ from pathlib import Path
 
 import pandas as pd
 
+from crible.dataset import is_dataset_file
+
 SERIES_WINDOW_DAYS = 400  # covers the 1-year chart + the 6-month return base
 SERIES_DIR = "prices"
 SERIES_COLUMNS = [
@@ -122,7 +124,7 @@ def _load_store_series(data_dir: Path | str, symbol: str | None = None) -> pd.Da
     """The imported dump series (data/prices/<source>[-<market>].parquet),
     lean schema; one symbol reads only its rows (parquet filter pushdown)."""
     parts = []
-    for file in sorted(series_dir(data_dir).glob("[!.]*.parquet")):
+    for file in series_stores(data_dir):
         if symbol is None:
             table = pd.read_parquet(file)
         else:
@@ -130,6 +132,13 @@ def _load_store_series(data_dir: Path | str, symbol: str | None = None) -> pd.Da
         if len(table):
             parts.append(table.assign(date=pd.to_datetime(table["date"])))
     return _concat(parts)
+
+
+def series_stores(data_dir: Path | str) -> list[Path]:
+    """The stores of the imports. A copy or a table of the user's next to them
+    is none: its rows would be published."""
+    files = sorted(series_dir(data_dir).glob("*.parquet"))
+    return [file for file in files if is_dataset_file(f"{SERIES_DIR}/{file.name}")]
 
 
 def write_series(data_dir: Path | str, source: str, frame: pd.DataFrame) -> Path:

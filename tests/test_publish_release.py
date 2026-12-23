@@ -581,6 +581,7 @@ def test_only_the_files_of_the_dataset_are_published(release, folder) -> None:
     kept = ["status.json", "budget-state.json", "prices-latest.parquet", "snapshot/base-schema.json"]
     kept += ["prices/yfinance.parquet", "events/defeatbeta-dividends.parquet", "caps/tradingview.parquet"]
     private = ["raw/notes.txt", f"{Path(RAW).parent}/notes.txt", "universe-2025.parquet", "snapshot/my.csv"]
+    private += [f"{Path(RAW).parent}/trades-personal-2025.parquet", "prices/stooq-backup.parquet"]
     private += ["prices/portfolio.parquet", "mirror/sec/companyfacts.zip", "crible.duckdb", ".env"]
     for name in kept + private:
         (data / name).parent.mkdir(parents=True, exist_ok=True)
@@ -602,7 +603,7 @@ def test_only_the_files_of_the_dataset_are_published(release, folder) -> None:
         f"site-data/{name}"
         for name in ("manifest.json", "universe.parquet", "snapshot.parquet", NEW_SHARD, *SITE_JSON)
     }
-    assert "left out, not files of the dataset" in done.stderr and "raw/notes.txt" in done.stderr
+    assert "left out, not files of the dataset" in done.stderr and "stooq-backup" in done.stderr
 
 
 @pytest.mark.parametrize(

@@ -210,11 +210,11 @@ def defer_covered_symbols(
     import pandas as pd
 
     from crible.ingest.defeatbeta import statement_served_symbols
-    from crible.price_series import series_dir
+    from crible.price_series import series_stores
 
     now = time.time() if now is None else now
     priced: set[str] = set()
-    for store in sorted(series_dir(data_dir).glob("*.parquet")):
+    for store in series_stores(data_dir):
         priced |= set(pd.read_parquet(store, columns=["symbol"])["symbol"].unique())
     if not priced:
         return 0

@@ -758,9 +758,10 @@ def test_bootstrap_leaves_a_directory_it_did_not_make(tmp_path, caplog, name) ->
 def test_the_files_crible_writes_are_the_files_of_a_dataset(tmp_path) -> None:
     """The archive and the restore keep nothing else: a file its own writers
     name differently would silently leave the published dataset."""
-    from crible.compute.snapshot import _publish_base, publish_snapshot
-    from crible.dataset import is_dataset_file
+    from crible.compute.snapshot import AUDITED_PRECEDENCE, _publish_base, publish_snapshot
+    from crible.dataset import STOOQ_MARKETS, is_dataset_file
     from crible.ingest.defeatbeta import _EVENT_SELECTS
+    from crible.ingest.price_import import STOOQ_SUFFIXES
     from crible.ingest.raw import write_raw_statement
     from crible.ingest.tradingview import CAPS_DIR, CENSUS_FILE
     from crible.price_series import write_series
@@ -769,11 +770,13 @@ def test_the_files_crible_writes_are_the_files_of_a_dataset(tmp_path) -> None:
 
     frame = pd.DataFrame({"period": ["2025"], "TotalRevenue": [1.0]})
     kinds = [(s, f) for s in ("income", "balance", "cashflow") for f in ("annual", "quarterly")]
-    for statement, freq in [*kinds, ("prices", "daily"), ("meta", "none")]:
+    kinds = [("edgar-fsds", s, f) for s, f in [*kinds, ("prices", "daily"), ("meta", "none")]]
+    providers = {"yfinance", "defeatbeta", *AUDITED_PRECEDENCE} - {"edgar-fsds"}
+    for provider, statement, freq in [*kinds, *((p, "income", "annual") for p in providers)]:
         write_raw_statement(
             tmp_path,
             symbol="BRK-B",
-            provider="edgar-fsds",
+            provider=provider,
             statement_type=statement,
             freq=freq,
             frame=frame,
@@ -784,10 +787,37 @@ def test_the_files_crible_writes_are_the_files_of_a_dataset(tmp_path) -> None:
     publish_snapshot(frame, tmp_path)
     _publish_base(frame, tmp_path, 1.0, quotes=frame, reference={})
     written = [f.relative_to(tmp_path).as_posix() for f in tmp_path.rglob("*") if f.is_file()]
-    assert len(written) == 8 + 4 + 5
+    assert len(written) == 8 + 7 + 4 + 5
+    assert set(STOOQ_MARKETS) == set(STOOQ_SUFFIXES)
     written += [f"events/defeatbeta-{name}.parquet" for name in _EVENT_SELECTS]
     written += [f"{CAPS_DIR}/{CENSUS_FILE}", "universe.parquet", "prices-latest.parquet"]
     assert [name for name in written if not is_dataset_file(name)] == []
-    copy = "raw/provider=x/symbol=A/income-annual-copy.parquet"
-    for name in ("raw/notes.txt", "snapshot/old.parquet", copy):
-        assert not is_dataset_file(name)
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "raw/notes.txt",
+        "snapshot/old.parquet",
+        "raw/provider=yfinance/symbol=AAPL/income-annual-copy.parquet",
+        "raw/provider=yfinance/symbol=AAPL/trades-personal-2025.parquet",
+        "raw/provider=yfinance/symbol=AAPL/income-annual-2025.parquet",
+        "raw/provider=yfinance/symbol=AAPL/income-monthly-000000000001000.parquet",
+        "raw/provider=broker/symbol=AAPL/income-annual-000000000001000.parquet",
+        "prices/stooq-backup.parquet",
+        "prices/stooq-us-old.parquet",
+        "events/defeatbeta-mine.parquet",
+    ],
+)
+def test_a_name_that_only_looks_like_ours_is_the_users(tmp_path, name) -> None:
+    """A backup of a price store and a table of trades went online with the
+    dataset, and were deleted by a bootstrap --force."""
+    from crible.dataset import is_dataset_file
+
+    assert not is_dataset_file(name)
+    file = tmp_path / "data" / name
+    _own_dataset(tmp_path / "data")
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_bytes(b"private")
+    bootstrap_data(tmp_path / "data", repo=REPO, http=_release(), force=True)
+    assert file.read_bytes() == b"private"

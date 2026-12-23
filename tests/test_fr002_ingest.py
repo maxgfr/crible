@@ -14,7 +14,7 @@ from crible.ingest.backoff import BackoffPolicy
 from crible.ingest.budget import TokenBucket
 from crible.ingest.crawler import Crawler
 from crible.ingest.queue import CrawlQueue
-from crible.ingest.raw import prune_raw, write_raw_statement
+from crible.ingest.raw import RawInventory, prune_raw, write_raw_statement
 from crible.providers.base import (
     FetchResult,
     ProviderRegistry,
@@ -77,6 +77,31 @@ def test_prune_leaves_a_stray_file_alone(tmp_path) -> None:
     assert prune_raw(tmp_path) == 1  # the older income file, nothing else
     assert (sym_dir / "backup.parquet").exists() and (sym_dir / "notes-2025.parquet").exists()
     assert len(list(sym_dir.glob("income-annual-*.parquet"))) == 1
+
+
+def test_a_file_named_almost_like_a_statement_is_neither_read_nor_pruned(tmp_path) -> None:
+    """Of two tables of trades the older one was pruned, and a copy with a
+    larger number passed for the newest statement."""
+    frame = pd.DataFrame({"period": ["2025"], "TotalRevenue": [1.0]})
+    sym_dir = tmp_path / "raw" / "provider=yfinance" / "symbol=AIR.PA"
+    write_raw_statement(
+        tmp_path,
+        symbol="AIR.PA",
+        provider="yfinance",
+        statement_type="income",
+        freq="annual",
+        frame=frame,
+        fetched_at=1000.0,
+    )
+    theirs = ["trades-personal-2024", "trades-personal-2025", "income-annual-9000000000000000", "notes"]
+    for name in theirs:
+        frame.assign(TotalRevenue=2.0).to_parquet(sym_dir / f"{name}.parquet")
+
+    assert prune_raw(tmp_path) == 0
+    assert all((sym_dir / f"{name}.parquet").exists() for name in theirs)
+    for inventory in (None, RawInventory.scan(tmp_path)):
+        frames = latest_raw_frames(tmp_path, "AIR.PA", provider="yfinance", inventory=inventory)
+        assert {key: f["TotalRevenue"].tolist() for key, f in frames.items()} == {("income", "annual"): [1.0]}
 
 
 # --------------------------------------------------------------------- fakes

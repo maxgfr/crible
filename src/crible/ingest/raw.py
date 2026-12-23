@@ -8,10 +8,13 @@ snapshot can be recomputed from.
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import pandas as pd
+
+from crible.dataset import RAW_NAME
 
 # statement types that carry fundamentals (prices-* are bars, meta-* markers)
 STATEMENT_TYPES = ("income", "balance", "cashflow")
@@ -19,10 +22,10 @@ STATEMENT_TYPES = ("income", "balance", "cashflow")
 
 def iter_raw_files(directory: Path) -> list[Path]:
     """Committed raw parquet files in a symbol dir, chronological (zero-padded
-    ms stamps sort lexically), skipping the ``.tmp-*`` partials a crashed write
-    leaves behind — pathlib's ``glob('*.parquet')`` matches dotfiles, so those
-    would otherwise be misparsed by prune and crash the snapshot reader (F11)."""
-    return sorted(f for f in directory.glob("*.parquet") if not f.name.startswith("."))
+    ms stamps sort lexically). The ``.tmp-*`` partials a crashed write leaves
+    behind (F11) and the files of the user's next to them are not: they would
+    crash the snapshot reader, pass for the newest statement, or be pruned."""
+    return sorted(f for f in directory.glob("*.parquet") if re.fullmatch(RAW_NAME, f.name))
 
 
 def prune_raw(data_dir: Path | str) -> int:
@@ -37,10 +40,8 @@ def prune_raw(data_dir: Path | str) -> int:
         newest: dict[tuple[str, str], Path] = {}
         # zero-padded ms stamps make lexical order chronological
         for file in iter_raw_files(directory):
-            parts = file.stem.split("-", 2)
-            if len(parts) != 3 or not parts[2].isdigit():
-                continue  # not a raw statement (a manual copy, a foreign file): not ours to prune
-            key = (parts[0], parts[1])
+            statement_type, freq, _ = file.stem.split("-")
+            key = (statement_type, freq)
             if key in newest:
                 newest[key].unlink()
                 deleted += 1
@@ -147,16 +148,10 @@ class RawInventory:
         with os.scandir(symbol_entry.path) as files:
             for file in files:
                 name = file.name
-                if name.startswith(".") or not name.endswith(".parquet"):
-                    continue  # the .tmp-* partial of a crashed write
-                parts = name[: -len(".parquet")].split("-", 2)
-                if len(parts) != 3:
-                    continue
-                statement_type, freq, stamp = parts
-                try:
-                    seconds = int(stamp) / 1000.0
-                except ValueError:
-                    continue
+                if not re.fullmatch(RAW_NAME, name):
+                    continue  # the partial of a crashed write, a file of the user's
+                statement_type, freq, stamp = name.removesuffix(".parquet").split("-")
+                seconds = int(stamp) / 1000.0
                 key = (statement_type, freq)
                 if key not in newest or seconds >= newest[key][0]:
                     newest[key] = (seconds, Path(file.path))
