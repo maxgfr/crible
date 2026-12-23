@@ -10,6 +10,8 @@ bucket `run_refresh` already relies on.
 
 from __future__ import annotations
 
+import json
+
 import duckdb
 import pandas as pd
 import pytest
@@ -199,3 +201,58 @@ def test_restore_counts_statement_files_only(service_env) -> None:
         con.close()
     assert rows["A"] == pytest.approx(old, abs=1)
     assert rows["P"] is None
+
+
+class _DownProvider(FakeYfProvider):
+    """Yahoo with every request timing out, except for the symbols it serves."""
+
+    def __init__(self, serves: tuple[str, ...] = ()) -> None:
+        super().__init__()
+        self.serves = serves
+
+    def fetch_statements(self, symbol: str):
+        if symbol in self.serves:
+            return super().fetch_statements(symbol)
+        raise TimeoutError(f"{symbol}: read timed out")
+
+
+def _yfinance_status() -> str:
+    return json.loads((config.data_dir() / "status.json").read_text())["providers"]["yfinance"]
+
+
+def test_a_crawl_whose_every_request_failed_is_an_outage(service_env, monkeypatch) -> None:
+    """`ingest --once` exited 1 while status.json said « healthy »."""
+    from typer.testing import CliRunner
+
+    from crible.cli import app
+
+    _seed_universe(["AIR.PA", "MC.PA", "OR.PA"])
+    monkeypatch.setattr("crible.ingest.service.YFinanceProvider", _DownProvider)
+    result = CliRunner().invoke(app, ["ingest", "--once", "--symbols", "AIR.PA,MC.PA"])
+    assert result.exit_code == 1, result.output
+    assert _yfinance_status() == "outage"
+
+    # a cycle with nothing to ask learns nothing: the last known state stays
+    run_once(limit=0, provider=FakeYfProvider())
+    assert _yfinance_status() == "outage"
+
+    # one answer is enough to say that the source is up
+    run_once(symbols=["AIR.PA", "OR.PA"], provider=_DownProvider(serves=("OR.PA",)))
+    assert _yfinance_status() == "healthy"
+
+
+@pytest.mark.parametrize(
+    ("result", "crawl", "status"),
+    [
+        ({}, "healthy", "healthy"),
+        ({}, "outage", "outage"),
+        ({}, "rate-limited", "rate-limited"),
+        ({"crawl": {"outage": "disk full"}}, None, "outage"),
+        ({"prices": {"outage": "unreachable"}}, "healthy", "outage"),
+        ({"prices": {"refreshed": 3}}, "healthy", "healthy"),
+    ],
+)
+def test_a_stage_that_failed_is_never_healthy(service_env, result, crawl, status) -> None:
+    from crible.ingest.service import _provider_statuses
+
+    assert _provider_statuses(result, "yfinance", crawl)["yfinance"] == status

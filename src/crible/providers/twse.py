@@ -44,14 +44,19 @@ INCOME_FIELDS = {
     "本期淨利（淨損）": ("NetIncome", 1),
     "繼續營業單位本期淨利（淨損）": ("NetIncome", 2),
 }
+# The totals have two spellings (總額 in the filings, 總計 in the feed of
+# December 2026); the feed leaves the parent's equity blank without a minority.
 BALANCE_FIELDS = {
     "流動資產": ("CurrentAssets", 0),
     "資產總額": ("TotalAssets", 0),
+    "資產總計": ("TotalAssets", 0),
     "流動負債": ("CurrentLiabilities", 0),
     "負債總額": ("TotalLiabilitiesNetMinorityInterest", 0),
+    "負債總計": ("TotalLiabilitiesNetMinorityInterest", 0),
     "保留盈餘": ("RetainedEarnings", 0),
     "歸屬於母公司業主之權益合計": ("StockholdersEquity", 0),
     "權益總額": ("StockholdersEquity", 1),
+    "權益總計": ("StockholdersEquity", 1),
 }
 
 

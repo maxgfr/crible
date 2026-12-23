@@ -20,6 +20,7 @@ export CRIBLE_DATA_DIR="${CRIBLE_DATA_DIR:-data}"
 #    scratch" — any other failure (auth, network, rate limit) aborts, because
 #    a from-scratch seed would later try to publish a thin dataset over the
 #    live one (publish-data-release.sh's shrink guard would refuse it anyway).
+python3 scripts/release-assets.py recover # what a killed publish left
 mkdir -p "$CRIBLE_DATA_DIR"
 restore_dir="$(mktemp -d)"
 trap 'rm -rf "$restore_dir"' EXIT

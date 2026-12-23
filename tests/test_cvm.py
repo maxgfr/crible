@@ -424,3 +424,65 @@ def test_run_cvm_limit_zero_is_a_pure_noop(tmp_path, monkeypatch) -> None:
         "skipped": "limit 0",
     }
     assert not (tmp_path / "mirror").exists()
+
+
+def _refiled(tmp_path, order: tuple[int, int], members: dict[str, dict[int, list[tuple[str, str]]]]):
+    """The frames of one company for 2025 whose yearly file holds two revisions,
+    given {member: {version: [(code, value)]}}, the rows in ``order``."""
+    bodies: dict[str, str] = {}
+    for member, versions in members.items():
+        rows = [DFP_HEADER]
+        for version in order:
+            for code, value in versions.get(version, []):
+                line = _dfp_line(CNPJ_BB, "ÚLTIMO", "2025-12-31", code, value)
+                rows.append(line.replace(";1;X;", f";{version};X;"))
+        bodies[f"dfp_cia_aberta_{member}_2025.csv"] = "\n".join(rows)
+    path = tmp_path / f"dfp-{order[0]}.zip"
+    path.write_bytes(_zip(bodies).getvalue())
+    return parse_dfp(path, {CNPJ_BB})[CNPJ_BB]
+
+
+@pytest.mark.parametrize("order", [(1, 2), (2, 1)])
+def test_parse_dfp_a_line_left_blank_never_falls_back_on_the_superseded_revision(tmp_path, order) -> None:
+    """Revision 1 gave the parent 80 of a profit of 100. Revision 2 says 120 and
+    leaves the split blank (written 0): its own total stands, not the old 80."""
+    revisions = {1: [("3.11", "100"), ("3.11.01", "80")], 2: [("3.11", "120"), ("3.11.01", "0")]}
+    income = _refiled(tmp_path, order, {"DRE_con": revisions})[("income", "annual")]
+    assert income["NetIncome"].tolist() == [120_000.0]
+
+
+@pytest.mark.parametrize("order", [(1, 2), (2, 1)])
+def test_parse_dfp_a_line_left_out_never_comes_from_the_superseded_revision(tmp_path, order) -> None:
+    revisions = {1: [("3.01", "1000"), ("3.02", "-400")], 2: [("3.01", "900")]}
+    income = _refiled(tmp_path, order, {"DRE_con": revisions})[("income", "annual")]
+    assert income["TotalRevenue"].tolist() == [900_000.0]
+    assert "CostOfRevenue" not in income.columns
+
+
+@pytest.mark.parametrize("order", [(1, 2), (2, 1)])
+def test_parse_dfp_a_revision_without_consolidated_figures_supersedes_them(tmp_path, order) -> None:
+    members = {"DRE_con": {1: [("3.01", "1000")]}, "DRE_ind": {1: [("3.01", "300")], 2: [("3.01", "310")]}}
+    income = _refiled(tmp_path, order, members)[("income", "annual")]
+    assert income["TotalRevenue"].tolist() == [310_000.0]
+
+
+def test_run_cvm_reads_a_closed_year_again_within_a_month(tmp_path, monkeypatch) -> None:
+    """CVM rebuilds the files of closed years as companies file again: a copy
+    kept for a year served the superseded figures for a year."""
+    import json
+    import time
+    from datetime import date
+
+    from crible.ingest.enrichment import run_cvm
+
+    _seed_br_universe(tmp_path, monkeypatch)
+    year = date.today().year
+    bodies = {f"dfp_cia_aberta_{y}": _dfp_zip(y).getvalue() for y in range(year - 2, year + 1)}
+    bodies["fca_cia_aberta"] = _fca_zip().getvalue()
+    run_cvm(years=3, limit=10, http=_MultiHttp(bodies))
+
+    meta = tmp_path / "mirror" / "cvm" / f"dfp_{year - 2}.zip.meta.json"
+    aged = time.time() - 31 * 24 * 3600
+    meta.write_text(json.dumps(json.loads(meta.read_text()) | {"fetched_at": aged}))
+    run_cvm(years=3, limit=10, http=_MultiHttp(bodies))
+    assert json.loads(meta.read_text())["fetched_at"] > aged

@@ -7,7 +7,9 @@ from datetime import date
 
 from crible.ingest.enrich._base import CVM_MAX_AGE, _connect, config, log, update_heartbeat
 
-CLOSED_YEAR_MAX_AGE = 365 * 24 * 3600  # closed fiscal years never change
+# companies file a closed year again, sometimes years later: CVM rebuilds the
+# files of the last five years every week
+CLOSED_YEAR_MAX_AGE = 30 * 24 * 3600
 
 
 def run_cvm(

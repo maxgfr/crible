@@ -925,6 +925,32 @@ def test_fr016_a_bulk_download_past_the_ceiling_is_refused(tmp_path, monkeypatch
     assert list(tmp_path.iterdir()) == []  # no partial left behind
 
 
+@pytest.mark.parametrize("answer", [b"", b"<html>Request Rate Threshold Exceeded</html>"])
+def test_fr016_a_bulk_answer_that_is_no_archive_keeps_the_last_good_one(tmp_path, answer) -> None:
+    class Stream:
+        def raise_for_status(self):
+            pass
+
+        def iter_bytes(self, chunk_size=0):
+            yield answer
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    class Http:
+        def stream(self, method, url, headers=None):
+            return Stream()
+
+    archive = tmp_path / "companyfacts.zip"
+    archive.write_bytes(b"last-good")
+    with pytest.raises(RuntimeError, match="companyfacts.zip: the answer is"):
+        EdgarClient(http=Http(), user_agent="test").download_bulk(archive)
+    assert [f.read_bytes() for f in tmp_path.iterdir()] == [b"last-good"]
+
+
 def test_fr016_the_ticker_directory_is_mirrored_daily(tmp_path) -> None:
     """The loop asks for company_tickers.json every cycle: one download a day."""
     import json
@@ -1016,3 +1042,55 @@ def test_fr016_share_classes_share_a_cik_but_warrants_do_not() -> None:
     by_cik = symbols_by_cik({"GOOG": 1652044, "GOOGL": 1652044, "DAVE": 1841408, "DAVEW": 1841408})
     assert sorted(by_cik[1652044]) == ["GOOG", "GOOGL"]
     assert by_cik[1841408] == ["DAVE"]
+
+
+def _usd(*facts):
+    return {"units": {"USD": list(facts)}}
+
+
+def test_fr016_an_amended_report_replaces_the_figures_it_corrects() -> None:
+    """A 10-K/A restates the year: its figures were ignored, so the superseded
+    ones stayed. What the amendment does not repeat still comes from the 10-K."""
+    amended = {"form": "10-K/A", "filed": "2025-03-01"}
+    facts = {
+        "facts": {
+            "us-gaap": {
+                "Revenues": _usd(
+                    _fact("2024-01-01", "2024-12-31", 100.0, filed="2025-02-01"),
+                    _fact("2024-01-01", "2024-12-31", 90.0, **amended),
+                ),
+                "NetIncomeLoss": _usd(
+                    _fact("2024-01-01", "2024-12-31", -7.0, **amended),
+                    _fact("2024-01-01", "2024-12-31", 5.0, filed="2025-02-01"),
+                ),
+                "Assets": _usd(
+                    _fact(None, "2024-12-31", 500.0, filed="2025-02-01"),
+                    _fact(None, "2024-12-31", 480.0, **amended),
+                ),
+                "OperatingIncomeLoss": _usd(_fact("2024-01-01", "2024-12-31", 12.0, filed="2025-02-01")),
+            }
+        }
+    }
+    frames = facts_to_frames(facts)
+    income = frames[("income", "annual")].set_index("period").loc["2024-12-31"]
+    assert (income["TotalRevenue"], income["NetIncome"]) == (90.0, -7.0)
+    assert income["OperatingIncome"] == 12.0
+    assert frames[("balance", "annual")]["TotalAssets"].tolist() == [480.0]
+
+
+def test_fr016_the_quarter_ends_of_an_amended_report_are_not_fiscal_years() -> None:
+    """The restatement note of a 10-K/A repeats the balance of each quarter:
+    taken as years, they would push the oldest real ones out of the window."""
+    years = [str(y) for y in range(2017, 2025)]
+    revenue = [_fact(f"{y}-01-01", f"{y}-12-31", 1.0, filed=f"{int(y) + 1}-02-01") for y in years]
+    assets = [_fact(None, f"{y}-12-31", 2.0, filed=f"{int(y) + 1}-02-01") for y in years]
+    revenue.append(_fact("2024-01-01", "2024-12-31", 3.0, form="10-K/A", filed="2025-06-01"))
+    assets += [
+        _fact(None, end, 4.0, form="10-K/A", filed="2025-06-01")
+        for end in ("2024-03-31", "2024-06-30", "2024-09-30", "2024-12-31")
+    ]
+    frames = facts_to_frames({"facts": {"us-gaap": {"Revenues": _usd(*revenue), "Assets": _usd(*assets)}}})
+    balance = frames[("balance", "annual")].set_index("period")["TotalAssets"]
+    assert list(balance.index) == [f"{y}-12-31" for y in years]
+    assert balance["2024-12-31"] == 4.0
+    assert frames[("income", "annual")]["TotalRevenue"].tolist() == [1.0] * 7 + [3.0]

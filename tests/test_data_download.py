@@ -53,12 +53,15 @@ class _GitHub:
 
     def __init__(self, asset: list, release: int = 200) -> None:
         self.seen: list[str] = []
+        self.authorizations: list[tuple[str, str]] = []  # (path, header)
         answers = list(asset)
         github = self
 
         class Handler(BaseHTTPRequestHandler):
             def do_GET(self) -> None:
                 github.seen.append(self.path)
+                if self.headers["Authorization"]:
+                    github.authorizations.append((self.path, self.headers["Authorization"]))
                 if self.path == RELEASE:
                     answer, body = release, b"{}"
                 else:
@@ -96,7 +99,7 @@ def github():
         server.close()
 
 
-def _run(command: list[str], url: str, cwd: Path) -> subprocess.CompletedProcess:
+def _run(command: list[str], url: str, cwd: Path, **more: str) -> subprocess.CompletedProcess:
     (cwd / "runner").mkdir(exist_ok=True)
     env = {k: v for k, v in os.environ.items() if not k.lower().endswith("_proxy")} | {
         "GITHUB_REPOSITORY": "owner/repo",
@@ -107,6 +110,7 @@ def _run(command: list[str], url: str, cwd: Path) -> subprocess.CompletedProcess
         "GH_TOKEN": "",
         "DOWNLOAD_RETRIES": "1",
         "DOWNLOAD_RETRY_DELAY": "1",
+        **more,
     }
     return subprocess.run(command, cwd=cwd, env=env, capture_output=True, text=True, timeout=60)
 
@@ -331,3 +335,30 @@ def test_a_crawl_never_goes_on_without_the_dataset(github, tmp_path, asset, rele
     done = _run_step(workflow, RESTORE_STEP, server.url, tmp_path)
     assert done.returncode == 1, done.stdout + done.stderr
     assert "HTTP/1.1" not in done.stderr  # only a broken HTTP/2 asks for it
+
+
+@pytest.mark.parametrize("token", ["", "gh" + "p_0123456789abcdef"])
+def test_the_token_is_never_an_argument_of_a_process(github, tmp_path, token) -> None:
+    """Arguments are there to read for every user of the machine (`ps`). The
+    header still reaches the API, and only the API."""
+    arguments, folder = tmp_path / "arguments", tmp_path / "bin"
+    folder.mkdir()
+    stub = folder / "curl"
+    stub.write_text(
+        f"#!/bin/sh\nprintf '%s\\n' \"$@\" >>'{arguments}'\nexec '{shutil.which('curl')}' \"$@\"\n"
+    )
+    stub.chmod(0o755)
+    server = github([404], release=404)
+    done = _run(
+        ["bash", str(ROOT / SCRIPT), "site-data.tar.gz", "site-data.tar.gz"],
+        server.url,
+        tmp_path,
+        GH_TOKEN=token,
+        PATH=f"{folder}:{os.environ['PATH']}",
+    )
+    assert done.returncode == 3, done.stderr
+    assert server.seen[-1] == RELEASE
+    assert server.authorizations == ([(RELEASE, f"Bearer {token}")] if token else [])
+    seen = arguments.read_text()
+    assert "/releases/tags/data-latest" in seen
+    assert "Bearer" not in seen and not (token and token in seen)

@@ -13,16 +13,19 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import tempfile
 import time
 from collections.abc import Iterable
+from contextlib import suppress
 from dataclasses import asdict
 from pathlib import Path
 
 import duckdb
 
+from crible.dataset import SITE_FILES, site_files
 from crible.ingest.service import bootstrap_sample
 from crible.presets import PRESETS
-from crible.price_series import SHARD_PATTERN, ShardSizeError, content_id, export_price_shards
+from crible.price_series import ShardSizeError, content_id, export_price_shards
 from crible.providers.catalog import default_catalog, inventory
 from crible.runtime import Runtime, latest_select
 
@@ -31,9 +34,6 @@ from crible.runtime import Runtime, latest_select
 # has neither the memory nor the bandwidth for 308 columns of every period.
 # Named after their content, so a page opened before a deploy never mixes the
 # byte ranges of two datasets (it gets a 404 and starts over).
-LATEST_PATTERN = "latest-*.parquet"
-UNIVERSE_PATTERN = "universe-*.parquet"
-HISTORY_PATTERN = "history-*.parquet"
 # One company page reads one whole history shard: ~0.3 MB at 500 rows. A single
 # file with row groups this small would carry a footer of several MB instead
 # (308 columns × 460 groups), read by every visitor.
@@ -124,13 +124,12 @@ def export_site(data_dir: Path | str, out_dir: Path | str, min_symbols: int = 50
             " — refusing to publish, keep the last-good data"
         )
 
+    previous = _previous_export(out)
     # everything is written to a sibling staging directory first and only
     # moved over `out` once complete: a failure (a shard past the git wall,
     # a full disk) leaves the previous export intact
     out.mkdir(parents=True, exist_ok=True)
-    staging = out.parent / f".tmp-{out.name}-{os.getpid()}"
-    shutil.rmtree(staging, ignore_errors=True)
-    staging.mkdir()
+    staging = Path(tempfile.mkdtemp(prefix=f".tmp-{out.name}-", dir=out.parent))
     try:
         manifest = _write_artifacts(data, staging, runtime, universe, snapshot)
         manifest.update(
@@ -141,25 +140,67 @@ def export_site(data_dir: Path | str, out_dir: Path | str, min_symbols: int = 50
             top10k=top10k,
         )
         (staging / "manifest.json").write_text(json.dumps(manifest, indent=2))
-        _swap_in(staging, out)
+        _swap_in(staging, out, previous)
     except ShardSizeError as exc:
         raise SiteExportError(str(exc)) from exc
+    except OSError as exc:
+        raise SiteExportError(f"the export failed, {out} is what it was — {exc}") from exc
     finally:
         shutil.rmtree(staging, ignore_errors=True)
     return manifest
 
 
-def _swap_in(staging: Path, out: Path) -> None:
+def _previous_export(out: Path) -> set[str]:
+    """The files of the export ``out`` holds, by its manifest: the only ones a
+    new export may replace or remove."""
+    try:
+        manifest = json.loads((out / "manifest.json").read_text())
+    except (OSError, ValueError):
+        manifest = None
+    if isinstance(manifest, dict) and "snapshot_symbols" in manifest:
+        return set(site_files(manifest))
+    foreign = [name for name in SITE_FILES if os.path.lexists(out / name)]
+    if foreign:
+        raise SiteExportError(
+            f"{out} holds {', '.join(foreign)} without the manifest of a crible export"
+            " — refusing to overwrite files that may be yours, choose another --out"
+        )
+    return set()
+
+
+def _swap_in(staging: Path, out: Path, previous: set[str]) -> None:
     """Move every staged file over ``out`` (per-file atomic rename), then drop
-    the shards the new export no longer has. Foreign files in ``out`` stay."""
-    fresh = {f.name for f in staging.iterdir()}
-    for pattern in (SHARD_PATTERN, LATEST_PATTERN, UNIVERSE_PATTERN, HISTORY_PATTERN):
-        for stale in out.glob(pattern):
-            if stale.name not in fresh:
-                stale.unlink()
+    the files of the previous export the new one no longer has. A failure puts
+    back what was replaced; any other file in ``out`` stays."""
     # the manifest last: a reader that sees it sees every file it names
-    for name in sorted(fresh, key=lambda n: n == "manifest.json"):
-        os.replace(staging / name, out / name)
+    fresh = sorted((f.name for f in staging.iterdir()), key=lambda n: (n == "manifest.json", n))
+    kept = staging / "replaced"
+    kept.mkdir()
+    placed: list[str] = []
+    try:
+        for name in fresh:
+            if os.path.lexists(out / name):
+                _keep(out / name, kept / name)
+            placed.append(name)
+            os.replace(staging / name, out / name)
+    except BaseException:
+        for name in placed:
+            if (kept / name).exists():
+                os.replace(kept / name, out / name)
+            elif not (staging / name).exists():
+                (out / name).unlink()
+        raise
+    for name in previous.difference(fresh):
+        with suppress(OSError):  # one file too many: the manifest no longer names it
+            (out / name).unlink()
+
+
+def _keep(file: Path, copy: Path) -> None:
+    """A second name for the file, which stays where readers find it."""
+    try:
+        os.link(file, copy)
+    except OSError:  # no hard links on this filesystem
+        shutil.copy2(file, copy)
 
 
 def _columns(con: duckdb.DuckDBPyConnection, path: Path) -> list[str]:

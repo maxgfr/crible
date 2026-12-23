@@ -35,7 +35,7 @@ from crible.ingest.enrichment import (  # re-exported for the CLI/tests/site_exp
 )
 from crible.ingest.queue import CrawlQueue
 from crible.ingest.state import connect as _connect
-from crible.ingest.state import register_frame, update_heartbeat
+from crible.ingest.state import read_heartbeat, register_frame, update_heartbeat
 from crible.providers.yfinance_provider import YFinanceProvider
 from crible.universe import BootstrapReport, UniverseSourceError, refresh_universe
 
@@ -589,13 +589,26 @@ _STAGE_PROVIDERS = {
 }
 
 
-def _provider_statuses(
-    result: dict, crawl_provider: str | None = None, crawl_stopped: str | None = None
-) -> dict:
-    """The REAL per-provider status of a run (it was hard-coded "healthy")."""
+def _crawl_status(fetched: int, failed: int, stopped: str | None) -> str | None:
+    """What a crawl says of its provider: every request that failed is an
+    outage, one that came back is not. None when nothing was asked."""
+    if stopped == "rate-limited":
+        return "rate-limited"
+    if fetched:
+        return "healthy"
+    return "outage" if failed else None
+
+
+def _provider_statuses(result: dict, crawl_provider: str | None = None, crawl: str | None = None) -> dict:
+    """The REAL per-provider status of a run (it was hard-coded "healthy").
+    ``crawl`` is the _crawl_status of the run: None keeps the last known one."""
     statuses: dict[str, str] = {}
     if crawl_provider:
-        statuses[crawl_provider] = "rate-limited" if crawl_stopped == "rate-limited" else "healthy"
+        down = any(isinstance(result.get(k), dict) and result[k].get("outage") for k in ("crawl", "prices"))
+        if crawl or down:
+            statuses[crawl_provider] = "outage" if down and crawl != "rate-limited" else crawl
+        elif crawl_provider not in (read_heartbeat().get("providers") or {}):
+            statuses[crawl_provider] = "healthy"  # nothing was due, nothing is known against it
     for key, provider in _STAGE_PROVIDERS.items():
         if key not in result:
             continue
@@ -610,8 +623,6 @@ def _publish_heartbeat(data, budget: TokenBucket, *, providers: dict, **fields) 
     """status.json AFTER compute, from a fresh connection: the coverage
     numbers (crawled, fundamentals/priced/completeness) describe the dataset
     that was just published, not the previous night's."""
-    from crible.ingest.state import read_heartbeat
-
     con = _connect()
     try:
         stats = _queue_stats(con)
@@ -681,10 +692,9 @@ def run_once(
         else:
             outcome = crawler.run_cycle(limit=limit)
         save_bucket(crawler.budget, budget_state)
-        from crible.ingest.state import read_heartbeat
-
         providers = read_heartbeat().get("providers") or {}
-        providers[crawler.provider.id] = "rate-limited" if outcome.aborted == "rate-limited" else "healthy"
+        status = _crawl_status(len(outcome.fetched), len(outcome.failed), outcome.aborted)
+        providers[crawler.provider.id] = status or providers.get(crawler.provider.id, "healthy")
         update_heartbeat(
             requests_last_hour=crawler.budget.used_in_window(),
             budget_per_hour=crawler.budget.capacity,
@@ -923,7 +933,11 @@ def run_refresh(
     _publish_heartbeat(
         data,
         crawler.budget,
-        providers=_provider_statuses(result, crawler.provider.id, result.get("crawl_stopped")),
+        providers=_provider_statuses(
+            result,
+            crawler.provider.id,
+            _crawl_status(result["fetched"], result["failed"], result.get("crawl_stopped")),
+        ),
         last_refresh={
             k: result[k]
             for k in ("fetched", "failed", "pruned", "snapshot_rows", "universe_restored", "took_seconds")
@@ -1134,7 +1148,8 @@ def run_loop(
             for name, stage in ran.items():
                 if stage:
                     log.info("loop %s: %s", name, stage)
-            statuses.update(_provider_statuses({**ran, **crawl}, provider.id, outcome.aborted))
+            crawled = _crawl_status(len(outcome.fetched), len(outcome.failed), outcome.aborted)
+            statuses.update(_provider_statuses({**ran, **crawl}, provider.id, crawled))
 
             now = clock()
             if not stop.requested and (outcome.fetched or now - last_compute >= compute_every_seconds):

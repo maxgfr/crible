@@ -186,6 +186,91 @@ def test_a_listing_currency_corrected_in_the_universe_reprices_the_row(tmp_path,
     assert _latest(second, "VOD.L")["market_cap"] == pytest.approx(0.80 * 10)
 
 
+def _census(data_dir, listings: dict[str, tuple[str, str]] | None, issuers: dict[str, str]) -> None:
+    """listings: symbol → (exchange, type); None = a census written before it
+    recorded the type. issuers: symbol → country of the company."""
+    pd.DataFrame({"symbol": list(issuers), "currency": "USD", "country": list(issuers.values())}).to_parquet(
+        data_dir / "universe.parquet"
+    )
+    census = pd.DataFrame(
+        [
+            {"symbol": symbol, "exchange": exchange, "subtype": kind}
+            for symbol, (exchange, kind) in (listings or dict.fromkeys(issuers, ("NASDAQ", ""))).items()
+        ]
+    )
+    (data_dir / "caps").mkdir(exist_ok=True)
+    (census if listings else census.drop(columns="subtype")).to_parquet(
+        data_dir / "caps" / "tradingview.parquet"
+    )
+
+
+def test_a_preferred_share_without_a_dash_is_known_by_its_type(tmp_path, rebuilt) -> None:
+    """METAM: a P/E of 2.4 and 144 billion of market cap, at the top of every
+    cheap screen. Its symbol says nothing, the cap census types it."""
+    listings = {
+        "META": ("NASDAQ", "common"),
+        "METAM": ("NASDAQ", "preferred"),
+        "FNMAS": ("OTC", "preferred"),  # a US company, off the exchanges
+        "ACGLN": ("NASDAQ", "preferred"),  # a Bermudian one, on them
+        # equity without a vote, priced like the ordinary share
+        "VLKPF": ("OTC", "preferred"),
+        "PETR4.SA": ("BMFBOVESPA", "preferred"),
+    }
+    issuers = dict.fromkeys(listings, "US") | {"ACGLN": "BM", "VLKPF": "DE", "PETR4.SA": "BR"}
+    for symbol in listings:
+        _company(tmp_path, symbol)
+    _census(tmp_path, None, issuers)
+    first = snap.publish_incremental(tmp_path)
+    assert all(pd.notna(_latest(first, symbol)["market_cap"]) for symbol in listings)
+
+    rebuilt.clear()
+    _census(tmp_path, listings, issuers)
+    second = snap.publish_incremental(tmp_path)
+    assert rebuilt == [["ACGLN", "FNMAS", "METAM"]]  # no full rebuild
+    empty = {s for s in listings if pd.isna(_latest(second, s)["market_cap"])}
+    assert empty == {"ACGLN", "FNMAS", "METAM"}
+    assert _latest(second, "METAM")["net_income"] == 100.0
+
+    rebuilt.clear()
+    assert snap.publish_incremental(tmp_path) is None  # settled
+    assert rebuilt == []
+
+
+def test_a_scan_that_failed_does_not_give_the_price_back(tmp_path, rebuilt) -> None:
+    """The census is written again at each import, without the countries whose
+    scan failed that day."""
+    issuers = {"META": "US", "METAM": "US"}
+    for symbol in issuers:
+        _company(tmp_path, symbol)
+    _census(tmp_path, {"META": ("NASDAQ", "common"), "METAM": ("NASDAQ", "preferred")}, issuers)
+    snap.publish_incremental(tmp_path)
+
+    _census(tmp_path, {"META": ("NASDAQ", "common")}, issuers)
+    rebuilt.clear()
+    snap.publish_incremental(tmp_path)
+    assert rebuilt == []
+    # even when its own statements bring it back to the build
+    _splits(tmp_path, [("METAM", "2026-02-10", "2:1")])
+    again = snap.publish_incremental(tmp_path)
+    assert rebuilt == [["METAM"]]
+    assert pd.isna(_latest(again, "METAM")["market_cap"])
+
+
+def test_a_base_from_before_the_type_is_not_rebuilt_whole(tmp_path, rebuilt) -> None:
+    issuers = {"META": "US", "METAM": "US"}
+    for symbol in issuers:
+        _company(tmp_path, symbol)
+    _census(tmp_path, None, issuers)
+    snap.publish_incremental(tmp_path)
+    record = tmp_path / "snapshot" / snap.BASE_REFERENCE_NAME
+    pd.read_parquet(record).drop(columns="preferred").to_parquet(record)
+
+    rebuilt.clear()
+    _census(tmp_path, {"META": ("NASDAQ", "common"), "METAM": ("NASDAQ", "preferred")}, issuers)
+    snap.publish_incremental(tmp_path)
+    assert rebuilt == [["METAM"]]
+
+
 def test_a_base_from_before_the_record_is_rebuilt_once(tmp_path, rebuilt) -> None:
     """A base cache restored from a release that predates the reference
     record cannot say what its rows were built with: one full rebuild."""

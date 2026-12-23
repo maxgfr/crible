@@ -316,3 +316,70 @@ def test_export_site_drops_the_previous_browser_files(browser_export) -> None:
     }
     # an unchanged dataset keeps its names, so what a browser cached stays valid
     assert export_site(data_dir, out, min_symbols=2)["browser"] == after
+
+
+# ------------------------------------------------- what else is in the folder
+
+THEIRS = ("history-personal.parquet", "universe-2025.parquet", "latest-custom.parquet", "prices-mine.parquet")
+
+
+def _names(out) -> dict[str, bytes]:
+    return {f.name: f.read_bytes() for f in out.iterdir()}
+
+
+def test_export_site_keeps_the_files_it_did_not_write(data_dir, tmp_path_factory) -> None:
+    """Every history-*, universe-*, latest-* and prices-* file was taken for
+    one of an earlier export, and deleted."""
+    from tests.test_price_series import write_yf_bars, yf_frame
+
+    out = tmp_path_factory.mktemp("site")
+    for name in (*THEIRS, "prices-00-aaaaaaaaaaaa.parquet"):
+        (out / name).write_bytes(b"mine")
+    write_yf_bars(data_dir, "AIR.PA", yf_frame(days=5, start="2026-03-02"))
+    first = export_site(data_dir, out, min_symbols=2)
+    publish_snapshot(make_snapshot(["AIR.PA", "SAP.DE"]), data_dir)
+    write_yf_bars(data_dir, "AIR.PA", yf_frame(days=6, start="2026-03-02"))
+    second = export_site(data_dir, out, min_symbols=2)
+    left = _names(out)
+    assert all(left[name] == b"mine" for name in (*THEIRS, "prices-00-aaaaaaaaaaaa.parquet"))
+    # while its own files of the export before are gone
+    for before, after in (
+        (first["prices"]["shards"][0]["file"], second["prices"]["shards"][0]["file"]),
+        (first["browser"]["latest"], second["browser"]["latest"]),
+    ):
+        assert before not in left and after in left
+
+
+def test_export_site_does_not_write_over_files_that_may_be_the_users(data_dir, tmp_path_factory) -> None:
+    out = tmp_path_factory.mktemp("web-app")
+    (out / "manifest.json").write_text('{"name": "my web app"}')
+    with pytest.raises(SiteExportError, match="manifest.json without the manifest of a crible export"):
+        export_site(data_dir, out, min_symbols=2)
+    assert _names(out) == {"manifest.json": b'{"name": "my web app"}'}
+
+
+@pytest.mark.parametrize("call", range(1, 10))
+def test_export_site_puts_the_previous_export_back(data_dir, tmp_path_factory, monkeypatch, call) -> None:
+    """universe, snapshot, their three browser files, four JSON files."""
+    import os
+
+    out = tmp_path_factory.mktemp("site")
+    export_site(data_dir, out, min_symbols=2)
+    before = _names(out)
+    assert len(before) == 9
+    publish_snapshot(make_snapshot(["AIR.PA", "SAP.DE"]), data_dir)
+    calls: list[int] = []
+    replace = os.replace
+
+    def failing(source, target):
+        if str(target).startswith(str(out)):
+            calls.append(1)
+            if len(calls) == call:
+                raise OSError(28, "No space left on device")
+        replace(source, target)
+
+    monkeypatch.setattr("os.replace", failing)
+    with pytest.raises(SiteExportError, match="No space left"):
+        export_site(data_dir, out, min_symbols=2)
+    assert _names(out) == before
+    assert not list(out.parent.glob(f".tmp-{out.name}*"))

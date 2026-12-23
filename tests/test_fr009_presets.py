@@ -81,18 +81,28 @@ def test_fr009_every_preset_curates_its_columns() -> None:
         assert not missing, f"{preset.id}: DSL fields missing from columns: {missing}"
 
 
-def test_fr009_running_a_preset_is_byte_for_byte_its_dsl() -> None:
-    """No hidden logic: screening via a preset returns exactly the rows of
-    screening its DSL string directly (execution equivalence)."""
-    import duckdb
+def test_fr009_running_a_preset_is_byte_for_byte_its_dsl(tmp_path, monkeypatch) -> None:
+    """No hidden logic: `crible screen --preset X` and `crible export --preset X`
+    run exactly the DSL `crible presets` shows, and return its rows. Both sides
+    go through the CLI: a preset that resolves to anything else fails here."""
+    import json
+
     import pandas as pd
+    from typer.testing import CliRunner
 
-    from crible.store import screen, whitelist_from_relation
+    from crible.cli import app
+    from crible.compute.snapshot import publish_snapshot
+    from crible.runtime import Runtime
 
-    con = duckdb.connect()
     frame = pd.DataFrame(
         {
             "symbol": ["A", "B", "C"],
+            "period": ["2025"] * 3,
+            "computed_at": [1.0] * 3,
+            "price_to_earnings_ratio": [9.0, 30.0, 11.0],
+            "price_to_book_ratio": [1.1, 4.0, 1.9],
+            "return_on_equity": [0.2, 0.05, 0.3],
+            "debt_to_equity_ratio": [0.4, 2.0, 1.2],
             "sector": ["Industrials", "Financials", "Health Care"],
             "operating_cashflow": [120.0, -40.0, 300.0],
             "piotroski_f": [8, 6, 9],
@@ -135,16 +145,33 @@ def test_fr009_running_a_preset_is_byte_for_byte_its_dsl() -> None:
             "ev_to_fcf": [9.0, float("nan"), 22.0],
         }
     )
-    con.register("snapshot_latest", frame)
-    whitelist = whitelist_from_relation(con, "snapshot_latest")
+    monkeypatch.setenv("CRIBLE_DATA_DIR", str(tmp_path))
+    publish_snapshot(frame, tmp_path)
+    ran: list[str] = []
+    screen = Runtime.screen
+    monkeypatch.setattr(
+        Runtime, "screen", lambda self, query, **kw: ran.append(query) or screen(self, query, **kw)
+    )
+
+    def cli(*args: str) -> str:
+        result = CliRunner().invoke(app, list(args))
+        assert result.exit_code == 0, result.output
+        return result.output
+
+    answers = {}
     for preset in PRESETS.values():
-        if any(
-            field not in whitelist for field in ("price_to_earnings_ratio", "return_on_equity")
-        ) and preset.id in ("classic-value", "quality"):
-            continue  # fields absent from this minimal fixture
-        via_preset = screen(con, PRESETS[preset.id].dsl, whitelist=whitelist, limit=10, offset=0)
-        direct = screen(con, preset.dsl, whitelist=whitelist, limit=10, offset=0)
-        pd.testing.assert_frame_equal(via_preset, direct)
+        ran.clear()
+        answers[preset.id] = json.loads(cli("screen", "--preset", preset.id, "--format", "json"))
+        assert answers[preset.id] == json.loads(cli("screen", preset.dsl, "--format", "json")), preset.id
+        files = [tmp_path / "preset.csv", tmp_path / "dsl.csv"]
+        cli("export", "--preset", preset.id, "--out", str(files[0]))
+        cli("export", preset.dsl, "--out", str(files[1]))
+        assert files[0].read_bytes() == files[1].read_bytes(), preset.id
+        assert ran == [preset.dsl] * 4
+    # and it did filter: the fixture tells these screens apart
+    picked = {name: [row["symbol"] for row in answers[name]["rows"]] for name in answers}
+    assert picked["piotroski-strong"] == ["A", "C"]
+    assert (picked["classic-value"], picked["quality"]) == (["A"], ["A"])
 
 
 def _computed_snapshot(tmp_path):

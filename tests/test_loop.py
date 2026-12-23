@@ -144,6 +144,27 @@ def test_run_loop_keeps_going_when_a_stage_raises(loop_env, monkeypatch) -> None
     assert heartbeat["providers"]["edgar"] == "outage"
 
 
+def test_run_loop_a_crawl_that_fails_is_not_healthy(loop_env, monkeypatch) -> None:
+    import crible.ingest.service as service
+
+    data, _ = loop_env
+
+    def broken(*args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(service, "run_once", broken)
+    clock = FakeClock()
+    run_loop(
+        max_ticks=1,
+        clock=clock.now,
+        sleep=clock.sleep,
+        provider=FakeYfProvider(),
+        price_provider=FakePriceProvider(),
+        fetch_universe=fixture_frame,
+    )
+    assert json.loads((data / "status.json").read_text())["providers"]["yfinance"] == "outage"
+
+
 def test_run_loop_resumes_the_saved_budget(loop_env) -> None:
     """A restart must not double-spend the rolling hour."""
     import time as _time

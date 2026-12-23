@@ -14,6 +14,7 @@ range-request friendly and every shard clears GitHub's 100 MB file wall.
 from __future__ import annotations
 
 import hashlib
+import re
 from pathlib import Path
 
 import pandas as pd
@@ -36,7 +37,8 @@ SERIES_COLUMNS = [
 # among dumps, defeatbeta refreshes ~weekly and outranks the slower rotations
 SOURCE_PRIORITY = {"yfinance": 0, "defeatbeta": 1, "stooq": 2, "huggingface": 3}
 
-SHARD_PATTERN = "prices-*.parquet"
+# the names this module gives; older ones carried no content id
+_SHARD_NAME = re.compile(r"prices-\d{2,}(-[0-9a-f]{12})?\.parquet")
 MAX_SHARD_BYTES = 95 * 1024 * 1024  # git refuses files >100 MB — fail early
 SHARD_ROW_GROUP = 50_000  # small row groups keep WASM range requests small
 
@@ -195,8 +197,9 @@ def export_price_shards(
     """
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
-    for stale in out.glob(SHARD_PATTERN):
-        stale.unlink()
+    for stale in list(out.iterdir()):
+        if _SHARD_NAME.fullmatch(stale.name):
+            stale.unlink()
 
     series = load_all_series(data_dir, window_days=window_days)
     if not len(series):

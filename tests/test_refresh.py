@@ -400,3 +400,26 @@ def test_bootstrap_exports_the_universe_for_every_reader(tmp_path, monkeypatch) 
     monkeypatch.setenv("CRIBLE_DATA_DIR", str(tmp_path))
     run_bootstrap(fetch=fixture_frame)
     assert (tmp_path / "universe.parquet").exists()
+
+
+def test_a_refresh_whose_crawl_failed_everywhere_reports_the_outage(tmp_path, monkeypatch) -> None:
+    import json
+
+    from crible.ingest.service import run_refresh
+
+    from tests.test_fr001_universe import fixture_frame
+
+    class Down(FakeYfProvider):
+        def fetch_statements(self, symbol):
+            raise TimeoutError("read timed out")
+
+    monkeypatch.setenv("CRIBLE_DATA_DIR", str(tmp_path))
+    result = run_refresh(
+        deadline_seconds=60,
+        fetch_universe=fixture_frame,
+        provider=Down(),
+        price_provider=FakePriceProvider(),
+        edgar_client=FakeEdgarDirectory(),
+    )
+    assert result["fetched"] == 0 and result["failed"] > 0
+    assert json.loads((tmp_path / "status.json").read_text())["providers"]["yfinance"] == "outage"

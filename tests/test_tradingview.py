@@ -83,7 +83,7 @@ def test_import_matches_censuses_and_distills(tmp_path) -> None:
             _row("france", "EURONEXT", "AI", close=180.0, cap=1e11, isin="FR0000120073"),
             _row("france", "EURONEXT", "ETF1", type_="fund"),  # response-side re-check
             # unmapped venue but ISIN → exactly one FR universe symbol
-            _row("france", "TRADEGATE", "ODD", close=5.0, cap=1e8, isin="FR9999999999"),
+            _row("france", "TRADEGATE", "ODD", close=5.0, cap=1e8, isin="FR9999999999", subtype="preferred"),
             _row("france", "EURONEXT", "ZZZ", close=1.0, cap=1e7, isin="FR0000000000"),
         ],
         "korea": [
@@ -105,6 +105,7 @@ def test_import_matches_censuses_and_distills(tmp_path) -> None:
     assert by_symbol.loc["AI.PA", "match_method"] == "ticker"
     assert by_symbol.loc["ODD.PA", "match_method"] == "isin"
     assert by_symbol.loc["005930.KS", "market_cap"] == 4e11
+    assert dict(by_symbol["subtype"]) == {"AI.PA": "common", "ODD.PA": "preferred", "005930.KS": "common"}
     assert by_symbol.loc["005930.KS", "currency"] == "KRW"
 
     table = load_prices_latest(tmp_path).set_index("symbol")

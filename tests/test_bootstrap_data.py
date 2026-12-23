@@ -23,6 +23,7 @@ from crible.bootstrap import (
     BootstrapDataReport,
     BootstrapError,
     bootstrap_data,
+    release_api_url,
     release_asset_url,
 )
 from crible.cli import app
@@ -59,6 +60,7 @@ MIXED_TAR = _tarball(
     [
         "data/universe.parquet",
         "data/snapshot/snapshot.parquet",
+        "data/raw/provider=yfinance/symbol=AAPL/income-annual-000000000001000.parquet",
         "site-data/universe.parquet",
     ]
 )
@@ -66,6 +68,8 @@ HOSTILE_TAR = _tarball(
     [
         "data/../escaped.parquet",
         "data/universe.parquet",
+        "data/snapshot/snapshot.parquet",
+        "data/raw/provider=yfinance/symbol=AAPL/income-annual-000000000001000.parquet",
     ]
 )
 
@@ -144,7 +148,7 @@ def test_bootstrap_refuses_an_archive_past_the_size_ceiling(tmp_path, monkeypatc
 def test_bootstrap_ignores_members_outside_the_data_layer(tmp_path) -> None:
     http = FakeHttp({release_asset_url(REPO): FakeResponse(200, MIXED_TAR)})
     report = bootstrap_data(tmp_path / "data", repo=REPO, http=http)
-    assert report.source == "release" and report.files == 2
+    assert report.source == "release" and report.files == 3
     assert (tmp_path / "data" / "universe.parquet").exists()
     # site-data/ is not part of the data/ layer
     assert not (tmp_path / "data" / "site-data").exists()
@@ -168,7 +172,7 @@ def test_bootstrap_refuses_an_existing_dataset_without_force(tmp_path) -> None:
 def test_bootstrap_rejects_path_traversal_members(tmp_path) -> None:
     http = FakeHttp({release_asset_url(REPO): FakeResponse(200, HOSTILE_TAR)})
     report = bootstrap_data(tmp_path / "data", repo=REPO, http=http)
-    assert report.files == 1  # only the honest member
+    assert report.files == 3  # only the honest members
     assert (tmp_path / "data" / "universe.parquet").exists()
     escaped = [p for p in tmp_path.rglob("escaped.parquet")]
     assert escaped == []  # nothing landed outside the data layer
@@ -179,6 +183,52 @@ def test_bootstrap_errors_when_nothing_is_published(tmp_path) -> None:
     with pytest.raises(BootstrapError, match="no published dataset"):
         bootstrap_data(tmp_path / "data", repo=REPO, http=http)
     assert not (tmp_path / "data").exists()  # no partial layer left behind
+
+
+class ReplacedHttp(FakeHttp):
+    """The archive answers 404 `missing` times, then is there."""
+
+    def __init__(self, missing: int, release: int) -> None:
+        super().__init__({release_api_url(REPO): FakeResponse(release)})
+        self.missing = missing
+
+    def stream(self, method: str, url: str, **options) -> FakeResponse:
+        if url == release_asset_url(REPO) and self.calls.count(url) == self.missing:
+            self.responses[url] = FakeResponse(200, RELEASE_TAR)
+        return super().stream(method, url, **options)
+
+
+@pytest.fixture
+def waits(monkeypatch) -> list[float]:
+    waited: list[float] = []
+    monkeypatch.setattr("crible.bootstrap.time.sleep", waited.append)
+    return waited
+
+
+@pytest.mark.parametrize(("release", "found"), [(200, "exists"), (403, "could not be looked up (HTTP 403)")])
+def test_bootstrap_waits_for_an_archive_being_replaced(tmp_path, caplog, waits, release, found) -> None:
+    """Every nightly publish made `crible bootstrap` say « not published yet »
+    for as long as the upload lasted."""
+    report = bootstrap_data(tmp_path / "data", repo=REPO, http=ReplacedHttp(2, release))
+    assert report.files == 3
+    assert waits == [5, 10]
+    assert f"the data-latest release {found} but its archive is missing" in caplog.text
+    assert "trying again in 5 s" in caplog.text
+
+
+def test_bootstrap_stops_waiting_for_an_archive_that_does_not_come(tmp_path, waits) -> None:
+    http = ReplacedHttp(99, 200)
+    with pytest.raises(BootstrapError, match="missing from the data-latest release of maxgfr/crible, which"):
+        bootstrap_data(tmp_path / "data", repo=REPO, http=http)
+    assert sum(waits) == 120
+    assert not (tmp_path / "data").exists()
+
+
+def test_bootstrap_does_not_wait_when_nothing_was_ever_published(tmp_path, waits) -> None:
+    http = FakeHttp({})
+    with pytest.raises(BootstrapError, match="not published yet"):
+        bootstrap_data(tmp_path / "data", repo=REPO, http=http)
+    assert waits == [] and http.calls == [release_asset_url(REPO), release_api_url(REPO)]
 
 
 def test_bootstrap_cli_command(tmp_path, monkeypatch) -> None:
@@ -332,6 +382,7 @@ def test_bootstrap_removes_what_a_killed_run_left(tmp_path) -> None:
     for directory in (abandoned, running):
         directory.mkdir(parents=True)
         (directory / "archive.tar.gz").write_bytes(b"half")
+        (directory / ".crible-staging.json").write_text('{"made_by": "crible", "step": "prepare"}')
     handle = os.open(running, os.O_RDONLY)
     try:
         fcntl.flock(handle, fcntl.LOCK_EX)
@@ -382,3 +433,296 @@ def test_bootstrap_stopped_by_its_caller_leaves_nothing(tmp_path, sent) -> None:
     process.communicate(timeout=30)
     assert process.returncode not in (0, None)
     assert list(tmp_path.iterdir()) == []
+
+
+# ------------------------------------------------- the dataset that is replaced
+
+STATEMENT = "raw/provider=yfinance/symbol={}/income-annual-000000000001000.parquet"
+KILLED = -signal.SIGKILL
+
+
+def _own_dataset(data_dir: Path) -> dict[str, bytes]:
+    """A dataset the user crawled, files of theirs next to it and inside it."""
+    for name in (
+        "universe.parquet",
+        "snapshot/snapshot.parquet",
+        STATEMENT.format("MINE"),
+        "prices/stooq.parquet",
+        "raw/notes.txt",
+        "isin-lei.csv",
+    ):
+        (data_dir / name).parent.mkdir(parents=True, exist_ok=True)
+        (data_dir / name).write_bytes(f"mine {name}".encode())
+    return _content(data_dir)
+
+
+def _content(data_dir: Path) -> dict[str, bytes]:
+    return {f.relative_to(data_dir).as_posix(): f.read_bytes() for f in data_dir.rglob("*") if f.is_file()}
+
+
+def _release(body: bytes = RELEASE_TAR) -> FakeHttp:
+    return FakeHttp({release_asset_url(REPO): FakeResponse(200, body)})
+
+
+def _is_the_release(data_dir: Path) -> bool:
+    """The published dataset is there, whole, with what crible did not write."""
+    content = _content(data_dir)
+    return (
+        pd.read_parquet(data_dir / "snapshot/snapshot.parquet")["symbol"].tolist() == ["AAPL"]
+        and STATEMENT.format("AAPL") in content
+        and STATEMENT.format("MINE") not in content
+        and content["raw/notes.txt"] == b"mine raw/notes.txt"
+        and content["isin-lei.csv"] == b"mine isin-lei.csv"
+        and _staged(data_dir) == []
+    )
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        STATEMENT.format("A"),
+        "prices/stooq.parquet",
+        "prices-latest.parquet",
+        "events/defeatbeta-splits.parquet",
+    ],
+)
+def test_bootstrap_refuses_what_was_crawled_or_imported_without_a_snapshot(tmp_path, name) -> None:
+    """Only universe.parquet and snapshot/ counted: a crawl that had not been
+    computed yet was replaced without a word."""
+    file = tmp_path / "data" / name
+    file.parent.mkdir(parents=True)
+    file.write_bytes(b"crawled")
+    http = _release()
+    with pytest.raises(BootstrapError, match="already contains a dataset .* --force"):
+        bootstrap_data(tmp_path / "data", repo=REPO, http=http)
+    assert http.calls == []
+    assert _content(tmp_path / "data") == {name: b"crawled"}
+
+
+def test_bootstrap_starts_in_a_directory_that_holds_no_data(tmp_path) -> None:
+    """The heartbeat and the request window exist before any data does."""
+    data_dir = tmp_path / "data"
+    (data_dir / "raw").mkdir(parents=True)
+    for name in ("status.json", "budget-state.json"):
+        (data_dir / name).write_text("{}")
+    assert bootstrap_data(data_dir, repo=REPO, http=_release()).files == 3
+
+
+def test_bootstrap_force_keeps_the_files_crible_did_not_write(tmp_path) -> None:
+    _own_dataset(tmp_path / "data")
+    bootstrap_data(tmp_path / "data", repo=REPO, http=_release(), force=True)
+    assert _is_the_release(tmp_path / "data")
+
+
+def test_bootstrap_takes_only_dataset_files_out_of_the_archive(tmp_path) -> None:
+    """Anything else would take the place of the user's own file."""
+    _own_dataset(tmp_path / "data")
+    names = ["data/universe.parquet", "data/snapshot/snapshot.parquet", "data/" + STATEMENT.format("AAPL")]
+    extra = _tarball([*names, "data/isin-lei.csv", "data/raw/notes.txt"])
+    assert bootstrap_data(tmp_path / "data", repo=REPO, http=_release(extra), force=True).files == 3
+    assert _is_the_release(tmp_path / "data")
+
+
+# universe, snapshot and raw take two renames each, notes.txt goes back with one
+RENAMES = 7
+
+
+def _failing_rename(monkeypatch, fails) -> list[int]:
+    calls: list[int] = []
+    rename = os.rename
+
+    def counted(source, target, *args, **kwargs):
+        calls.append(len(calls) + 1)
+        if fails(len(calls)):
+            raise OSError(errno.ENOSPC, "No space left on device")
+        rename(source, target, *args, **kwargs)
+
+    monkeypatch.setattr("os.rename", counted)
+    return calls
+
+
+def test_the_renames_the_failures_go_through(tmp_path, monkeypatch) -> None:
+    _own_dataset(tmp_path / "data")
+    calls = _failing_rename(monkeypatch, lambda call: False)
+    bootstrap_data(tmp_path / "data", repo=REPO, http=_release(), force=True)
+    assert len(calls) == RENAMES
+
+
+@pytest.mark.parametrize("call", range(1, RENAMES))
+def test_bootstrap_puts_the_dataset_back_when_a_rename_fails(tmp_path, monkeypatch, call) -> None:
+    """The disk filled up while the new snapshot was moved in: the old one had
+    left already, and went away with the staging directory."""
+    before = _own_dataset(tmp_path / "data")
+    with monkeypatch.context() as patched:
+        _failing_rename(patched, lambda number: number == call)
+        with pytest.raises(BootstrapError, match="is full, nothing was replaced"):
+            bootstrap_data(tmp_path / "data", repo=REPO, http=_release(), force=True)
+    assert _content(tmp_path / "data") == before
+
+
+@pytest.mark.parametrize("call", range(2, RENAMES + 1))
+def test_bootstrap_that_cannot_put_it_back_loses_nothing(tmp_path, monkeypatch, call) -> None:
+    """Every rename fails from there on: both datasets stay on the disk, and
+    the next crible command, whatever it is, ends with one whole."""
+    data_dir = tmp_path / "data"
+    before = _own_dataset(data_dir)
+    with monkeypatch.context() as patched:
+        _failing_rename(patched, lambda number: number >= call)
+        with pytest.raises(BootstrapError, match="the next crible command"):
+            bootstrap_data(data_dir, repo=REPO, http=_release(), force=True)
+    kept = list(_content(data_dir).values())
+    assert all(content in kept for content in before.values())
+
+    monkeypatch.setenv("CRIBLE_DATA_DIR", str(data_dir))
+    result = CliRunner().invoke(app, ["presets"])
+    assert result.exit_code == 0, result.output
+    assert _is_the_release(data_dir)
+
+
+@pytest.mark.skipif(not hasattr(signal, "SIGKILL"), reason="POSIX signals")
+@pytest.mark.parametrize("call", range(1, RENAMES + 1))
+def test_a_bootstrap_killed_at_any_rename_is_finished_by_the_next_command(
+    tmp_path, monkeypatch, call
+) -> None:
+    pytest.importorskip("fcntl")
+    data_dir = tmp_path / "data"
+    before = _own_dataset(data_dir)
+    script = textwrap.dedent("""
+        import os, signal, sys
+        from pathlib import Path
+        from crible.bootstrap import bootstrap_data
+        from tests.test_bootstrap_data import REPO, _release
+
+        rename, calls = os.rename, []
+
+        def killed(source, target):
+            calls.append(target)
+            if len(calls) == int(sys.argv[2]):
+                os.kill(os.getpid(), signal.SIGKILL)
+            rename(source, target)
+
+        os.rename = killed
+        bootstrap_data(Path(sys.argv[1]), repo=REPO, http=_release(), force=True)
+    """)
+    root = Path(__file__).resolve().parent.parent
+    done = subprocess.run(
+        [sys.executable, "-c", script, str(data_dir), str(call)], cwd=root, capture_output=True, timeout=120
+    )
+    assert done.returncode == KILLED, done.stderr
+    kept = list(_content(data_dir).values())
+    assert all(content in kept for content in before.values())
+
+    monkeypatch.setenv("CRIBLE_DATA_DIR", str(data_dir))
+    assert CliRunner().invoke(app, ["presets"]).exit_code == 0
+    assert _is_the_release(data_dir)
+
+
+def test_a_store_written_after_an_interrupted_bootstrap_is_not_overwritten(tmp_path, monkeypatch) -> None:
+    """An older crible, or the user, filled the gap: nobody can tell which of
+    the two is wanted."""
+    pytest.importorskip("fcntl")
+    data_dir = tmp_path / "data"
+    _own_dataset(data_dir)
+    with monkeypatch.context() as patched:
+        _failing_rename(patched, lambda number: number >= 2)  # raw/ has left, nothing came
+        with pytest.raises(BootstrapError):
+            bootstrap_data(data_dir, repo=REPO, http=_release(), force=True)
+    recrawled = data_dir / STATEMENT.format("NEW")
+    recrawled.parent.mkdir(parents=True)
+    recrawled.write_bytes(b"since")
+    before = _content(data_dir)
+    monkeypatch.setenv("CRIBLE_DATA_DIR", str(data_dir))
+    result = CliRunner().invoke(app, ["presets"])
+    assert "was written after an interrupted bootstrap" in result.output
+    with pytest.raises(BootstrapError, match="could not be finished"):
+        bootstrap_data(data_dir, repo=REPO, http=_release(), force=True)
+    assert _content(data_dir) == before
+
+
+@pytest.mark.parametrize(
+    ("names", "lacks"),
+    [
+        (["snapshot/base-schema.json"], "universe.parquet, no snapshot/snapshot.parquet, no raw/ statements"),
+        (["universe.parquet", STATEMENT.format("B")], "snapshot/snapshot.parquet"),
+        (["universe.parquet", "snapshot/snapshot.parquet"], "raw/ statements"),
+        (["snapshot/snapshot.parquet", STATEMENT.format("B")], "universe.parquet"),
+    ],
+)
+def test_bootstrap_refuses_an_incomplete_dataset(tmp_path, names, lacks) -> None:
+    """One file was « 1 files from the release », and the snapshot was gone."""
+    before = _own_dataset(tmp_path / "data")
+    http = _release(_tarball([f"data/{name}" for name in names]))
+    with pytest.raises(BootstrapError, match=f"is incomplete .no {lacks}. — nothing was replaced"):
+        bootstrap_data(tmp_path / "data", repo=REPO, http=http, force=True)
+    assert _content(tmp_path / "data") == before
+
+
+@pytest.mark.parametrize("content", [b"", b"<html>not found</html>", "no rows"])
+def test_bootstrap_refuses_a_dataset_that_does_not_open(tmp_path, content) -> None:
+    before = _own_dataset(tmp_path / "data")
+    if content == "no rows":
+        buffer = io.BytesIO()
+        pd.DataFrame({"symbol": pd.Series(dtype="string")}).to_parquet(buffer, index=False)
+        content = buffer.getvalue()
+    body = io.BytesIO()
+    with tarfile.open(fileobj=body, mode="w:gz") as archive:
+        for name in ("universe.parquet", "snapshot/snapshot.parquet", STATEMENT.format("B")):
+            payload = content if name.startswith("snapshot/") else _parquet_bytes()
+            info = tarfile.TarInfo(f"data/{name}")
+            info.size = len(payload)
+            archive.addfile(info, io.BytesIO(payload))
+    with pytest.raises(BootstrapError, match="snapshot/snapshot.parquet.* — nothing was replaced"):
+        bootstrap_data(tmp_path / "data", repo=REPO, http=_release(body.getvalue()), force=True)
+    assert _content(tmp_path / "data") == before
+
+
+@pytest.mark.parametrize("name", [".crible-bootstrap-backup", ".crible-bootstrap-a1b2c3d4"])
+def test_bootstrap_leaves_a_directory_it_did_not_make(tmp_path, caplog, name) -> None:
+    """The name was the only proof: a backup of the user's, called like the
+    staging directories, was deleted before the download even started."""
+    note = tmp_path / "data" / name / "notes.txt"
+    note.parent.mkdir(parents=True)
+    note.write_text("mine")
+    (tmp_path / "data" / ".crible-bootstrap-link").symlink_to(note.parent)
+    bootstrap_data(tmp_path / "data", repo=REPO, http=_release())
+    assert note.read_text() == "mine"
+    assert (tmp_path / "data" / ".crible-bootstrap-link").is_symlink()
+    assert f"{name} has no mark of crible in it: left alone" in caplog.text
+
+
+def test_the_files_crible_writes_are_the_files_of_a_dataset(tmp_path) -> None:
+    """The archive and the restore keep nothing else: a file its own writers
+    name differently would silently leave the published dataset."""
+    from crible.compute.snapshot import _publish_base, publish_snapshot
+    from crible.dataset import is_dataset_file
+    from crible.ingest.defeatbeta import _EVENT_SELECTS
+    from crible.ingest.raw import write_raw_statement
+    from crible.ingest.tradingview import CAPS_DIR, CENSUS_FILE
+    from crible.price_series import write_series
+
+    from tests.test_price_series import store_frame
+
+    frame = pd.DataFrame({"period": ["2025"], "TotalRevenue": [1.0]})
+    kinds = [(s, f) for s in ("income", "balance", "cashflow") for f in ("annual", "quarterly")]
+    for statement, freq in [*kinds, ("prices", "daily"), ("meta", "none")]:
+        write_raw_statement(
+            tmp_path,
+            symbol="BRK-B",
+            provider="edgar-fsds",
+            statement_type=statement,
+            freq=freq,
+            frame=frame,
+            fetched_at=1.0,
+        )
+    for source in ("defeatbeta", "huggingface", "stooq", "stooq-de-us"):
+        write_series(tmp_path, source, store_frame("AAPL", days=2, start="2026-01-05"))
+    publish_snapshot(frame, tmp_path)
+    _publish_base(frame, tmp_path, 1.0, quotes=frame, reference={})
+    written = [f.relative_to(tmp_path).as_posix() for f in tmp_path.rglob("*") if f.is_file()]
+    assert len(written) == 8 + 4 + 5
+    written += [f"events/defeatbeta-{name}.parquet" for name in _EVENT_SELECTS]
+    written += [f"{CAPS_DIR}/{CENSUS_FILE}", "universe.parquet", "prices-latest.parquet"]
+    assert [name for name in written if not is_dataset_file(name)] == []
+    copy = "raw/provider=x/symbol=A/income-annual-copy.parquet"
+    for name in ("raw/notes.txt", "snapshot/old.parquet", copy):
+        assert not is_dataset_file(name)

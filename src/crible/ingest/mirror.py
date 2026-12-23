@@ -8,6 +8,8 @@ kept as the last-good copy, and re-fetched only when it goes stale — with an
 In steady state the ingestion reads the local mirror, never a live
 per-record API; on a network failure it serves the last-good copy so coverage
 NEVER regresses — and a whole refresh can run fully offline from the mirror.
+An answer that is no archive at all (an empty body, an error page under HTTP
+200) is a failure like the others.
 This is the "self-hosted at the call level" contract.
 """
 
@@ -16,6 +18,7 @@ from __future__ import annotations
 import json
 import logging
 import time
+import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
@@ -56,6 +59,30 @@ def _write_meta(meta_path: Path, data: dict) -> None:
     tmp.rename(meta_path)
 
 
+def _held(path: Path) -> bool:
+    """A copy worth serving. Older versions could store an empty answer, and
+    then served it as fresh."""
+    return path.is_file() and path.stat().st_size > 0
+
+
+def unusable(path: Path, name: str) -> str | None:
+    """Why this download is not the ``name`` that was asked for, None when it
+    can be. A source answers 200 with nothing, or with an HTML page, during
+    maintenance: that must not take the place of the last-good copy."""
+    if path.stat().st_size == 0:
+        return "the answer is empty"
+    if name.endswith(".zip") and not zipfile.is_zipfile(path):
+        return "the answer is not a zip archive"
+    if name.endswith(".json"):
+        try:
+            content = json.loads(path.read_text(encoding="utf-8"))
+        except ValueError:
+            return "the answer is not JSON"
+        if not content:
+            return "the answer holds no data"
+    return None
+
+
 def fetch_if_stale(
     data_dir: Path | str,
     source: str,
@@ -80,7 +107,7 @@ def fetch_if_stale(
     meta_path = path.with_name(path.name + ".meta.json")
     meta = _read_meta(meta_path)
 
-    if path.exists() and (now() - float(meta.get("fetched_at", float("-inf"))) < max_age_seconds):
+    if _held(path) and (now() - float(meta.get("fetched_at", float("-inf"))) < max_age_seconds):
         return MirrorResult(path=path, source="cached")
 
     owned = http is None
@@ -98,12 +125,12 @@ def fetch_if_stale(
 def _refresh(path, meta_path, meta, source, name, url, http, headers, now, chunk, max_bytes) -> MirrorResult:
 
     request_headers = dict(headers or {})
-    if meta.get("etag") and path.exists():
+    if meta.get("etag") and _held(path):
         request_headers["If-None-Match"] = meta["etag"]
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         with http.stream("GET", url, headers=request_headers) as response:
-            if getattr(response, "status_code", 200) == 304 and path.exists():
+            if getattr(response, "status_code", 200) == 304 and _held(path):
                 _write_meta(meta_path, {**meta, "fetched_at": now()})
                 return MirrorResult(path=path, source="cached")
             response.raise_for_status()
@@ -115,6 +142,9 @@ def _refresh(path, meta_path, meta, source, name, url, http, headers, now, chunk
                     if written > max_bytes:
                         raise MirrorError(f"{source}/{name} exceeded the {max_bytes}-byte ceiling — aborting")
                     out.write(block)
+            problem = unusable(tmp, name)
+            if problem:
+                raise MirrorError(f"{source}/{name}: {problem} ({url})")
             tmp.rename(path)
         etag = getattr(response, "headers", {}) or {}
         _write_meta(meta_path, {"etag": etag.get("ETag"), "fetched_at": now()})
@@ -122,7 +152,7 @@ def _refresh(path, meta_path, meta, source, name, url, http, headers, now, chunk
         return MirrorResult(path=path, source="downloaded")
     except Exception as exc:  # noqa: BLE001 — never regress coverage on a hiccup
         path.with_name(path.name + ".tmp").unlink(missing_ok=True)  # no partial left behind
-        if path.exists():
+        if _held(path):
             log.warning("mirror: %s/%s fetch failed (%s) — serving last-good copy", source, name, exc)
             return MirrorResult(path=path, source="last-good")
         if isinstance(exc, MirrorError):
