@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   customPresetId,
   deleteCustomPreset,
+  findCustomPreset,
   loadCustomPresets,
   saveCustomPreset,
 } from "../presets-store";
@@ -31,6 +32,31 @@ describe("customPresetId", () => {
     saveCustomPreset("価値株", "piotroski_f >= 7");
     saveCustomPreset("成長株", "revenue_growth > 0.2");
     expect(loadCustomPresets()).toHaveLength(2);
+  });
+
+  it("two ASCII names that differ by their signs coexist too", () => {
+    // both slugs are "p-e-12": the second preset silently replaced the first
+    saveCustomPreset("P/E < 12", "price_to_earnings_ratio < 12");
+    saveCustomPreset("P/E > 12", "price_to_earnings_ratio > 12");
+    const stored = loadCustomPresets();
+    expect(stored.map((p) => p.name)).toEqual(["P/E < 12", "P/E > 12"]);
+    expect(new Set(stored.map((p) => p.id)).size).toBe(2);
+    expect(stored[0].id).toBe("custom-p-e-12"); // what is already stored keeps its id
+
+    // each one is still replaced by its own name, whatever the letter case
+    saveCustomPreset("p/e > 12", "price_to_earnings_ratio >= 12");
+    expect(loadCustomPresets().map((p) => p.dsl)).toEqual([
+      "price_to_earnings_ratio < 12",
+      "price_to_earnings_ratio >= 12",
+    ]);
+  });
+});
+
+describe("findCustomPreset", () => {
+  it("finds the preset a save would replace, outer spaces aside", () => {
+    const { presets } = saveCustomPreset("Café ★", "piotroski_f >= 7");
+    expect(findCustomPreset(presets, " Café ★ ")?.name).toBe("Café ★");
+    expect(findCustomPreset(presets, "Café ☆")).toBeUndefined();
   });
 });
 

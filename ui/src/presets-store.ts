@@ -66,15 +66,25 @@ export function customPresetId(name: string): string {
   return `custom-${slug ? `${slug}-` : ""}${nameHash(name)}`;
 }
 
+/** The preset saving under `name` replaces: the one of that name, letter case
+ *  and outer spaces aside. Two names can share a slug ("P/E < 12", "P/E > 12")
+ *  without being one preset. */
+export function findCustomPreset(presets: Preset[], name: string): Preset | undefined {
+  const wanted = name.trim();
+  return presets.find(
+    (p) =>
+      customPresetId(p.name.trim()) === customPresetId(wanted) &&
+      p.name.trim().toLowerCase() === wanted.toLowerCase(),
+  );
+}
+
 export function saveCustomPreset(name: string, dsl: string): CustomPresetsResult {
-  const preset: Preset = {
-    id: customPresetId(name),
-    name,
-    description: "custom preset",
-    dsl,
-  };
-  const others = loadCustomPresets().filter((p) => p.id !== preset.id);
-  return persist([...others, preset]);
+  const stored = loadCustomPresets();
+  const replaced = findCustomPreset(stored, name);
+  const others = stored.filter((p) => p !== replaced);
+  let id = replaced?.id ?? customPresetId(name);
+  if (others.some((p) => p.id === id)) id = `${id}-${nameHash(name)}`;
+  return persist([...others, { id, name, description: "custom preset", dsl }]);
 }
 
 export function deleteCustomPreset(id: string): CustomPresetsResult {

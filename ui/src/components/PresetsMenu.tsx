@@ -9,8 +9,8 @@ import { presets as fetchPresets, type Preset } from "../data";
 import { fieldGroup } from "../data/field-catalog";
 import {
   type CustomPresetsResult,
-  customPresetId,
   deleteCustomPreset,
+  findCustomPreset,
   loadCustomPresets,
   saveCustomPreset,
 } from "../presets-store";
@@ -65,7 +65,7 @@ export function PresetsMenu({ onPick, currentQuery, activeDsl }: Props) {
     }
     return GROUP_ORDER.filter((g) => byGroup.has(g)).map((g) => [g, byGroup.get(g)!] as const);
   }, [all]);
-  const wouldReplace = custom.some((p) => p.id === customPresetId(saveName));
+  const wouldReplace = findCustomPreset(custom, saveName) !== undefined;
   const applyChange = ({ presets, persisted }: CustomPresetsResult) => {
     setCustom(presets);
     setUnsaved(!persisted);
@@ -125,7 +125,7 @@ export function PresetsMenu({ onPick, currentQuery, activeDsl }: Props) {
                 // saved in another tab since: the button said "Save", so show
                 // that preset and let it say "Replace" first
                 const stored = loadCustomPresets();
-                if (!wouldReplace && stored.some((p) => p.id === customPresetId(saveName))) {
+                if (!wouldReplace && findCustomPreset(stored, saveName)) {
                   setCustom(stored);
                   return;
                 }
