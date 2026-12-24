@@ -12,6 +12,11 @@ function literal(value: number | string): string {
   return String(value);
 }
 
+/** An operand of AND or OR: a nested group keeps its parentheses. */
+function operandDsl(node: AstNode): string {
+  return node.type === "bool" ? `(${toDsl(node)})` : toDsl(node);
+}
+
 export function toDsl(node: AstNode): string {
   switch (node.type) {
     case "comparison":
@@ -21,18 +26,16 @@ export function toDsl(node: AstNode): string {
     case "not":
       return `NOT (${toDsl(node.operand)})`;
     case "bool":
-      return node.operands
-        .map((operand) => (operand.type === "bool" ? `(${toDsl(operand)})` : toDsl(operand)))
-        .join(` ${node.op} `);
+      return node.operands.map(operandDsl).join(` ${node.op} `);
   }
 }
 
-/** Top-level AND clauses of a query, or [] when the shape (single clause,
+/** Top-level AND clauses of a query, ready to be joined by AND, or [] when the shape (single clause,
  *  OR at the top, parse error) makes a per-clause funnel meaningless. */
 export function topLevelClauses(query: string): string[] {
   try {
     const ast = parse(query);
-    if (ast.type === "bool" && ast.op === "AND") return ast.operands.map(toDsl);
+    if (ast.type === "bool" && ast.op === "AND") return ast.operands.map(operandDsl);
   } catch {
     // an unparsable query already shows its own error elsewhere
   }

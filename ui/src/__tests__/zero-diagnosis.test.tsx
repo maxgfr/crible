@@ -61,6 +61,15 @@ test("topLevelClauses splits only top-level ANDs", () => {
   expect(topLevelClauses("not a query ((")).toEqual([]);
 });
 
+test("clauses joined by AND again are the query they come from", () => {
+  // the live API counts "clause 1 AND clause 2": without its parentheses an OR
+  // clause took the others with it, and the table blamed the wrong condition
+  const query = "revenue > 5 AND (sector = 'Tech' OR sector = 'Energy') AND altman_z > 3";
+  const clauses = topLevelClauses(query);
+  expect(clauses).toHaveLength(3);
+  expect(parse(clauses.join(" AND "))).toEqual(parse(query));
+});
+
 test("ZeroDiagnosis counts survivors and flags the killer clause", async () => {
   totals["piotroski_f >= 7"] = 549;
   totals["altman_z > 2.99"] = 333;
