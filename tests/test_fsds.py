@@ -378,6 +378,24 @@ def test_frames_from_fsds_the_latest_filed_report_of_a_quarter_stands() -> None:
         assert frames[88][("income", "annual")]["TotalRevenue"].tolist() == [11.0]
 
 
+def test_an_amendment_that_corrects_the_balance_alone_is_read() -> None:
+    """Alone in the archive of its quarter, with no income figure next to it,
+    the corrected balance was dropped: the wrong one of the 10-K stayed."""
+    sub = [
+        ["adsh", "cik", "name", "form", "period", "fy", "fp", "filed"],
+        ["A2", "77", "X", "10-K/A", "20231231", "2023", "FY", "20240510"],
+    ]
+    num = [
+        ["adsh", "tag", "version", "coreg", "ddate", "qtrs", "uom", "value", "footnote"],
+        ["A2", "Assets", "us-gaap/2023", "", "20231231", "0", "USD", "4800", ""],
+        ["A2", "Assets", "us-gaap/2023", "", "20230930", "0", "USD", "4700", ""],  # a quarter
+    ]
+    frames = frames_from_fsds(_tsv(sub), _tsv(num), {77})
+    assert frames[77][("balance", "annual")].to_dict("records") == [
+        {"period": "2023-12-31", "TotalAssets": 4800.0}
+    ]
+
+
 def test_an_amendment_of_a_later_quarter_keeps_the_figures_it_does_not_correct(tmp_path, monkeypatch) -> None:
     """The 10-K is in the archive of the first quarter, its 10-K/A, which
     corrects the revenue and nothing else, in the one of the second: the

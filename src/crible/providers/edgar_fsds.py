@@ -51,20 +51,31 @@ def _float(value) -> float | None:
         return None
 
 
-def _wanted_adsh(sub_reader, ciks: set[int]) -> dict[str, tuple[int, str, bool]]:
-    """{adsh: (cik, filing date, amended)} for the annual (10-K/20-F/40-F or
-    their /A, fp=FY) submissions of wanted CIKs."""
-    wanted: dict[str, tuple[int, str, bool]] = {}
+def _period(date) -> str | None:
+    """20251231 → 2025-12-31, the spelling of both files."""
+    date = str(date or "")
+    return f"{date[:4]}-{date[4:6]}-{date[6:8]}" if len(date) == 8 and date.isdigit() else None
+
+
+def _wanted_adsh(sub_reader, ciks: set[int]) -> dict[str, tuple[int, str, bool, str | None]]:
+    """{adsh: (cik, filing date, amended, fiscal year end)} for the annual
+    (10-K/20-F/40-F or their /A, fp=FY) submissions of wanted CIKs."""
+    wanted: dict[str, tuple[int, str, bool, str | None]] = {}
     for row in sub_reader:
         cik, filed_as = _int(row.get("cik")), row.get("form") or ""
         form = filed_as.removesuffix("/A")
         if cik in ciks and form in ANNUAL_FORMS and row.get("fp") == "FY":
-            wanted[row.get("adsh")] = (cik, row.get("filed") or "", form != filed_as)
+            wanted[row.get("adsh")] = (
+                cik,
+                row.get("filed") or "",
+                form != filed_as,
+                _period(row.get("period")),
+            )
     return wanted
 
 
 def _accumulate(
-    wanted: dict[str, tuple[int, str, bool]], num_reader
+    wanted: dict[str, tuple[int, str, bool, str | None]], num_reader
 ) -> dict[int, dict[tuple[str, str], tuple[float, int, str]]]:
     """Stream num rows → cik → (period, column) → (value, winning-concept rank,
     filing date). One quarter can hold several reports of a company: of the
@@ -73,12 +84,13 @@ def _accumulate(
     entity (coreg empty — a co-registrant value must never be booked as the
     consolidated figure, F10)."""
     acc: dict[int, dict[tuple[str, str], tuple[float, int, str]]] = defaultdict(dict)
-    # an amendment also restates the balance at quarter ends: not fiscal years
-    fiscal_ends: set[tuple[int, str]] = set()
+    # an amendment also restates the balance at quarter ends: not fiscal years.
+    # The year it is about is one, even when it corrects the balance alone
+    fiscal_ends = {(cik, end) for cik, _, _, end in wanted.values() if end}
     for row in num_reader:
         if row.get("adsh") not in wanted:
             continue
-        cik, filed, amended = wanted[row["adsh"]]
+        cik, filed, amended, _ = wanted[row["adsh"]]
         if row.get("segments"):
             continue  # a disaggregated (by segment/geography) value, NOT the
             # consolidated total — only whole-entity facts (segments empty) are
@@ -105,10 +117,9 @@ def _accumulate(
             continue
         if tag in NEGATED_CONCEPTS:
             value = -value
-        ddate = str(row.get("ddate") or "")
-        if len(ddate) != 8 or not ddate.isdigit():
+        period = _period(row.get("ddate"))
+        if period is None:
             continue
-        period = f"{ddate[:4]}-{ddate[4:6]}-{ddate[6:8]}"
         if not amended or statement != "balance":
             fiscal_ends.add((cik, period))
         rank = CONCEPT_RANK[tag]
