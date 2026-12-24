@@ -25,9 +25,13 @@ TTM_RATIOS = ["price_to_earnings_ttm", "price_to_sales_ttm", "ttm_fcf_yield"]
 TTM_COLUMNS = [*TTM_FLOWS, *TTM_RATIOS]
 
 # four quarterly period-ends must span roughly a year, first to last —
-# guards against gaps, duplicated quarters and semi-annual reporters
+# guards against gaps and semi-annual reporters
 MIN_SPAN_DAYS = 240
 MAX_SPAN_DAYS = 300
+# and one quarter from the next (12 to 17 weeks): a quarter under two dates
+# would hide the absence of another inside a good span
+MIN_QUARTER_DAYS = 60
+MAX_QUARTER_DAYS = 130
 
 _CORE = ["revenue", "net_income", "operating_cashflow"]
 
@@ -63,6 +67,8 @@ def ttm_window(
         return {}, None
     span = (dates.max() - dates.min()).days
     if not (MIN_SPAN_DAYS <= span <= MAX_SPAN_DAYS):
+        return {}, None
+    if not pd.Series(dates).diff().dropna().dt.days.between(MIN_QUARTER_DAYS, MAX_QUARTER_DAYS).all():
         return {}, None
     fcf = last4["free_cash_flow"]
     flows = {

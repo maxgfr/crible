@@ -52,6 +52,16 @@ def test_ttm_rejects_gapped_or_overlong_spans() -> None:
     assert ttm_from_quarterly(quarterly_frames(annual)) == {}
 
 
+def test_ttm_one_quarter_under_two_dates_does_not_stand_in_for_a_missing_one() -> None:
+    """The span from March to December is right, but June is there twice
+    (a filing's 52/53-week date and the month end) and September is not."""
+    twice = ["2025-03-31", "2025-06-29", "2025-06-30", "2025-12-31"]
+    assert ttm_from_quarterly(quarterly_frames(twice)) == {}
+    # quarters of 12, 12, 12 and 16 weeks (Costco) are four quarters
+    uneven = ["2025-02-16", "2025-05-11", "2025-08-31", "2025-11-23"]
+    assert ttm_from_quarterly(quarterly_frames(uneven))["ttm_revenue"] == pytest.approx(460.0)
+
+
 def test_ttm_missing_core_quarter_disqualifies_fcf_gap_nulls_fcf_only() -> None:
     # one NaN OCF quarter inside the window → that row drops from the core →
     # the span check fails → {} (correctness beats coverage)

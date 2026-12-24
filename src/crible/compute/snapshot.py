@@ -1108,7 +1108,8 @@ BASE_REFERENCE_NAME = "base-reference.parquet"
 # 20: values only — a filing that only gives share counts is not one in dollars
 # 21: values only — a split counted once when one share count is audited, one not
 # 22: values only — momentum from the fresher of the bars and the dump's features
-ENGINE_SCHEMA_VERSION = 22
+# 23: values only — no TTM over a quarter counted twice
+ENGINE_SCHEMA_VERSION = 23
 
 
 def publish_incremental(
