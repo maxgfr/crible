@@ -80,6 +80,8 @@ CASES = [
     "name = '😀' AND piotroski_f > 1",
     "top10k = false",
     "(((piotroski_f > 1)))",
+    # a backslash before a line end: JS's `.` stops at more of them than Python's
+    "name = 'a\\\u2028b' OR name = \"a\\\rb\"",
 ]
 
 SORTS = [

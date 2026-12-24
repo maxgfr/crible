@@ -260,6 +260,14 @@
       "params": [
         1.0
       ]
+    },
+    {
+      "query": "name = 'a\\ b' OR name = \"a\\\rb\"",
+      "sql": "(\"name\" = ?) OR (\"name\" = ?)",
+      "params": [
+        "a\\ b",
+        "a\\\rb"
+      ]
     }
   ],
   "sorts": [

@@ -81,9 +81,10 @@ export type AstNode = Comparison | InList | NotNode | BoolOp;
 
 // groups: 1 ws · 2 op · 3 lparen · 4 rparen · 5 comma · 6 number · 7 string · 8 word
 // Whitespace and digits are spelled out ASCII classes: Python's re.ASCII
-// \s/\d, not JS's Unicode \s (NBSP, BOM…) — parity on hostile input.
+// \s/\d, not JS's Unicode \s (NBSP, BOM…) — parity on hostile input. So is an
+// escaped character: Python's `.` stops at \n only, JS's at \r and U+2028 too.
 const TOKEN_RE =
-  /([ \t\n\r\f\v]+)|(>=|<=|!=|<>|==|>|<|=)|(\()|(\))|(,)|(-?[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)|('(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*")|([A-Za-z_][A-Za-z0-9_.]*)/y;
+  /([ \t\n\r\f\v]+)|(>=|<=|!=|<>|==|>|<|=)|(\()|(\))|(,)|(-?[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)|('(?:[^'\\]|\\[^\n])*'|"(?:[^"\\]|\\[^\n])*")|([A-Za-z_][A-Za-z0-9_.]*)/y;
 
 // a Map, not an object literal: `constructor`, `__proto__`, `toString`… must
 // tokenize as plain fields (Python parity) and never reach Object.prototype
