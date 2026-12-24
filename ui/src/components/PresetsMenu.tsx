@@ -122,6 +122,13 @@ export function PresetsMenu({ onPick, currentQuery, activeDsl }: Props) {
             onSubmit={(event) => {
               event.preventDefault();
               if (saveName.trim() && currentQuery.trim()) {
+                // saved in another tab since: the button said "Save", so show
+                // that preset and let it say "Replace" first
+                const stored = loadCustomPresets();
+                if (!wouldReplace && stored.some((p) => p.id === customPresetId(saveName))) {
+                  setCustom(stored);
+                  return;
+                }
                 applyChange(saveCustomPreset(saveName.trim(), currentQuery));
                 setSaveName("");
               }

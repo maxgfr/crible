@@ -661,6 +661,26 @@ describe("presets popover", () => {
     expect(rtl.queryByRole("alert")).not.toBeInTheDocument();
   });
 
+  it("asks before it replaces a preset that another tab saved", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => ({ ok: true, status: 200, json: async () => [] })),
+    );
+    render(<PresetsMenu onPick={() => {}} currentQuery="fcf_margin >= 0.05" activeDsl={null} />);
+    fireEvent.click(await rtl.findByRole("button", { name: "Presets" }));
+    const theirs = { id: "custom-cash-cows", name: "Cash cows", description: "custom preset", dsl: "roe > 0.2" };
+    localStorage.setItem("crible.custom-presets", JSON.stringify([theirs]));
+    const saved = () => JSON.parse(localStorage.getItem("crible.custom-presets") ?? "[]");
+
+    fireEvent.change(rtl.getByLabelText("New preset name"), { target: { value: "Cash cows" } });
+    fireEvent.click(rtl.getByRole("button", { name: "Save" }));
+    expect(saved()).toEqual([theirs]);
+    expect(rtl.getByText("roe > 0.2")).toBeInTheDocument();
+
+    fireEvent.click(rtl.getByRole("button", { name: "Replace" }));
+    expect(saved().map((p: { dsl: string }) => p.dsl)).toEqual(["fcf_margin >= 0.05"]);
+  });
+
   it("says so when storage refuses to keep a saved preset", async () => {
     vi.stubGlobal(
       "fetch",
