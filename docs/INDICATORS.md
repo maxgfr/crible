@@ -320,9 +320,9 @@ transforment en cash libre — au-dessus de 1, la société convertit **plus** d
 profit comptable en cash (signe de qualité) ; durablement sous 1, les résultats ne sont pas
 adossés à du cash.
 
-> **Caveat · Nuance** — `fcf_conversion` is noisy when `net_income` is near zero or negative;
-> read it alongside the level of earnings. · `fcf_conversion` est bruité quand `net_income` est
-> proche de zéro ou négatif ; à lire avec le niveau de résultat.
+> **Caveat · Nuance** — `fcf_conversion` is empty on a loss and noisy when `net_income` is near
+> zero; read it alongside the level of earnings. · `fcf_conversion` est vide en cas de perte et
+> bruité quand `net_income` est proche de zéro ; à lire avec le niveau de résultat.
 
 ---
 

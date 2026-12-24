@@ -58,7 +58,8 @@ def compute_extras(canonical: pd.DataFrame, price: pd.Series | None = None) -> p
     # cash / earnings quality — no price needed
     out["ebitda_margin"] = c["ebitda"] / c["revenue"]
     out["fcf_margin"] = c["free_cash_flow"] / c["revenue"]
-    out["fcf_conversion"] = c["free_cash_flow"] / c["net_income"]
+    # a loss converts into nothing: cash burnt over a loss would read as > 0
+    out["fcf_conversion"] = c["free_cash_flow"] / c["net_income"].where(c["net_income"] > 0)
     # abs() tolerates either sign convention for the reported outflow; 0 → NaN
     # (a non-payer has undefined coverage, not infinite)
     out["dividend_coverage"] = c["net_income"] / c["dividends_paid"].abs().replace(0, float("nan"))

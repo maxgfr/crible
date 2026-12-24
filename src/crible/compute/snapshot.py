@@ -1037,7 +1037,8 @@ BASE_REFERENCE_NAME = "base-reference.parquet"
 # 15: values only — receivables_turnover the right way up (sales / receivables)
 # 16: values only — no price-based figure on a preferred share
 # 17: values only — a fiscal year newer than the last four quarters is the TTM
-ENGINE_SCHEMA_VERSION = 17
+# 18: values only — no fcf_conversion on a loss
+ENGINE_SCHEMA_VERSION = 18
 
 
 def publish_incremental(

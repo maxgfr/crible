@@ -362,6 +362,16 @@ def test_fr003_extras_value_and_quality_metrics_are_exact() -> None:
     assert out["greenblatt_earnings_yield"] == pytest.approx(150 / 1100)  # EBIT/EV
 
 
+def test_fr003_fcf_conversion_null_on_a_loss() -> None:
+    # cash burnt over a loss is a positive ratio: 2.4 would pass fcf_conversion >= 1
+    for cash in (-120.0, 80.0):
+        frame = {
+            "income": {"TotalRevenue": [1000.0], "NetIncome": [-50.0]},
+            "cashflow": {"FreeCashFlow": [cash]},
+        }
+        assert pd.isna(compute_extras(canonical_from(frame, ["2025"]), None).loc["2025", "fcf_conversion"])
+
+
 def test_fr003_extras_without_price_null_the_price_dependent_block() -> None:
     out = compute_extras(canonical_from(EXTRAS_FRAME, ["2025"]), None).loc["2025"]
     # price-free metrics are still computed
