@@ -34,6 +34,7 @@ from crible.dataset import (
     is_dataset_file,
     is_statement,
     missing_parts,
+    one_swap_at_a_time,
     swap_in,
     work_directory,
 )
@@ -357,10 +358,11 @@ def _download_and_extract(data_dir: Path, repo: str, http, force: bool) -> Boots
         if files == 0:
             raise BootstrapError(f"no published dataset found for {repo} — archive contains no data/ layer")
         _check_complete(staging, repo)
-        if not force:
-            _refuse_held(data_dir)  # a crawl or an import may have ended since
         try:
-            swap_in(tmp, data_dir)
+            with one_swap_at_a_time(data_dir):
+                if not force:
+                    _refuse_held(data_dir)  # a crawl, an import or a bootstrap may have ended since
+                swap_in(tmp, data_dir)
         except SwapError as exc:
             raise BootstrapError(str(exc)) from exc
         except OSError as exc:

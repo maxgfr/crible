@@ -214,17 +214,18 @@ def _discard(work: Path) -> None:
     shutil.rmtree(work, ignore_errors=True)
 
 
-def _lock(directory: Path) -> int | None:
+def _lock(directory: Path, wait: bool = False) -> int | None:
     """A lock the system drops with its process tells the directory of a run
-    that was killed from one in use. Raises OSError when it is in use (or when
-    the filesystem has no locks); None where the platform has none."""
+    that was killed from one in use. Raises OSError when it is in use, unless
+    it is to be waited for, and when the filesystem has no locks; None where
+    the platform has none."""
     try:
         import fcntl
     except ImportError:
         return None
     handle = os.open(directory, os.O_RDONLY)
     try:
-        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        fcntl.flock(handle, fcntl.LOCK_EX if wait else fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
         os.close(handle)
         raise
@@ -285,6 +286,22 @@ def work_directory(data_dir: Path, prefix: str) -> Iterator[Path]:
 
 
 # ------------------------------------------------------------------ the swap
+
+
+@contextmanager
+def one_swap_at_a_time(data_dir: Path) -> Iterator[None]:
+    """Two bootstraps that end together: the second waits for the renames of
+    the first, or raw/ of one would lie next to the snapshot of the other."""
+    handle = None
+    try:
+        handle = _lock(data_dir, wait=True)
+    except OSError as exc:
+        log.warning("no file lock on %s (%s)", data_dir, exc)
+    try:
+        yield
+    finally:
+        if handle is not None:
+            os.close(handle)
 
 
 def swap_in(work: Path, data_dir: Path) -> None:

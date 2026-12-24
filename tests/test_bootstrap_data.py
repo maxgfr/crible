@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tarfile
 import textwrap
+import threading
 from pathlib import Path
 
 import pandas as pd
@@ -39,8 +40,8 @@ def _parquet_bytes(**columns) -> bytes:
     return buf.getvalue()
 
 
-def _tarball(names: list[str]) -> bytes:
-    payload = _parquet_bytes()
+def _tarball(names: list[str], **columns) -> bytes:
+    payload = _parquet_bytes(**columns)
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w:gz") as archive:
         for name in names:
@@ -519,6 +520,39 @@ def test_bootstrap_refuses_what_was_imported_during_the_download(tmp_path) -> No
     with pytest.raises(BootstrapError, match="already contains a dataset .* --force"):
         bootstrap_data(tmp_path / "data", repo=REPO, http=http)
     assert _content(tmp_path / "data") == {"prices/stooq.parquet": b"imported"}
+
+
+def test_two_bootstraps_at_once_do_not_mix_their_datasets(tmp_path, monkeypatch) -> None:
+    """The second one ran from end to end between two renames of the first,
+    which went on: raw/ of one lay next to the snapshot of the other, and both
+    had said that they succeeded."""
+    pytest.importorskip("fcntl")
+    data_dir = tmp_path / "data"
+    other = STATEMENT.format("OTHER")
+    names = ["data/universe.parquet", "data/snapshot/snapshot.parquet", "data/" + other]
+    http = _release(_tarball(names, symbol=["OTHER"], period=["2025-09-30"]))
+    second = threading.Thread(target=lambda: bootstrap_data(data_dir, repo=REPO, http=http, force=True))
+    rename = os.rename
+    begun = []
+
+    def interleaved(source, target):
+        rename(source, target)
+        if not begun:
+            begun.append(target)
+            second.start()
+            second.join(timeout=3)  # over by then, unless it waits for its turn
+
+    monkeypatch.setattr("os.rename", interleaved)
+    bootstrap_data(data_dir, repo=REPO, http=_release(), force=True)
+    second.join(timeout=30)
+    assert not second.is_alive()
+    symbols = {
+        pd.read_parquet(data_dir / name)["symbol"].item()
+        for name in ("universe.parquet", "snapshot/snapshot.parquet")
+    }
+    symbols |= {f.parent.name.removeprefix("symbol=") for f in data_dir.glob("raw/*/*/*.parquet")}
+    assert symbols == {"OTHER"}  # the last to have its turn, whole
+    assert _staged(data_dir) == []
 
 
 def test_bootstrap_starts_in_a_directory_that_holds_no_data(tmp_path) -> None:
