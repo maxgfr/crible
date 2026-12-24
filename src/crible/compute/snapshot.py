@@ -179,8 +179,9 @@ def _resolve_price(
 
     The crawled daily bars and the imported dump quote (prices-latest.parquet)
     compete on as-of — a same-day TradingView close must not lose to
-    yesterday's crawled bar — and the momentum features come from the SAME
-    source as the price, so return_6m and the close share a date. The current
+    yesterday's crawled bar. The momentum features come from the source whose
+    OWN are the fresher: the dump's keep their date (``momentum_asof``) when a
+    quote-only source refreshes the close over them. The current
     price applies to the LATEST fiscal period only: older periods keep NaN
     rather than pretending historical prices."""
     crawled = latest_close(frames)
@@ -190,10 +191,16 @@ def _resolve_price(
     close = price_quote if use_quote else crawled
     if close is None:
         return None, None, _fill_features(bar_features, quote_features)
-    primary, secondary = (quote_features, bar_features) if use_quote else (bar_features, quote_features)
-    other = crawled if use_quote else price_quote
-    other_asof = other[1] if other is not None else None
-    if other_asof is not None and _days_between(str(close[1]), str(other_asof)) <= FEATURE_FILL_DAYS:
+    bars_asof = str(crawled[1]) if crawled is not None else None
+    dated = quote_features.get("momentum_asof")
+    quote_asof = str(dated if pd.notna(dated) else price_quote[1]) if price_quote is not None else None
+    from_quote = quote_asof is not None and (bars_asof is None or quote_asof > bars_asof)
+    primary, secondary = (quote_features, bar_features) if from_quote else (bar_features, quote_features)
+    if (
+        bars_asof is not None
+        and quote_asof is not None
+        and _days_between(bars_asof, quote_asof) <= FEATURE_FILL_DAYS
+    ):
         features = _fill_features(
             {col: primary.get(col, float("nan")) for col in MOMENTUM_COLUMNS}, secondary
         )
@@ -746,6 +753,7 @@ def _price_quotes(data_dir: Path | str) -> dict[str, dict]:
         quotes[str(row.symbol)] = {
             "close": float(row.close),
             "price_asof": str(row.price_asof),
+            "momentum_asof": row.momentum_asof,
             **{col: _num(getattr(row, col, None)) for col in MOMENTUM_COLUMNS},
         }
     return quotes
@@ -1099,7 +1107,8 @@ BASE_REFERENCE_NAME = "base-reference.parquet"
 # 19: values only — an audited year that closed in early January is the one before
 # 20: values only — a filing that only gives share counts is not one in dollars
 # 21: values only — a split counted once when one share count is audited, one not
-ENGINE_SCHEMA_VERSION = 21
+# 22: values only — momentum from the fresher of the bars and the dump's features
+ENGINE_SCHEMA_VERSION = 22
 
 
 def publish_incremental(
@@ -1139,12 +1148,12 @@ def publish_incremental(
 
 def _quote_fingerprints(data_dir: Path) -> pd.DataFrame:
     """symbol → a hash of the price-distillate fields a base row bakes in
-    (close, as-of, momentum features) — never the import stamp, which moves
+    (close, as-of, momentum features and their date) — never the import stamp, which moves
     on every row at each import."""
     from crible.ingest.price_import import load_prices_latest
 
     table = load_prices_latest(data_dir)
-    columns = [c for c in ("close", "price_asof", *MOMENTUM_COLUMNS) if c in table.columns]
+    columns = [c for c in ("close", "price_asof", "momentum_asof", *MOMENTUM_COLUMNS) if c in table.columns]
     if table.empty:
         return pd.DataFrame({"symbol": pd.Series(dtype=str), "fingerprint": pd.Series(dtype="uint64")})
     hashed = pd.util.hash_pandas_object(table[columns].astype(str), index=False)

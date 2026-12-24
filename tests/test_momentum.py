@@ -132,3 +132,51 @@ def test_snapshot_momentum_comes_from_the_same_source_as_the_price() -> None:
     ).iloc[-1]
     assert older_dump["price_asof"] == "2025-10-27"
     assert older_dump["return_6m"] > 0  # rising bars, not the dump's -0.25
+
+
+def test_old_dump_features_do_not_replace_the_fresher_bars(tmp_path) -> None:
+    """A TradingView close refreshes the quote and leaves the momentum of the
+    last dump under its own date: January's +150 % was published next to an
+    August price while the crawled bars of the day before said -10 %."""
+    from crible.compute.snapshot import build_snapshot
+    from crible.ingest.price_import import prices_latest_path
+    from crible.ingest.raw import write_raw_statement
+
+    dates = pd.bdate_range("2025-07-01", "2026-08-03")
+    closes = [100.0] * (len(dates) - 1) + [90.0]
+
+    def write(statement_type: str, freq: str, frame: pd.DataFrame) -> None:
+        write_raw_statement(
+            tmp_path,
+            symbol="M.PA",
+            provider="yfinance",
+            statement_type=statement_type,
+            freq=freq,
+            frame=frame,
+            fetched_at=1.0,
+        )
+
+    write("income", "annual", pd.DataFrame({"period": ["2025-12-31"], "NetIncome": [5.0]}))
+    write("prices", "daily", pd.DataFrame({"Date": dates.strftime("%Y-%m-%d"), "Close": closes}))
+    path = prices_latest_path(tmp_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    pd.DataFrame(
+        {
+            "symbol": ["M.PA"],
+            "close": [91.0],
+            "price_asof": ["2026-08-04"],
+            "source": ["tradingview"],
+            "imported_at": [1.0],
+            "return_6m": [1.5],
+            "return_12_1": [2.0],
+            "high_52w_proximity": [1.0],
+            "volatility_1y": [0.9],
+            "momentum_source": ["stooq"],
+            "momentum_asof": ["2026-01-02"],
+            "momentum_imported_at": [1.0],
+        }
+    ).to_parquet(path, index=False)
+    row = build_snapshot(tmp_path).iloc[-1]
+    assert row["price_asof"] == "2026-08-04"
+    assert row["return_6m"] == pytest.approx(-0.10)
+    assert row["high_52w_proximity"] == pytest.approx(0.90)
