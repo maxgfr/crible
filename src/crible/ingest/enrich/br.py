@@ -116,7 +116,6 @@ def run_cvm(
         fetched_years.append(year)
     outcome["years"] = fetched_years
 
-    fetched_at = time.time()
     written = 0  # the limit counts real writes: unchanged listings must not eat it forever
     for symbol, cnpj in sorted(mapping.items()):
         if written >= limit:
@@ -131,7 +130,7 @@ def run_cvm(
                 symbol=symbol,
                 provider_id="cvm",
                 frames=frames,
-                fetched_at=fetched_at,
+                fetched_at=time.time(),  # per listing: see run_edgar_bulk
                 skip_identical=True,
             )
         )

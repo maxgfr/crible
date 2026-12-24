@@ -213,7 +213,6 @@ def import_defeatbeta_fundamentals(
         keep = set(sorted(long["symbol"].unique())[:limit])
         long = long[long["symbol"].isin(keep)]
 
-    now = time.time()
     written: set[str] = set()
     for (symbol, finance_type, period_type), part in long.groupby(
         ["symbol", "finance_type", "period_type"], sort=False
@@ -235,7 +234,7 @@ def import_defeatbeta_fundamentals(
             statement_type=statement_type,
             freq=str(period_type),
             frame=frame,
-            fetched_at=now,
+            fetched_at=time.time(),  # per listing: see run_edgar_bulk
             skip_identical=True,
         )
         written.add(str(symbol))

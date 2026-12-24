@@ -266,7 +266,6 @@ def run_edgar_bulk(
                 return outcome
 
         by_cik = symbols_by_cik(resolved)
-        fetched_at = time.time()
         for cik, facts in iter_bulk_companyfacts(archive, set(by_cik)):
             if out_of_time():
                 outcome["stopped"] = "budget"
@@ -276,6 +275,9 @@ def run_edgar_bulk(
                 continue
             # every share class of the issuer (GOOG/GOOGL, BRK-A/BRK-B)
             for symbol in by_cik[cik]:
+                # stamped as it is written: a compute may start while this loop runs, and
+                # what carries an older stamp than its start is never rebuilt
+                fetched_at = time.time()
                 for (statement_type, freq), frame in frames.items():
                     # skip_identical: the nightly bulk re-reads EVERY issuer — an
                     # unchanged one must not get a fresh stamp (it would mark all
@@ -399,7 +401,6 @@ def run_fsds(
             outcome["quarters"].append(f"{year}q{quarter} ({count})")
             if limit is not None and outcome["enriched"] >= limit:
                 break
-        fetched_at = time.time()
         for cik, frames in accumulated.items():
             for symbol in by_cik[cik]:
                 # this run's quarters win the figures they have; the raw layer keeps
@@ -410,7 +411,7 @@ def run_fsds(
                     symbol=symbol,
                     provider_id="edgar-fsds",
                     frames={key: _by_period(frame) for key, frame in merged.items()},
-                    fetched_at=fetched_at,
+                    fetched_at=time.time(),  # per listing: see run_edgar_bulk
                     skip_identical=True,
                 )
         log.info("fsds: enriched %d issuer-quarters across %s", outcome["enriched"], outcome["quarters"])

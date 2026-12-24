@@ -67,7 +67,6 @@ def run_companies_house(
     accumulated: dict[str, dict] = {}
     for number, frames in iter_accounts(result.path, set(by_number)):
         accumulated[number] = merge_filings(accumulated[number], frames) if number in accumulated else frames
-    fetched_at = time.time()
     for number, frames in accumulated.items():
         symbol = by_number[number]
         # the product is monthly: filings that left it stay in the raw layer
@@ -79,7 +78,7 @@ def run_companies_house(
             frames={
                 k: f.sort_values("period", kind="stable").reset_index(drop=True) for k, f in merged.items()
             },
-            fetched_at=fetched_at,
+            fetched_at=time.time(),  # per listing: see run_edgar_bulk
             skip_identical=True,
         )
         outcome["enriched"] += 1

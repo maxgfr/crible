@@ -68,7 +68,6 @@ def run_twse(limit: int = 0, http=None, time_budget_seconds: float | None = None
     outcome["unmatched"] = len(reported - set(by_code))
     update_heartbeat(twse_resolved=len(codes), twse_unmatched=outcome["unmatched"])
 
-    fetched_at = time.time()
     written = 0  # the limit counts real writes: unchanged codes must not eat it forever
     for code in codes:
         if written >= limit:
@@ -93,7 +92,7 @@ def run_twse(limit: int = 0, http=None, time_budget_seconds: float | None = None
                 symbol=symbol,
                 provider_id="twse",
                 frames=merged,
-                fetched_at=fetched_at,
+                fetched_at=time.time(),  # per listing: see run_edgar_bulk
                 skip_identical=True,
             )
         )
