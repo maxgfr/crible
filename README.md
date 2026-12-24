@@ -7,6 +7,8 @@
 
 **The fundamental stock screener that runs on your own machine — zero API keys, zero subscription, forever.**
 
+[![Demo: 43,000 stocks filtered down to 77 profitable French companies with little debt, then one opened to read its scores and accounts](docs/img/demo.webp)](https://crible.maxgfr.fr/)
+
 **[Open the screener →](https://crible.maxgfr.fr/)** — the real screener running entirely in your browser (DuckDB-WASM, open data, no backend).
 
 Screen a worldwide universe of ~150k equities (Europe-depth priority) on real fundamentals —
@@ -14,8 +16,9 @@ Piotroski F, Altman Z, Ohlson O, Zmijewski, Beneish M, Montier C, Greenblatt mag
 Graham number / NCAV and 150+ transparent ratios — with every number traceable back to its
 source. No account, no data vendor, no monthly bill. `docker compose up` and it's yours.
 
-![crible screener](docs/img/screener-dark.png)
-<details><summary>More screens (status, providers, light theme)</summary>
+<details><summary>More screens (screener, status, providers, light theme)</summary>
+
+![screener](docs/img/screener-dark.png)
 
 ![status](docs/img/status-dark.png)
 ![providers](docs/img/providers-dark.png)
