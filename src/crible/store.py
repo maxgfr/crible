@@ -19,6 +19,18 @@ EXPORT_LIMIT = MAX_LIMIT = 10_000
 MAX_OFFSET = 10_000_000
 
 
+def spreadsheet_safe(rows: pd.DataFrame) -> pd.DataFrame:
+    """For a CSV file: company names are third-party text, a leading = + - @
+    would run as a formula in a spreadsheet. The export of the static site
+    writes the same cells (csvCell in static-client.ts); numbers stay numbers."""
+
+    def cell(value):
+        return f"'{value}" if isinstance(value, str) and value[:1] in ("=", "+", "-", "@") else value
+
+    texts = [c for c in rows.columns if not pd.api.types.is_numeric_dtype(rows[c])]
+    return rows.assign(**{c: rows[c].map(cell) for c in texts})
+
+
 def _compile_where(query: str, whitelist: set[str], types: dict[str, str] | None = None) -> tuple[str, list]:
     """A blank query means "no filter" — the full snapshot. The DSL grammar
     itself still rejects empty input (golden-locked with the TS port)."""

@@ -181,7 +181,7 @@ def export(
         _fail(str(exc))
     except DslError as exc:
         _fail(f"invalid query: {exc}")
-    rows.to_csv(out, index=False)
+    store.spreadsheet_safe(rows).to_csv(out, index=False)
     typer.echo(f"wrote {len(rows)} of {total} rows to {out}")
     if total > len(rows):
         typer.secho(

@@ -295,3 +295,26 @@ def test_fr006_truncated_export_says_so(client, monkeypatch) -> None:
     assert len(response.text.strip().splitlines()) == 3  # header + 2 rows
     full = client.get("/api/screen.csv", params={"query": "piotroski_f >= 9"})
     assert "X-Crible-Truncated" not in full.headers
+
+
+def test_fr006_csv_exports_hold_no_formula(tmp_path, monkeypatch) -> None:
+    """Company names are third-party text: `=…` ran in the spreadsheet that
+    opened the export, which the static site already prevented."""
+    from typer.testing import CliRunner
+
+    from crible.cli import app
+
+    monkeypatch.setenv("CRIBLE_DATA_DIR", str(tmp_path))
+    names = ['=HYPERLINK("http://x")', "+A", "-B", "@C", "Plain", None]
+    snapshot = pd.DataFrame(
+        {"symbol": list("ABCDEF"), "period": ["2025"] * 6, "name": names, "x": [-1.5, 2, 3, 4, 5, None]}
+    )
+    publish_snapshot(snapshot, tmp_path)
+    response = TestClient(create_app()).get(
+        "/api/screen.csv", params={"query": "", "columns": "symbol,name,x"}
+    )
+    expected = 'symbol,name,x\nA,"\'=HYPERLINK(""http://x"")",-1.5\nB,\'+A,2.0\nC,\'-B,3.0\nD,\'@C,4.0\n'
+    assert response.text == expected + "E,Plain,5.0\nF,,\n"
+    done = CliRunner().invoke(app, ["export", "--out", str(tmp_path / "out.csv")])
+    assert done.exit_code == 0, done.output
+    assert pd.read_csv(tmp_path / "out.csv")["name"].tolist()[:4] == ["'" + name for name in names[:4]]

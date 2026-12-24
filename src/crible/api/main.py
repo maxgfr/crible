@@ -88,7 +88,7 @@ def create_app() -> FastAPI:
                 raise HTTPException(status_code=422, detail="no requested column exists")
             rows = rows[keep]
         buffer = io.StringIO()
-        rows.to_csv(buffer, index=False)
+        store.spreadsheet_safe(rows).to_csv(buffer, index=False)
         buffer.seek(0)
         headers = {"Content-Disposition": 'attachment; filename="crible-screen.csv"'}
         if total > len(rows):
