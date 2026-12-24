@@ -668,6 +668,32 @@ def test_a_bootstrap_killed_while_it_puts_the_dataset_back(tmp_path, monkeypatch
     assert _content(data_dir) == before
 
 
+def test_a_dataset_that_was_put_back_survives_a_stop_during_the_clean_up(tmp_path, monkeypatch) -> None:
+    """The way back was over, and the work directory still said « swap » while
+    it was deleted: stopped there, the next command took the old raw/ for the
+    new one, and deleted it."""
+    from crible import dataset
+
+    data_dir = tmp_path / "data"
+    before = _own_dataset(data_dir)
+    with monkeypatch.context() as patched:
+        _failing_rename(patched, lambda number: number >= 5)
+        with pytest.raises(BootstrapError, match="puts it back"):
+            bootstrap_data(data_dir, repo=REPO, http=_release(), force=True)
+
+    def stopped(work):
+        shutil.rmtree(work / dataset.NEW / "raw")
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patched:
+        patched.setattr(dataset, "_discard", stopped)
+        with pytest.raises(KeyboardInterrupt):
+            dataset.finish_interrupted(data_dir, ".crible-bootstrap-")
+    dataset.finish_interrupted(data_dir, ".crible-bootstrap-")
+    left = _content(data_dir)
+    assert {name: left.get(name) for name in before} == before
+
+
 @pytest.mark.skipif(not hasattr(signal, "SIGKILL"), reason="POSIX signals")
 @pytest.mark.parametrize("call", range(1, RENAMES + 1))
 def test_a_bootstrap_killed_at_any_rename_is_finished_by_the_next_command(

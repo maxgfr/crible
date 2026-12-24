@@ -419,6 +419,9 @@ def finish_interrupted(data_dir: Path, prefix: str) -> bool:
             log.info("finished the change of dataset an interrupted bootstrap had started in %s", data_dir)
         else:
             _back(work, data_dir, names, retired)
+            # written before anything is deleted: stopped in the middle of that,
+            # the next command would take what was put back for the new dataset
+            _mark(work, "prepare")
             log.info("put back the dataset a failed bootstrap had started to replace in %s", data_dir)
         _discard(work)
         finished = True
