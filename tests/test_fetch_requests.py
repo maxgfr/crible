@@ -27,6 +27,25 @@ def test_request_roundtrip_is_idempotent_and_ordered(tmp_path) -> None:
     assert not (tmp_path / "fetch-requests" / "BRK_B.req").exists()
 
 
+def test_two_requests_for_one_symbol_at_once_both_succeed(tmp_path, monkeypatch) -> None:
+    """They wrote one temporary file: the second renamed it away, and the
+    first failed on a file that was not there any more (a 500)."""
+    from pathlib import Path
+
+    rename, second = Path.rename, []
+
+    def interleaved(self, target):
+        if not second:
+            second.append("begun")
+            second.append(request_fetch(tmp_path, "AAPL"))
+        return rename(self, target)
+
+    monkeypatch.setattr(Path, "rename", interleaved)
+    assert request_fetch(tmp_path, "AAPL") and second == ["begun", True]
+    assert pending_requests(tmp_path) == ["AAPL"]
+    assert [p.name for p in (tmp_path / "fetch-requests").iterdir()] == ["AAPL.req"]
+
+
 def test_request_queue_is_capped(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr("crible.ingest.requests.MAX_PENDING", 2)
     assert request_fetch(tmp_path, "A") and request_fetch(tmp_path, "B")

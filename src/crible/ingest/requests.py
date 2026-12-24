@@ -11,6 +11,7 @@ file per symbol) and capped so the queue cannot be flooded.
 from __future__ import annotations
 
 import time
+import uuid
 from pathlib import Path
 
 REQUESTS_DIR = "fetch-requests"
@@ -37,7 +38,8 @@ def request_fetch(data_dir: Path | str, symbol: str) -> bool:
     path = directory / f"{safe}.req"
     if not path.exists() and len(_request_files(directory)) >= MAX_PENDING:
         return False
-    tmp = directory / f".tmp-{safe}.req"
+    # a name of its own: another request for the symbol can be writing too
+    tmp = directory / f".tmp-{safe}-{uuid.uuid4().hex}.req"
     tmp.write_text(f"{symbol}\n{time.time()}")
     tmp.rename(path)  # atomic on POSIX
     return True
