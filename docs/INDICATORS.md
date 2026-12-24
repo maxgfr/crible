@@ -715,7 +715,9 @@ recompute ships them):
   EUR, BREN.JK files in USD and quotes in IDR) the price is converted before any multiple, with
   the ECB cross rate; a minor-unit quote (GBp/GBX pence, ZAc, ILA) is always taken to its major
   unit. No rate → the price-based columns are `NaN` (`reporting_currency` records the currency
-  used). Listings crawled before this change carry no currency until their next crawl.
+  used). A listing whose own sources give no currency takes the one of another listing holding the
+  same filing, figure for figure (Sandvik in Stuttgart: kronor, as in Stockholm). Without one, a
+  listing quoted in another currency than its company's country gets no price-based column.
 - **TTM**: the source (audited 10-Q or scraped) whose last quarter is the most recent wins; once
   the annual report is out, the fiscal year replaces an older window (a 10-K has no separate
   fourth quarter); a window ending more than 200 days before the price date is dropped.

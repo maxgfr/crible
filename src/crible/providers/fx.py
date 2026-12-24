@@ -109,6 +109,49 @@ def quote_currency(symbol: str, listing_currency: str | None) -> str | None:
     return listing_currency
 
 
+# the currency companies of a country file in, unless they say otherwise. Only read
+# when no source gives the statements' currency (see ``foreign_quote``).
+HOME_CURRENCIES = {
+    **dict.fromkeys(
+        (
+            "AT",
+            "BE",
+            "CY",
+            "DE",
+            "EE",
+            "ES",
+            "FI",
+            "FR",
+            "GR",
+            "IE",
+            "IT",
+            "LT",
+            "LU",
+            "LV",
+            "MT",
+            "NL",
+            "PT",
+            "SI",
+            "SK",
+        ),
+        "EUR",
+    ),
+    **{"US": "USD", "GB": "GBP", "CH": "CHF", "SE": "SEK", "DK": "DKK", "NO": "NOK", "PL": "PLN"},
+    **{"CZ": "CZK", "HU": "HUF", "TR": "TRY", "IL": "ILS", "ZA": "ZAR", "CA": "CAD", "MX": "MXN"},
+    **{"BR": "BRL", "AU": "AUD", "NZ": "NZD", "JP": "JPY", "CN": "CNY", "HK": "HKD", "TW": "TWD"},
+    **{"KR": "KRW", "IN": "INR", "SG": "SGD", "MY": "MYR", "TH": "THB", "ID": "IDR"},
+}
+
+
+def foreign_quote(quote: str | None, country: str | None) -> bool:
+    """True when a listing is quoted in another currency than its company's
+    country files in: with the statements' currency unknown, its price cannot
+    be set against them (a Japanese company quoted in euros in Stuttgart
+    looked 160 times too cheap). An unknown country or quote says nothing."""
+    home = HOME_CURRENCIES.get(country or "")
+    return bool(quote and home) and MINOR_UNITS.get(quote, (quote, 1))[0] != home
+
+
 def price_factor(quote: str | None, reporting: str | None, rates: dict[str, float] | None) -> float | None:
     """Multiplier taking a price quoted in ``quote`` into the ``reporting``
     currency the statements are in (pence → pounds, EUR → USD via the ECB

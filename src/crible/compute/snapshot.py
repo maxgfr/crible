@@ -37,7 +37,7 @@ from crible.compute.ratios import RATIO_DENYLIST, compute_ratios, price_dependen
 from crible.compute.scores import all_scores
 from crible.ingest.raw import RawInventory, iter_raw_files
 from crible.providers.audited import merge_audited
-from crible.providers.fx import load_rates, price_factor, quote_currency
+from crible.providers.fx import foreign_quote, load_rates, price_factor, quote_currency
 
 log = logging.getLogger("crible.compute.snapshot")
 
@@ -87,6 +87,7 @@ def build_symbol_snapshot(
     currency: tuple[str | None, str | None, dict | None] | None = None,
     splits: list[tuple[str, float]] | None = None,
     preferred: bool = False,
+    unpriced: bool = False,
 ) -> pd.DataFrame:
     """One symbol's rows: merged canonical fields → price → per-period blocks
     → latest-row overlays (momentum, TTM) → provenance. ±inf never leaves:
@@ -96,7 +97,9 @@ def build_symbol_snapshot(
     is expressed in the currency the statements are in before any multiple
     (pence → pounds, a EUR quote of a USD filer → USD); no rate → no price.
 
-    ``preferred``: known to be a preferred share otherwise than by its symbol."""
+    ``preferred``: known to be a preferred share otherwise than by its symbol.
+    ``unpriced``: the price is in another currency than the statements, and
+    theirs is unknown."""
     canonical, audited_fields = _merge_audited(build_canonical(frames), audited_frames, symbol)
     if canonical.empty:
         return pd.DataFrame()
@@ -112,7 +115,7 @@ def build_symbol_snapshot(
     if price is not None and price_asof and _stale_period(canonical.index[-1], price_asof):
         # a 2015 fiscal year priced at today's close is no P/E at all
         price = pd.Series(float("nan"), index=price.index)
-    if price is not None and (preferred or is_preferred(symbol)):
+    if price is not None and (unpriced or preferred or is_preferred(symbol)):
         price = pd.Series(float("nan"), index=price.index)
     reporting = currency[1] if currency else None
     if price is not None and currency:
@@ -535,6 +538,45 @@ def _listing_currencies(data_dir: Path | str) -> dict[str, str]:
     }
 
 
+def _issuer_countries(data_dir: Path | str) -> dict[str, str]:
+    """symbol → its company's country (universe.parquet), {} without it."""
+    path = Path(data_dir) / "universe.parquet"
+    if not path.exists():
+        return {}
+    import pyarrow.parquet as pq
+
+    if "country" not in pq.ParquetFile(path).schema_arrow.names:
+        return {}
+    universe = pd.read_parquet(path, columns=["symbol", "country"]).dropna()
+    return dict(zip(universe["symbol"].astype(str), universe["country"].astype(str), strict=True))
+
+
+# two listings whose rows agree on all of these hold the same filing
+FILING_KEY = ["period", "net_income", "total_assets"]
+
+
+def sibling_currencies(rows: pd.DataFrame, borrowers: set[str]) -> dict[str, str]:
+    """symbol → the statements' currency, for the listings no source gives one
+    for: the one of another listing holding the same filing, figure for figure
+    (Sandvik in Stuttgart has the kronor of Sandvik in Stockholm). Statements
+    crawled before currencies were recorded left 12,390 of 43,011 published
+    listings without one, and 5,718 of them with a price in euros over
+    earnings in kronor or yen. ``borrowers`` are the symbols whose currency was
+    itself found this way: they are looked up again and vouch for nobody."""
+    if rows.empty or not {"symbol", "reporting_currency", *FILING_KEY} <= set(rows.columns):
+        return {}
+    filed = rows[["symbol", "reporting_currency", *FILING_KEY]].dropna(subset=FILING_KEY)
+    filed = filed[(filed["net_income"] != 0) & (filed["total_assets"] != 0)]
+    seeks = filed["reporting_currency"].isna() | filed["symbol"].isin(borrowers)
+    if not seeks.any():
+        return {}
+    known = filed[~seeks].groupby(FILING_KEY)["reporting_currency"].agg(["nunique", "first"])
+    known = known.loc[known["nunique"] == 1, "first"].rename("found").reset_index()
+    found = filed.loc[seeks, ["symbol", *FILING_KEY]].merge(known, on=FILING_KEY)
+    per_symbol = found.groupby("symbol")["found"].agg(["nunique", "first"])
+    return per_symbol.loc[per_symbol["nunique"] == 1, "first"].astype(str).to_dict()
+
+
 def _crawled_quote_currency(frames: dict[tuple[str, str], pd.DataFrame]) -> str | None:
     """The currency Yahoo quotes the crawled bars in (GBp, USD…), recorded
     at crawl time — it beats the universe's listed currency, which for
@@ -817,6 +859,7 @@ def build_symbol_rows(
     should_stop: Callable[[], bool] | None = None,
     reference: dict[str, dict] | None = None,
     census: set[str] | None = None,
+    borrowed: dict[str, str] | None = None,
 ) -> pd.DataFrame:
     """The per-symbol stage: canonical fields + ratios + scores + price for each
     symbol, BEFORE the cross-sectional finalize (universe/FX/ranks). This is the
@@ -825,12 +868,15 @@ def build_symbol_rows(
     built with (``_reference_record``) — what the incremental pass compares
     with today's to know a kept row went stale. ``census`` is every symbol of
     the raw layer: a warrant is told from its company against all of them,
-    not only against the symbols rebuilt in this pass."""
+    not only against the symbols rebuilt in this pass. ``borrowed`` gives the
+    statements' currency of the listings none of their own sources does
+    (``sibling_currencies``)."""
     quotes = _price_quotes(data_dir)
     quote_currencies = _listing_currencies(data_dir)
     rates = load_rates(data_dir)
     splits = _load_splits(data_dir)
     statement_currencies = load_statement_currencies(data_dir)
+    countries = _issuer_countries(data_dir)
     # the raw layer's own symbols count as bases too: a warrant the SEC
     # directory maps to its parent's CIK (DAVEW) is not in the universe
     derivatives = derivative_listings(_universe_symbols(data_dir) | set(symbols) | (census or set()))
@@ -890,10 +936,14 @@ def build_symbol_rows(
         quote = quotes.get(symbol)
         quote_currency = _crawled_quote_currency(scraped) or quote_currencies.get(symbol)
         reporting = audited_currency or _reporting_currency(scraped) or statement_currencies.get(symbol)
+        lent = None if reporting else (borrowed or {}).get(symbol)
+        reporting = reporting or lent
+        unpriced = not reporting and foreign_quote(quote_currency, countries.get(symbol))
         record.update(
             quote_currency=quote_currency,
             reporting_currency=reporting,
-            factor=price_factor(quote_currency, reporting, rates),
+            borrowed_currency=lent,
+            factor=None if unpriced else price_factor(quote_currency, reporting, rates),
         )
         # pass the audited frames ALWAYS (not only when scraped exists): an
         # audited-only listing has empty scraped canonical, so build_symbol_snapshot
@@ -909,6 +959,7 @@ def build_symbol_rows(
             currency=(quote_currency, reporting, rates),
             splits=splits.get(symbol),
             preferred=preferred,
+            unpriced=unpriced,
         )
         if not part.empty:
             parts.append(part)
@@ -933,10 +984,11 @@ REFERENCE_COLUMNS = [
     "reporting_currency",
     "factor",
     "preferred",
+    "borrowed_currency",
 ]
-# absent from the bases written before it existed: read as « not preferred », so
-# that only the shares it concerns are rebuilt
-OPTIONAL_REFERENCE_COLUMNS = {"preferred"}
+# absent from the bases written before they existed: read as « not preferred » and
+# « its own currency », so that only the shares they concern are rebuilt
+OPTIONAL_REFERENCE_COLUMNS = {"preferred", "borrowed_currency"}
 # rates move every day: a row is rebuilt once the price factor it was built
 # with is this far from today's (rebuilding every cross-currency row nightly
 # would cost a tenth of a full build for a fraction of a percent)
@@ -966,6 +1018,7 @@ def _reference_record(
         "reporting_currency": None,
         "factor": None,
         "preferred": bool(preferred),
+        "borrowed_currency": None,
     }
 
 
@@ -1109,7 +1162,9 @@ BASE_REFERENCE_NAME = "base-reference.parquet"
 # 21: values only — a split counted once when one share count is audited, one not
 # 22: values only — momentum from the fresher of the bars and the dump's features
 # 23: values only — no TTM over a quarter counted twice
-ENGINE_SCHEMA_VERSION = 23
+# 24: values only — the statements' currency of another listing with the same
+#     filing, and no price against statements in an unknown foreign currency
+ENGINE_SCHEMA_VERSION = 24
 
 
 def publish_incremental(
@@ -1189,9 +1244,15 @@ def _incremental_rows(
     if not base_path.exists() or _cached_schema_version(data_dir) != ENGINE_SCHEMA_VERSION or stored is None:
         records: dict[str, dict] = {}
         rows = build_symbol_rows(
-            data_dir, symbols, inventory=inventory, should_stop=should_stop, reference=records, census=census
+            data_dir,
+            symbols,
+            inventory=inventory,
+            should_stop=should_stop,
+            reference=records,
+            census=census,
+            borrowed=_borrowed(stored),
         )
-        return rows, records
+        return _settle_currencies(rows, records, data_dir, inventory, should_stop, census), records
 
     watermark = _base_watermark(data_dir)
     # a refreshed price distillate changes the price_quote / return_6m baked into
@@ -1230,13 +1291,53 @@ def _incremental_rows(
     records = {symbol: record for symbol, record in stored.items() if symbol in current}
     fresh = (
         build_symbol_rows(
-            data_dir, dirty, inventory=inventory, should_stop=should_stop, reference=records, census=census
+            data_dir,
+            dirty,
+            inventory=inventory,
+            should_stop=should_stop,
+            reference=records,
+            census=census,
+            borrowed=_borrowed(stored),
         )
         if dirty
         else pd.DataFrame()
     )
     rows = pd.concat([kept, fresh], ignore_index=True) if not fresh.empty else kept.reset_index(drop=True)
-    return rows, records
+    return _settle_currencies(rows, records, data_dir, inventory, should_stop, census), records
+
+
+def _borrowed(records: dict[str, dict] | None) -> dict[str, str]:
+    return {s: r["borrowed_currency"] for s, r in (records or {}).items() if r.get("borrowed_currency")}
+
+
+def _settle_currencies(
+    rows: pd.DataFrame,
+    records: dict[str, dict],
+    data_dir: Path,
+    inventory: RawInventory,
+    should_stop: Callable[[], bool] | None,
+    census: set[str],
+) -> pd.DataFrame:
+    """The rows, those of the listings whose statements' currency another
+    listing gives (or no longer gives) built again with it. The currency found
+    is kept in the record: the next pass starts from it."""
+    borrowed = _borrowed(records)
+    found = sibling_currencies(rows, set(borrowed))
+    moved = sorted(s for s in found.keys() | borrowed.keys() if found.get(s) != borrowed.get(s))
+    moved = [s for s in moved if s in records]
+    if not moved:
+        return rows
+    log.info("compute: %d listing(s) take the statements' currency of another one", len(moved))
+    again = build_symbol_rows(
+        data_dir,
+        moved,
+        inventory=inventory,
+        should_stop=should_stop,
+        reference=records,
+        census=census,
+        borrowed=found,
+    )
+    return pd.concat([rows[~rows["symbol"].isin(moved)], again], ignore_index=True)
 
 
 def _snapshot_stale(data_dir: Path) -> bool:

@@ -394,3 +394,50 @@ def test_an_undated_bar_never_becomes_the_price() -> None:
     assert latest_close({("prices", "daily"): bars}) == (20.0, "2026-06-02")
     undated = pd.DataFrame({"Date": [None, None], "Close": [10.0, 11.0]})
     assert latest_close({("prices", "daily"): undated}) is None
+
+
+def test_a_listing_takes_the_statement_currency_of_its_twin(tmp_path, rebuilt) -> None:
+    """Sandvik in Stuttgart: statements crawled before currencies were
+    recorded, quoted in euros over kronor — a P/E of 2.7 on top of the cheap
+    screens. Stockholm holds the same filing and says it is in kronor."""
+    _company(tmp_path, "SAND.ST", currency="SEK", close=550.0)
+    _company(tmp_path, "SVKB.SG", currency=None, close=50.0)
+    _universe(tmp_path, {"SAND.ST": "SEK", "SVKB.SG": "EUR"})
+    _rates(tmp_path, {"SEK": 11.0})
+    first = snap.publish_incremental(tmp_path)
+    row = _latest(first, "SVKB.SG")
+    assert row["reporting_currency"] == "SEK"
+    assert row["market_cap"] == pytest.approx(50.0 * 11 * 10)
+    assert row["price_to_earnings_ratio"] == pytest.approx(
+        _latest(first, "SAND.ST")["price_to_earnings_ratio"]
+    )
+
+    rebuilt.clear()
+    assert snap.publish_incremental(tmp_path) is None  # settled
+    # a new price builds it once: the currency is remembered
+    write_raw_statement(
+        tmp_path,
+        symbol="SVKB.SG",
+        provider="yfinance",
+        statement_type="prices",
+        freq="daily",
+        frame=pd.DataFrame({"Date": ["2026-03-03", "2026-03-04"], "Close": [60.0, 60.0]}),
+        fetched_at=time.time(),
+    )
+    second = snap.publish_incremental(tmp_path)
+    assert rebuilt == [["SVKB.SG"]]
+    assert _latest(second, "SVKB.SG")["market_cap"] == pytest.approx(60.0 * 11 * 10)
+
+
+def test_a_listing_with_no_twin_is_not_priced_against_a_foreign_currency(tmp_path) -> None:
+    """A Japanese company quoted in euros whose statements say no currency:
+    no multiple, rather than one 160 times too low. Quoted at home it keeps it."""
+    _company(tmp_path, "JPN.SG", currency=None)
+    _company(tmp_path, "HOME.T", currency=None, close=70.0)
+    pd.DataFrame(
+        {"symbol": ["JPN.SG", "HOME.T"], "currency": ["EUR", "JPY"], "country": ["JP", "JP"]}
+    ).to_parquet(tmp_path / "universe.parquet")
+    _rates(tmp_path, {"JPY": 160.0})
+    first = snap.publish_incremental(tmp_path)
+    assert pd.isna(_latest(first, "JPN.SG")["market_cap"])
+    assert _latest(first, "HOME.T")["market_cap"] == pytest.approx(700.0)

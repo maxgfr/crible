@@ -24,6 +24,10 @@ const CATALOG: Record<string, CatalogEntry> = {
   period: { label: "Fiscal period", group: "Identity" },
   // headline fundamentals (canonical fields)
   revenue: { label: "Revenue", group: "Fundamentals" },
+  revenue_eur: { label: "Revenue (EUR)", group: "Fundamentals" },
+  net_income_eur: { label: "Net income (EUR)", group: "Fundamentals" },
+  total_assets_eur: { label: "Total assets (EUR)", group: "Fundamentals" },
+  total_equity_eur: { label: "Total equity (EUR)", group: "Fundamentals" },
   gross_profit: { label: "Gross profit", group: "Fundamentals" },
   operating_income: { label: "Operating income", group: "Fundamentals" },
   net_income: { label: "Net income", group: "Fundamentals" },
@@ -39,6 +43,8 @@ const CATALOG: Record<string, CatalogEntry> = {
   ttm_free_cash_flow: { label: "FCF (TTM)", group: "Fundamentals" },
   // valuation (column names verified against the published snapshot schema)
   market_cap: { label: "Market cap", group: "Valuation" },
+  // the amounts above are in each company's own currency: these compare across countries
+  cap_eur: { label: "Market cap (EUR)", group: "Valuation" },
   price_to_earnings_ratio: { label: "P/E", group: "Valuation" },
   price_to_book_ratio: { label: "P/B", group: "Valuation" },
   price_to_cash_flow_ratio: { label: "P/CF", group: "Valuation" },
@@ -163,7 +169,7 @@ export interface StarterFilter {
 }
 
 export const STARTER_FILTERS: StarterFilter[] = [
-  { field: "market_cap", op: ">=", value: "1000000000" },
+  { field: "cap_eur", op: ">=", value: "1000000000" },
   { field: "price_to_earnings_ratio", op: "<=", value: "15" },
   { field: "price_to_book_ratio", op: "<=", value: "1.5" },
   { field: "weighted_dividend_yield", op: ">=", value: "0.03" },

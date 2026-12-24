@@ -90,6 +90,15 @@ describe("new scores — field catalog", () => {
   });
 });
 
+describe("sizes across countries", () => {
+  it("filters on the market cap in euros, not on yen and dollars alike", () => {
+    const fields = STARTER_FILTERS.map((f) => f.field);
+    expect(fields).toContain("cap_eur");
+    expect(fields).not.toContain("market_cap");
+    expect(fieldLabel("cap_eur")).toBe("Market cap (EUR)");
+  });
+});
+
 describe("new scores — drawer breakdown", () => {
   it("unfolds every new score and renders the value section", async () => {
     const { CompanyDrawer } = await import("../components/CompanyDrawer");
