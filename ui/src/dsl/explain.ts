@@ -2,7 +2,7 @@
 // so the empty state can count survivors per clause. The serializer mirrors
 // the parser exactly — never a second grammar.
 
-import { type AstNode, parse, quote } from "./parser";
+import { type AstNode, MAX_DEPTH, parse, quote } from "./parser";
 
 function literal(value: number | string): string {
   if (typeof value === "string") return quote(value);
@@ -13,20 +13,24 @@ function literal(value: number | string): string {
 }
 
 /** An operand of AND or OR: a nested group keeps its parentheses. */
-function operandDsl(node: AstNode): string {
-  return node.type === "bool" ? `(${toDsl(node)})` : toDsl(node);
+function operandDsl(node: AstNode, depth = 0): string {
+  return node.type === "bool" ? `(${toDsl(node, depth + 1)})` : toDsl(node, depth);
 }
 
-export function toDsl(node: AstNode): string {
+/** `depth`: the levels of NOT and parentheses around the node. The text has no
+ *  more of them than the query had, or the parser could refuse it. */
+export function toDsl(node: AstNode, depth = 0): string {
   switch (node.type) {
     case "comparison":
       return `${node.field} ${node.op} ${literal(node.value)}`;
     case "in":
       return `${node.field} IN (${node.values.map(literal).join(", ")})`;
     case "not":
-      return `NOT (${toDsl(node.operand)})`;
+      if (node.operand.type === "not") return `NOT ${toDsl(node.operand, depth + 1)}`;
+      if (node.operand.type !== "bool" && depth + 2 > MAX_DEPTH) return `NOT ${toDsl(node.operand)}`;
+      return `NOT (${toDsl(node.operand, depth + 2)})`;
     case "bool":
-      return node.operands.map(operandDsl).join(` ${node.op} `);
+      return node.operands.map((operand) => operandDsl(operand, depth)).join(` ${node.op} `);
   }
 }
 
@@ -35,7 +39,7 @@ export function toDsl(node: AstNode): string {
 export function topLevelClauses(query: string): string[] {
   try {
     const ast = parse(query);
-    if (ast.type === "bool" && ast.op === "AND") return ast.operands.map(operandDsl);
+    if (ast.type === "bool" && ast.op === "AND") return ast.operands.map((operand) => operandDsl(operand));
   } catch {
     // an unparsable query already shows its own error elsewhere
   }

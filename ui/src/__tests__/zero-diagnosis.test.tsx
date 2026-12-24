@@ -50,6 +50,18 @@ test("every serialised clause parses back to the condition it came from", () => 
   expect(clauses.map((clause) => shape(parse(clause)))).toEqual(ast.operands.map(shape));
 });
 
+test("a serialised clause never nests deeper than the query it came from", () => {
+  // parentheses around every NOT doubled the depth: past 32 levels the parser
+  // refused the clause, and the diagnosis vanished
+  const deep = "NOT ".repeat(32) + "revenue > 0";
+  const open = "(".repeat(31);
+  const nested = `${open}NOT revenue > 0${" OR revenue > 1 AND revenue > 2)".repeat(31)}`;
+  for (const clause of [deep, "NOT ".repeat(17) + "(revenue > 0 OR revenue < 1)", nested]) {
+    const [first] = topLevelClauses(`${clause} AND altman_z > 1`);
+    expect(topLevelClauses(`${first} AND altman_z > 1`)[0]).toBe(first);
+  }
+});
+
 test("topLevelClauses splits only top-level ANDs", () => {
   expect(topLevelClauses("piotroski_f >= 7 AND altman_z > 2.99 AND montier_c <= 1")).toEqual([
     "piotroski_f >= 7",
