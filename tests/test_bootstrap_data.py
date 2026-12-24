@@ -763,6 +763,36 @@ def test_a_bootstrap_killed_at_any_rename_is_finished_by_the_next_command(
     assert _is_the_release(data_dir)
 
 
+def test_a_bootstrap_stopped_after_it_gave_a_file_back_is_finished(tmp_path, monkeypatch) -> None:
+    """The new dataset has no prices and the user's prices/notes.txt was back
+    in place: every later command took that prices/ for one written since, and
+    refused to go on."""
+    pytest.importorskip("fcntl")
+    from crible import dataset
+
+    data_dir = tmp_path / "data"
+    _own_dataset(data_dir)
+    (data_dir / "prices/notes.txt").write_bytes(b"mine")
+    mark = dataset._mark
+
+    def stopped(work, step, **fields):
+        if step == "done":
+            raise KeyboardInterrupt
+        mark(work, step, **fields)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(dataset, "_mark", stopped)
+        with pytest.raises(KeyboardInterrupt):
+            bootstrap_data(data_dir, repo=REPO, http=_release(), force=True)
+    assert (data_dir / "prices/notes.txt").exists()
+
+    monkeypatch.setenv("CRIBLE_DATA_DIR", str(data_dir))
+    result = CliRunner().invoke(app, ["presets"])
+    assert result.exit_code == 0 and "was written after" not in result.output
+    assert _is_the_release(data_dir)
+    assert (data_dir / "prices/notes.txt").read_bytes() == b"mine"
+
+
 def test_a_store_written_after_an_interrupted_bootstrap_is_not_overwritten(tmp_path, monkeypatch) -> None:
     """An older crible, or the user, filled the gap: nobody can tell which of
     the two is wanted."""

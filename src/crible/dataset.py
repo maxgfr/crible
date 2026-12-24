@@ -326,6 +326,7 @@ def swap_in(work: Path, data_dir: Path) -> None:
         with suppress(OSError):  # else the next command finds that all is back, and tidies up
             _mark(work, "prepare")
         raise
+    _mark_placed(work, names, retired)
     try:
         _settle(work, data_dir)
     except OSError as exc:
@@ -383,6 +384,14 @@ def _free(work: Path, target: Path) -> None:
         )
 
 
+def _mark_placed(work: Path, names: list[str], retired: list[str]) -> None:
+    """Every new entry is in place. Stopped after this, the next command goes
+    on with _settle(): a file given back can have made again a store the new
+    dataset does not have, which _forward() would take for one written since."""
+    with suppress(OSError):  # no room to write it: the next command sees for itself
+        _mark(work, "swap", names=names, retired=retired, placed=True)
+
+
 def _settle(work: Path, data_dir: Path) -> None:
     """The new dataset is in place. What crible did not write goes back where
     it was, the rest of the previous one leaves with the work directory."""
@@ -416,7 +425,9 @@ def finish_interrupted(data_dir: Path, prefix: str) -> bool:
             continue
         names, retired = list(state.get("names") or ()), list(state.get("retired") or ())
         if (work / WANTED).exists():
-            _forward(work, data_dir, names, retired)
+            if not state.get("placed"):
+                _forward(work, data_dir, names, retired)
+                _mark_placed(work, names, retired)
             _settle(work, data_dir)
             log.info("finished the change of dataset an interrupted bootstrap had started in %s", data_dir)
         else:
