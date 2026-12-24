@@ -182,6 +182,7 @@ fi
 # rolling budget window (budget-state.json) is on the first one, so chained CI
 # crawls resume it instead of double-spending the hour (NFR-007).
 python3 src/crible/dataset.py data "$data_dir" >"$workdir/data-files"
+cp site-data/inventory.json "$workdir/inventory.json" 2>/dev/null || true # named by the next line
 python3 src/crible/dataset.py site site-data "$data_dir" >"$workdir/site-files"
 
 # The tarball keeps the data/... layout whatever CRIBLE_DATA_DIR is: in the
@@ -235,6 +236,15 @@ assets+=("$site_tarball" site-data/manifest.json
 while IFS= read -r file; do
   case "$file" in site-data/prices-*.parquet) assets+=("$file") ;; esac
 done <"$workdir/site-members"
+
+# packing takes minutes. An export or a compute that ended meanwhile leaves an
+# archive of one generation next to the tables of another: same check as before
+# it, on the same export
+if ! python3 src/crible/dataset.py site site-data "$data_dir" >/dev/null ||
+  ! cmp -s site-data/inventory.json "$workdir/inventory.json"; then
+  echo "refusing to release: the dataset changed while it was packed — run this again once the other command has ended" >&2
+  exit 1
+fi
 
 # a rolling release: created once, assets replaced nightly; --latest=false so
 # it never shadows the versioned application releases. Only create after a

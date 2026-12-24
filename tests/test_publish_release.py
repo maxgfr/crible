@@ -663,6 +663,26 @@ def test_an_export_of_another_dataset_is_refused(release, source) -> None:
     assert release.state["calls"] == 0
 
 
+@pytest.mark.parametrize("since", ["a compute", "an export"])
+def test_a_dataset_that_changes_while_it_is_packed_is_refused(release, since) -> None:
+    """Packing takes minutes: the archive already built was published next to
+    the tables of the command that ended meanwhile."""
+    newer = release.repo.parent / "newer"
+    shutil.copytree(release.repo, newer, symlinks=True)
+    other = Release.__new__(Release)
+    other.repo = newer
+    other.dataset("newer", restored="old")
+    copy = f"cp -Rp '{newer}/data/.' '{release.repo}/data/'"
+    if since == "an export":
+        copy += f"; cp -Rp '{newer}/site-data/.' '{release.repo}/site-data/'"
+    tar = release.repo.parent / "bin/tar"
+    tar.write_text(f'#!/bin/bash\n{shutil.which("tar")} "$@" || exit 1\n{copy}\n')
+    tar.chmod(0o755)
+    done = release.run()
+    assert done.returncode == 1 and "changed while it was packed" in done.stderr
+    assert release.generations() == OLD and "upload" not in str(release.state["log"])
+
+
 def test_a_dataset_without_a_statement_is_not_published(release) -> None:
     file = release.repo / "data" / RAW
     file.rename(file.with_name("meta-none-001766000000000.parquet"))
