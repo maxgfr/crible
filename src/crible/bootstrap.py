@@ -310,6 +310,8 @@ def _download(repo: str, http, data_dir: Path, archive: Path) -> None:
             )
         if _get_parts(repo, http, data_dir, archive):
             return
+        # the parts that did arrive are of no use, and take room of the next attempt
+        archive.unlink(missing_ok=True)
         # any other answer (a rate limit, an outage) does not say it is missing
         found = "exists" if release == 200 else f"could not be looked up (HTTP {release})"
         if delay is None:

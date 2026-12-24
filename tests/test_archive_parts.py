@@ -390,3 +390,19 @@ def test_bootstrap_checks_the_size_of_all_the_parts_before_it_downloads_one(
     with pytest.raises(BootstrapError, match="not enough disk space" if limit == "room" else "larger than"):
         bootstrap_data(tmp_path / "data", repo=REPO, http=http)
     assert not [url for url in http.calls if ".part-" in url]
+
+
+def test_the_parts_of_an_attempt_that_failed_do_not_count_as_used_space(tmp_path, monkeypatch, waits) -> None:
+    """They stayed on the disk while the room for the next attempt was looked
+    at: with just enough of it, bootstrap said that there was not."""
+    before = _parts(tmp_path / "before", RELEASE_TAR[::-1])
+    http = Assets(before, {next(iter(before)): _parts(tmp_path / "after", RELEASE_TAR)})
+    usage, data = shutil.disk_usage(tmp_path), tmp_path / "data"
+
+    def disk_usage(path):
+        used = sum(f.stat().st_size for f in data.rglob("archive.tar.gz"))
+        return usage._replace(free=int(3.6 * len(RELEASE_TAR)) - used)
+
+    monkeypatch.setattr("crible.bootstrap.shutil.disk_usage", disk_usage)
+    assert bootstrap_data(data, repo=REPO, http=http).files == 3
+    assert waits == [5]
