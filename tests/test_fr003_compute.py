@@ -1644,6 +1644,34 @@ def test_a_split_after_the_fiscal_year_end_rebases_the_price() -> None:
     assert row["market_cap"] == pytest.approx(200.0 * 25 * 10)
 
 
+@pytest.mark.parametrize("audited_column", ["BasicAverageShares", "OrdinarySharesNumber"])
+def test_a_split_counts_once_when_one_share_count_is_audited(audited_column) -> None:
+    """The filing counts the shares of before a 2:1 split, Yahoo's other count
+    already those of after it: the price went back to the old basis and met
+    the new count, and the market cap was doubled."""
+    frames = {
+        (s, "annual"): income_frame(rows, ["2023-12-31", "2024-12-31", "2025-12-31"])
+        for s, rows in IMPROVING.items()
+    }
+    fetched = pd.Timestamp("2026-07-01").timestamp()
+    for key, column in (("income", "BasicAverageShares"), ("balance", "OrdinarySharesNumber")):
+        frames[(key, "annual")][column] = [2e7, 2e7, 2e7]
+        frames[(key, "annual")]["_fetched_at"] = fetched
+    frames[("prices", "daily")] = pd.DataFrame({"Date": ["2026-07-01"], "Close": [100.0]})
+    statement = "income" if audited_column == "BasicAverageShares" else "balance"
+    audited = {
+        (statement, "annual"): income_frame(
+            {audited_column: [1e7, 1e7, 1e7]}, frames[("income", "annual")]["period"].tolist()
+        )
+    }
+    row = build_symbol_snapshot(
+        "SP", frames, computed_at=1.0, audited_frames=audited, splits=[("2026-06-02", 2.0)]
+    ).iloc[-1]
+    assert row["market_cap"] == pytest.approx(100.0 * 2e7)
+    assert row["price_to_earnings_ratio"] == pytest.approx(100.0 * 2e7 / row["net_income"], rel=1e-6)
+    assert row["net_share_issuance"] == 0.0  # every audited year is on one basis, not the last alone
+
+
 def test_one_split_dated_a_day_apart_by_two_sources_counts_once() -> None:
     """The dump dates a split on its ex-date, the crawled bars the next
     session: the exact-date de-duplication let it through twice and a 25:1

@@ -100,6 +100,7 @@ def build_symbol_snapshot(
     canonical, audited_fields = _merge_audited(build_canonical(frames), audited_frames, symbol)
     if canonical.empty:
         return pd.DataFrame()
+    canonical = _end_shares_as_filed(canonical, frames, splits or [], audited_fields)
     price_asof: str | None = None
     if price is None:
         # _resolve_price derives the bars' features itself
@@ -221,24 +222,69 @@ def _split_factor(
     after the statements' fetch — Yahoo restates counts for past splits), up
     to the price date. Sources: the crawled bars' "Stock Splits" column and
     the dump's split events."""
-    from crible.compute.canonical import period_dates
-
-    period = canonical.index[-1]
-    end = period_dates(pd.Index([period])).iloc[0]
+    end, fetched = _count_dates(canonical, frames)
     if pd.isna(end):
         return 1.0
     after = end
-    if "shares_outstanding" not in audited_fields.get(str(period), []):
-        fetched = [
-            pd.to_datetime(frame["_fetched_at"].max(), unit="s")
-            for key, frame in frames.items()
-            if key[0] in ("income", "balance")
-            and "_fetched_at" in frame.columns
-            and frame["_fetched_at"].notna().any()
-        ]
-        if fetched:
-            after = max(after, max(fetched))
+    if "shares_outstanding" not in audited_fields.get(str(canonical.index[-1]), []):
+        after = max(after, fetched)
     until = pd.to_datetime(str(price_asof)[:10], errors="coerce") if price_asof else pd.NaT
+    return _cumulative_split(frames, splits, after, until)
+
+
+def _end_shares_as_filed(
+    canonical: pd.DataFrame,
+    frames: dict[tuple[str, str], pd.DataFrame],
+    splits: list[tuple[str, float]],
+    audited_fields: dict[str, list[str]],
+) -> pd.DataFrame:
+    """Both share counts of a period on one basis. An audited average counts
+    the shares of before a split that follows the latest year, Yahoo's
+    period-end count those of after it: one price cannot meet both. The
+    period-end count goes back to the filing's basis, in every year where that
+    is what brings the two together."""
+    end, fetched = _count_dates(canonical, frames)
+    if pd.isna(end) or fetched <= end:
+        return canonical
+    ratio = _cumulative_split(frames, splits, end, fetched)
+    if ratio == 1.0:
+        return canonical
+    audited = [audited_fields.get(str(period), []) for period in canonical.index]
+    mixed = np.array(["shares_outstanding" in f and "shares_outstanding_end" not in f for f in audited])
+    average, held = (
+        canonical[field].where(canonical[field] > 0)
+        for field in ("shares_outstanding", "shares_outstanding_end")
+    )
+    closer = np.log(held / ratio / average).abs() < np.log(held / average).abs()
+    as_filed = canonical["shares_outstanding_end"].where(~(mixed & closer), held / ratio)
+    return canonical.assign(shares_outstanding_end=as_filed)
+
+
+def _count_dates(
+    canonical: pd.DataFrame, frames: dict[tuple[str, str], pd.DataFrame]
+) -> tuple[pd.Timestamp, pd.Timestamp]:
+    """The latest period's end, and when its scraped statements were fetched
+    (the end itself when no frame says)."""
+    from crible.compute.canonical import period_dates
+
+    end = period_dates(pd.Index([canonical.index[-1]])).iloc[0]
+    fetched = [
+        pd.to_datetime(frame["_fetched_at"].max(), unit="s")
+        for key, frame in frames.items()
+        if key[0] in ("income", "balance")
+        and "_fetched_at" in frame.columns
+        and frame["_fetched_at"].notna().any()
+    ]
+    return end, max(fetched, default=end)
+
+
+def _cumulative_split(
+    frames: dict[tuple[str, str], pd.DataFrame],
+    splits: list[tuple[str, float]],
+    after: pd.Timestamp,
+    until: pd.Timestamp,
+) -> float:
+    """The product of the split ratios dated in (after, until]."""
     events = list(splits)
     bars = frames.get(("prices", "daily"))
     if bars is not None and "Stock Splits" in bars.columns:
@@ -1052,7 +1098,8 @@ BASE_REFERENCE_NAME = "base-reference.parquet"
 # 18: values only — no fcf_conversion on a loss
 # 19: values only — an audited year that closed in early January is the one before
 # 20: values only — a filing that only gives share counts is not one in dollars
-ENGINE_SCHEMA_VERSION = 20
+# 21: values only — a split counted once when one share count is audited, one not
+ENGINE_SCHEMA_VERSION = 21
 
 
 def publish_incremental(
