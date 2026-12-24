@@ -301,10 +301,24 @@ def merge_filing_frames(
     (equity components only), which would shadow an older filing's FULL
     audited balance sheet for that year. Cell-wise, the newest filing wins
     each cell it actually reports (restatements applied) and older filings
-    backfill the rest."""
+    backfill the rest — in the newest filing's currency only: a filer that
+    changed its own (EUR → USD) would mix two in one history, read as one."""
+    currency = next(
+        (
+            str(known.iloc[-1])
+            for frames in frame_dicts
+            for frame in frames.values()
+            if "_currency" in frame.columns and len(known := frame["_currency"].dropna())
+        ),
+        None,
+    )
     out: dict[tuple[str, str], pd.DataFrame] = {}
     for frames in frame_dicts:
         for key, frame in frames.items():
+            if currency is not None and "_currency" in frame.columns:
+                frame = frame[frame["_currency"].isna() | (frame["_currency"] == currency)]
+                if frame.empty:
+                    continue
             if key not in out:
                 out[key] = frame.copy()
                 continue

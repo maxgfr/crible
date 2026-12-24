@@ -83,7 +83,7 @@ def _backfill_nameless_isins(con: duckdb.DuckDBPyConnection, client, mapping: di
 
 def _existing_esef_frames(data, symbol: str) -> tuple[dict, int]:
     """The newest committed esef raw frame per (statement, freq) — meta
-    columns stripped — plus the deepest recorded backfill depth (legacy files
+    columns stripped but ``_currency`` — plus the deepest recorded backfill depth (legacy files
     without the column count as 1)."""
     from pathlib import Path
 
@@ -102,7 +102,7 @@ def _existing_esef_frames(data, symbol: str) -> tuple[dict, int]:
         frame = pd.read_parquet(file)
         if "_history_depth" in frame.columns and len(frame):
             depth = max(depth, int(frame["_history_depth"].iloc[0]))
-        frames[key] = frame.drop(columns=[c for c in frame.columns if c.startswith("_")])
+        frames[key] = frame.drop(columns=[c for c in frame.columns if c.startswith("_") and c != "_currency"])
     return frames, depth
 
 

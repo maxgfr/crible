@@ -1353,3 +1353,42 @@ def test_fr010_cycle_fetches_once_per_filer_and_trusts_the_shipped_raw(tmp_path,
     calls.clear()
     run_esef_cycle(limit=10, client=Client(), mapping=mapping, history=1)
     assert calls == []
+
+
+def _annual(currency: str | None, **revenue: float) -> dict:
+    frame = pd.DataFrame(
+        {"period": [year.lstrip("y") for year in revenue], "TotalRevenue": list(revenue.values())}
+    )
+    return {("income", "annual"): frame.assign(_currency=currency) if currency else frame}
+
+
+def test_fr010_a_change_of_currency_does_not_mix_two_in_one_history() -> None:
+    """A filer that moves from euros to dollars: the years only its old filings
+    hold are euros, and the snapshot reads the whole frame in the currency of
+    the newest one. They are left out, not relabelled."""
+    from crible.providers.esef import merge_filing_frames
+
+    merged = merge_filing_frames(
+        [_annual("USD", y2024=110.0, y2023=100.0), _annual("EUR", y2023=90.0, y2022=80.0)]
+    )[("income", "annual")]
+    assert merged.set_index("period")["TotalRevenue"].to_dict() == {"2023": 100.0, "2024": 110.0}
+
+    # one that does not say is taken as before
+    merged = merge_filing_frames([_annual("USD", y2024=110.0), _annual(None, y2022=80.0)])
+    assert merged[("income", "annual")]["period"].tolist() == ["2022", "2024"]
+
+
+def test_fr010_a_refresh_in_another_currency_leaves_the_old_years_out(tmp_path) -> None:
+    from crible.compute.snapshot import latest_raw_frames
+    from crible.ingest.enrich.eu import _write_history_frames
+
+    _write_history_frames(tmp_path, "X.PA", _annual("EUR", y2022=80.0, y2023=90.0), 1000.0, 1)
+    _write_history_frames(tmp_path, "X.PA", _annual("USD", y2023=100.0, y2024=110.0), 2000.0, 1)
+    income = latest_raw_frames(tmp_path, "X.PA", provider="esef")[("income", "annual")]
+    assert income.set_index("period")["TotalRevenue"].to_dict() == {"2023": 100.0, "2024": 110.0}
+
+    # the same currency still accumulates, and every year keeps saying which
+    _write_history_frames(tmp_path, "X.PA", _annual("USD", y2025=120.0), 3000.0, 1)
+    income = latest_raw_frames(tmp_path, "X.PA", provider="esef")[("income", "annual")]
+    assert income["period"].tolist() == ["2023", "2024", "2025"]
+    assert income["_currency"].tolist() == ["USD"] * 3
