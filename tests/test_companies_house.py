@@ -196,3 +196,19 @@ def test_parse_ixbrl_a_translation_does_not_stand_in_for_the_sterling_figure() -
     )
     income = parse_ixbrl(both)[("income", "annual")].set_index("period")
     assert income.loc["2023", "TotalRevenue"] == 1_500_000.0
+
+
+def test_parse_ixbrl_reads_a_figure_tagged_twice() -> None:
+    """One number on the page can carry two concepts, one tag inside the
+    other: the outer one was lost."""
+    nested = IXBRL.replace(
+        """<ix:nonFraction name="core:ProfitLoss" contextRef="D2023"
+   unitRef="GBP" decimals="0">200,000</ix:nonFraction>""",
+        """<ix:nonFraction name="core:ProfitLoss" contextRef="D2023" unitRef="GBP" decimals="0"
+   ><ix:nonFraction name="core:ProfitLossOnOrdinaryActivitiesAfterTax" contextRef="D2023" unitRef="GBP"
+   decimals="0">200,000</ix:nonFraction></ix:nonFraction>""",
+    )
+    assert nested != IXBRL
+    income = parse_ixbrl(nested)[("income", "annual")].set_index("period")
+    assert income.loc["2023", "NetIncome"] == 200_000.0
+    assert income.loc["2023", "TotalRevenue"] == 1_500_000.0

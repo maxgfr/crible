@@ -85,7 +85,7 @@ class _IxbrlParser(HTMLParser):
         self._ctx_id: str | None = None
         self._unit_id: str | None = None
         self._field: str | None = None
-        self._fact: dict | None = None
+        self._open: list[dict] = []  # facts being read: one can be inside another
         self._buf: list[str] = []
 
     def handle_starttag(self, tag, attrs):
@@ -105,18 +105,22 @@ class _IxbrlParser(HTMLParser):
             self._field = self._DATE_TAGS[tag]
             self._buf = []
         elif tag in self._FACT_TAGS:
-            self._fact = {
-                "name": a.get("name"),
-                "context": a.get("contextref"),
-                "unit": a.get("unitref"),
-                "sign": a.get("sign"),
-                "scale": a.get("scale"),
-            }
-            self._buf = []
+            self._open.append(
+                {
+                    "name": a.get("name"),
+                    "context": a.get("contextref"),
+                    "unit": a.get("unitref"),
+                    "sign": a.get("sign"),
+                    "scale": a.get("scale"),
+                    "text": "",
+                }
+            )
 
     def handle_data(self, data):
-        if self._field is not None or self._fact is not None:
+        if self._field is not None:
             self._buf.append(data)
+        for fact in self._open:
+            fact["text"] += data
 
     def handle_endtag(self, tag):
         if tag in self._DATE_TAGS and self._field is not None:
@@ -134,11 +138,8 @@ class _IxbrlParser(HTMLParser):
             self._buf = []
         elif tag in self._UNIT_TAGS:
             self._unit_id = None
-        elif tag in self._FACT_TAGS and self._fact is not None:
-            self._fact["text"] = "".join(self._buf).strip()
-            self.facts.append(self._fact)
-            self._fact = None
-            self._buf = []
+        elif tag in self._FACT_TAGS and self._open:
+            self.facts.append(self._open.pop())
 
 
 def _value(fact: dict) -> float | None:
