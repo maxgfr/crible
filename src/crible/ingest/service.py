@@ -1091,6 +1091,10 @@ def run_loop(
 
         return run
 
+    # a dataset that `crible bootstrap` restored was crawled elsewhere: only its
+    # raw files say so, and the queue would begin again from the first company
+    with_connection(lambda con: restore_queue_from_raw(con, data))()
+
     def prices() -> dict:
         out = run_price_refresh(budget, provider=price_provider)
         save_bucket(budget, budget_state)

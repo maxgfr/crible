@@ -428,3 +428,35 @@ def test_a_rate_limited_on_demand_batch_stops_and_keeps_its_requests(loop_env, m
     assert served == []
     assert sorted(pending_requests(data)) == sorted(symbols)
     assert json.loads((data / "status.json").read_text())["providers"]["yfinance"] == "rate-limited"
+
+
+def test_the_loop_goes_on_from_a_restored_dataset(loop_env) -> None:
+    """`crible bootstrap`, then the loop: the raw layer says what was crawled
+    already, but the new database did not, and the crawl began again from the
+    first company."""
+    import time
+
+    from crible.ingest.raw import write_raw_statement
+
+    data, _ = loop_env
+    yesterday = time.time() - 86400
+    write_raw_statement(
+        data,
+        symbol="AIR.PA",
+        provider="yfinance",
+        statement_type="income",
+        freq="annual",
+        frame=pd.DataFrame({"period": ["2025-12-31"], "TotalRevenue": [1.0]}),
+        fetched_at=yesterday,
+    )
+    clock, provider = FakeClock(), FakeYfProvider()
+    run_loop(
+        max_ticks=1,
+        clock=clock.now,
+        sleep=clock.sleep,
+        provider=provider,
+        price_provider=FakePriceProvider(),
+        fetch_universe=fixture_frame,
+    )
+    assert "SAP.DE" in provider.calls
+    assert "AIR.PA" not in provider.calls
