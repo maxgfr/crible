@@ -9,8 +9,10 @@ pure ratio functions directly.
 
 from __future__ import annotations
 
+import functools
 from datetime import date
 
+import numpy as np
 import pandas as pd
 
 # canonical field -> candidate provider column names, first match wins
@@ -134,14 +136,26 @@ def prior_period(obj: pd.Series | pd.DataFrame, periods: int = 1) -> pd.Series |
     fiscal years back, NaN across a calendar gap. Labels that are not dates
     at all (synthetic fixtures) keep the positional shift."""
     shifted = obj.shift(periods)
-    dates = period_dates(obj.index)
-    if dates.isna().all():
+    gaps = _outside_prior_window(tuple(obj.index.astype(str)), periods)
+    if gaps is None:
         return shifted
-    gap = (dates - dates.shift(periods)).dt.days
-    in_window = gap.between(PRIOR_GAP_DAYS[0] * periods, PRIOR_GAP_DAYS[1] * periods).to_numpy()
     shifted = shifted.copy()
-    shifted.iloc[~in_window] = float("nan")
+    shifted.iloc[gaps] = float("nan")
     return shifted
+
+
+# a company asks this some seventy times, always for the same periods
+@functools.lru_cache(maxsize=64)
+def _outside_prior_window(labels: tuple[str, ...], periods: int) -> np.ndarray | None:
+    """Which periods have no fiscal year ``periods`` years back at their
+    shifted position; None when no label is a date."""
+    dates = period_dates(pd.Index(labels, dtype=object))
+    if dates.isna().all():
+        return None
+    gap = (dates - dates.shift(periods)).dt.days
+    outside = ~gap.between(PRIOR_GAP_DAYS[0] * periods, PRIOR_GAP_DAYS[1] * periods).to_numpy()
+    outside.setflags(write=False)
+    return outside
 
 
 def yoy_growth(obj: pd.Series | pd.DataFrame) -> pd.Series | pd.DataFrame:
