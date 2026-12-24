@@ -164,3 +164,35 @@ def test_run_companies_house_merges_every_filing_and_skips_identical(tmp_path, m
     files = sorted((tmp_path / "data").glob("raw/provider=companies-house/**/*.parquet"))
     run_companies_house(mapping={"X.L": "01234567"}, url="https://example.invalid/a.zip", http=http)
     assert sorted((tmp_path / "data").glob("raw/provider=companies-house/**/*.parquet")) == files
+
+
+UNITS = """
+  <xbrli:unit id="u1"><xbrli:measure>iso4217:GBP</xbrli:measure></xbrli:unit>
+  <xbrli:unit id="u2"><xbrli:measure>iso4217:USD</xbrli:measure></xbrli:unit>
+</ix:resources>"""
+
+
+def test_parse_ixbrl_takes_sterling_only() -> None:
+    """The snapshot prices this layer as sterling: a company that files in
+    dollars had its dollars read as pounds. A figure in another currency is
+    left out, one whose unit the filing does not define is read as before."""
+    dollars = IXBRL.replace("</ix:resources>", UNITS).replace('unitRef="GBP"', 'unitRef="u2"')
+    assert parse_ixbrl(dollars) == {}
+
+    sterling = dollars.replace('unitRef="u2"', 'unitRef="u1"')
+    income = parse_ixbrl(sterling)[("income", "annual")].set_index("period")
+    assert income.loc["2023", "TotalRevenue"] == 1_500_000.0
+
+
+def test_parse_ixbrl_a_translation_does_not_stand_in_for_the_sterling_figure() -> None:
+    both = (
+        IXBRL.replace("</ix:resources>", UNITS)
+        .replace('unitRef="GBP"', 'unitRef="u1"')
+        .replace(
+            "<body>",
+            """<body><p>Turnover <ix:nonFraction name="core:TurnoverRevenue" contextRef="D2023"
+   unitRef="u2" decimals="0">1,900,000</ix:nonFraction></p>""",
+        )
+    )
+    income = parse_ixbrl(both)[("income", "annual")].set_index("period")
+    assert income.loc["2023", "TotalRevenue"] == 1_500_000.0

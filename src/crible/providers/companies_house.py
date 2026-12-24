@@ -50,7 +50,8 @@ CONCEPT_RANK = {local: rank for rank, local in enumerate(CONCEPT_MAP)}
 
 
 class _IxbrlParser(HTMLParser):
-    """Collect xbrli:context periods and ix:nonFraction facts. html.parser
+    """Collect xbrli:context periods, the currency of each xbrli:unit and
+    ix:nonFraction facts. html.parser
     lowercases tag and attribute names, so everything is matched lowercased."""
 
     _DATE_TAGS = {
@@ -62,6 +63,8 @@ class _IxbrlParser(HTMLParser):
         "instant": "instant",
     }
     _CTX_TAGS = {"xbrli:context", "context"}
+    _UNIT_TAGS = {"xbrli:unit", "unit"}
+    _MEASURE_TAGS = {"xbrli:measure", "measure"}
     _FACT_TAGS = {"ix:nonfraction", "nonfraction"}
     # a context carrying a segment/scenario member is dimensional (company-only
     # vs group, an equity component…) — never the whole-entity figure
@@ -78,7 +81,9 @@ class _IxbrlParser(HTMLParser):
         super().__init__(convert_charrefs=True)
         self.contexts: dict[str, dict[str, str]] = {}
         self.facts: list[dict] = []
+        self.currencies: dict[str, str] = {}  # unit id → its ISO 4217 code
         self._ctx_id: str | None = None
+        self._unit_id: str | None = None
         self._field: str | None = None
         self._fact: dict | None = None
         self._buf: list[str] = []
@@ -91,6 +96,11 @@ class _IxbrlParser(HTMLParser):
                 self.contexts.setdefault(self._ctx_id, {})
         elif tag in self._DIMENSION_TAGS and self._ctx_id is not None:
             self.contexts[self._ctx_id]["dimensional"] = "1"
+        elif tag in self._UNIT_TAGS:
+            self._unit_id = a.get("id")
+        elif tag in self._MEASURE_TAGS and self._unit_id is not None:
+            self._field = "measure"
+            self._buf = []
         elif tag in self._DATE_TAGS:
             self._field = self._DATE_TAGS[tag]
             self._buf = []
@@ -98,6 +108,7 @@ class _IxbrlParser(HTMLParser):
             self._fact = {
                 "name": a.get("name"),
                 "context": a.get("contextref"),
+                "unit": a.get("unitref"),
                 "sign": a.get("sign"),
                 "scale": a.get("scale"),
             }
@@ -115,6 +126,14 @@ class _IxbrlParser(HTMLParser):
             self._buf = []
         elif tag in self._CTX_TAGS:
             self._ctx_id = None
+        elif tag in self._MEASURE_TAGS and self._field == "measure":
+            scheme, _, code = "".join(self._buf).strip().partition(":")
+            if self._unit_id is not None and scheme.lower() == "iso4217":
+                self.currencies[self._unit_id] = code.upper()
+            self._field = None
+            self._buf = []
+        elif tag in self._UNIT_TAGS:
+            self._unit_id = None
         elif tag in self._FACT_TAGS and self._fact is not None:
             self._fact["text"] = "".join(self._buf).strip()
             self.facts.append(self._fact)
@@ -177,6 +196,8 @@ def parse_ixbrl(html) -> dict[tuple[str, str], pd.DataFrame]:
         if mapped is None:
             continue
         column, statement = mapped
+        if parser.currencies.get(fact.get("unit"), "GBP") != "GBP":
+            continue  # this layer is sterling: a company may file in dollars
         period = _period(parser.contexts.get(fact.get("context")), statement)
         if period is None:
             continue
