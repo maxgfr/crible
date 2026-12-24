@@ -9,6 +9,7 @@ from __future__ import annotations
 import zipfile
 
 import pandas as pd
+import pytest
 from typer.testing import CliRunner
 
 from crible.cli import app
@@ -320,6 +321,22 @@ def test_a_stooq_row_without_a_numeric_close_is_skipped_not_fatal(tmp_path) -> N
     assert load_prices_latest(tmp_path).set_index("symbol").loc["BMW.DE", "close"] == 62.0
     series = pd.read_parquet(tmp_path / "prices" / "stooq-de.parquet")
     assert len(series) == 12 and series["close"].notna().all()
+
+
+@pytest.mark.parametrize("date", ["N/D", "20261340", "2026"])
+def test_a_stooq_row_without_a_real_date_is_skipped_not_fatal(tmp_path, date) -> None:
+    """As for the close: one date that is none lost the whole archive."""
+    _universe(tmp_path)
+    archive = _stooq_archive(tmp_path, "d_de_txt.zip", {"data/daily/de/bmw.de.txt": ""})
+    with zipfile.ZipFile(archive) as bundle:
+        body = bundle.read("data/daily/de/bmw.de.txt").decode()
+    with zipfile.ZipFile(archive, "w") as bundle:
+        bundle.writestr("data/daily/de/bmw.de.txt", body + f"X,D,{date},000000,50,51,49,99,1000,0\n")
+        bundle.writestr("data/daily/us/aapl.us.txt", body.splitlines()[0] + f"\nX,D,{date},0,1,1,1,1,1,0\n")
+
+    assert import_stooq(tmp_path, archive).imported == 1
+    assert load_prices_latest(tmp_path).set_index("symbol").loc["BMW.DE", "close"] == 62.0
+    assert len(pd.read_parquet(tmp_path / "prices" / "stooq-de.parquet")) == 12
 
 
 def _stooq_archive(tmp_path, name: str, members: dict[str, str]) -> str:

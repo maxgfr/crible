@@ -375,12 +375,14 @@ def import_stooq(data_dir: Path | str, archive: Path | str) -> ImportReport:
                     )
             if not rows:
                 continue
-            distilled = _distill(pd.DataFrame(rows))
+            bars = pd.DataFrame(rows)
+            bars["date"] = pd.to_datetime(bars["date"], format="%Y-%m-%d", errors="coerce")
+            bars = bars.dropna(subset="date").reset_index(drop=True)  # "N/D", month 13: not a bar
+            distilled = _distill(bars)
             if distilled is None:
                 continue
             records.append({"symbol": symbol, **distilled, "source": "stooq", "imported_at": now})
             markets.add(member.rsplit("/", 1)[-1].removesuffix(".txt").rsplit(".", 1)[-1].lower())
-            bars = pd.DataFrame(rows).assign(date=lambda f: pd.to_datetime(f["date"]))
             cutoff = bars["date"].max() - pd.Timedelta(days=SERIES_WINDOW_DAYS)
             series_parts.append(
                 bars[bars["date"] > cutoff].assign(symbol=symbol, adj_close=float("nan"), source="stooq")
