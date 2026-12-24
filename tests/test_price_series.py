@@ -218,3 +218,13 @@ def test_only_the_stores_of_the_imports_are_read(tmp_path) -> None:
     write_series(tmp_path, "stooq", store_frame("AAPL", days=2, start="2026-01-05"))
     write_series(tmp_path, "stooq-backup", store_frame("OLD", days=2, start="2026-01-05"))
     assert set(load_all_series(tmp_path)["symbol"]) == {"AAPL"}
+
+
+def test_a_copy_next_to_the_crawled_bars_is_not_read(tmp_path) -> None:
+    """`prices-daily-backup.parquet` sorts after every stamp: the user's copy
+    passed for the newest bars, and was published."""
+    write_yf_bars(tmp_path, "AIR.PA", yf_frame(5))
+    directory = tmp_path / "raw" / "provider=yfinance" / "symbol=AIR.PA"
+    copy = pd.read_parquet(next(directory.glob("*.parquet"))).assign(Close=1.0)
+    copy.to_parquet(directory / "prices-daily-backup.parquet", index=False)
+    assert 1.0 not in load_symbol_series(tmp_path, "AIR.PA")["close"].tolist()

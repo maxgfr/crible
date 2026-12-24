@@ -20,6 +20,7 @@ from pathlib import Path
 import pandas as pd
 
 from crible.dataset import is_dataset_file
+from crible.ingest.raw import newest_raw_file
 
 SERIES_WINDOW_DAYS = 400  # covers the 1-year chart + the 6-month return base
 SERIES_DIR = "prices"
@@ -106,11 +107,10 @@ def _load_yf_series(data_dir: Path | str, symbol: str | None = None) -> pd.DataF
             directories = []
     parts = []
     for directory in directories:
-        # zero-padded ms stamps make lexical order chronological
-        files = sorted(directory.glob("prices-daily-*.parquet"))
-        if not files:
+        newest = newest_raw_file(directory, "prices", "daily")
+        if newest is None:
             continue
-        raw = pd.read_parquet(files[-1])
+        raw = pd.read_parquet(newest)
         name = (
             raw["_symbol"].iloc[0]
             if "_symbol" in raw.columns and len(raw)
