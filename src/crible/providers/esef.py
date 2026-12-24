@@ -15,6 +15,7 @@ from typing import Any
 
 import pandas as pd
 
+from crible.compute.canonical import fiscal_year
 from crible.providers.audited import full_year as _full_year
 
 log = logging.getLogger("crible.providers.esef")
@@ -244,14 +245,7 @@ def _fiscal_year(period: str) -> str | None:
             return None
     else:
         end = period
-    year = end[:4]
-    if not year.isdigit():
-        return None
-    # a Jan-1 instant/end belongs to the fiscal year that just closed
-    month_day = end[5:10]
-    if month_day == "01-01":
-        return str(int(year) - 1)
-    return year
+    return fiscal_year(end)
 
 
 def filing_lei(filing: dict) -> str | None:

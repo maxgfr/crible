@@ -1038,7 +1038,8 @@ BASE_REFERENCE_NAME = "base-reference.parquet"
 # 16: values only — no price-based figure on a preferred share
 # 17: values only — a fiscal year newer than the last four quarters is the TTM
 # 18: values only — no fcf_conversion on a loss
-ENGINE_SCHEMA_VERSION = 18
+# 19: values only — an audited year that closed in early January is the one before
+ENGINE_SCHEMA_VERSION = 19
 
 
 def publish_incremental(

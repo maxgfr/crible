@@ -21,6 +21,7 @@ from typing import Iterator
 
 import pandas as pd
 
+from crible.compute.canonical import fiscal_year
 from crible.providers.audited import full_year as _full_year
 
 log = logging.getLogger("crible.providers.companies_house")
@@ -175,10 +176,7 @@ def _period(ctx: dict | None, statement: str) -> str | None:
         end = ctx["end"]
         if ctx.get("start") and not _full_year(ctx["start"], end):
             return None
-    year = end[:4]
-    if not year.isdigit():
-        return None
-    return str(int(year) - 1) if end[5:10] == "01-01" else year
+    return fiscal_year(end)
 
 
 def parse_ixbrl(html) -> dict[tuple[str, str], pd.DataFrame]:

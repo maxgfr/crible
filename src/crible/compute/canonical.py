@@ -106,6 +106,17 @@ def period_dates(index: pd.Index) -> pd.Series:
 SAME_PERIOD_DAYS = 15
 
 
+def fiscal_year(end: str) -> str | None:
+    """The year a period end (ISO date, a time part tolerated) closes, None
+    when it is not one. The first week of January closes the year before: a
+    52/53-week year ends as late as January 3, and xBRL-JSON writes the end of
+    a period as the midnight after it."""
+    year = end[:4]
+    if not year.isdigit():
+        return None
+    return str(int(year) - 1) if "01-01" <= end[5:10] <= "01-07" else year
+
+
 def same_fiscal_year(label: str, other: str) -> bool:
     """Whether two annual period labels name one fiscal year. Two dates do when
     they are days apart — never because they share a calendar year: a 52/53-week
@@ -115,7 +126,7 @@ def same_fiscal_year(label: str, other: str) -> bool:
     try:
         return abs((date.fromisoformat(label) - date.fromisoformat(other)).days) <= SAME_PERIOD_DAYS
     except ValueError:
-        return label[:4] == other[:4]
+        return (fiscal_year(label) or label[:4]) == (fiscal_year(other) or other[:4])
 
 
 def prior_period(obj: pd.Series | pd.DataFrame, periods: int = 1) -> pd.Series | pd.DataFrame:

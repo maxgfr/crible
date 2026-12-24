@@ -1392,3 +1392,32 @@ def test_fr010_a_refresh_in_another_currency_leaves_the_old_years_out(tmp_path) 
     income = latest_raw_frames(tmp_path, "X.PA", provider="esef")[("income", "annual")]
     assert income["period"].tolist() == ["2023", "2024", "2025"]
     assert income["_currency"].tolist() == ["USD"] * 3
+
+
+def test_fr010_a_year_that_closes_in_early_january_is_the_one_before() -> None:
+    """Ahold Delhaize closes on the Sunday nearest to December 31: its 2022
+    ended on January 1, 2023 and its 2023 on December 31, 2023. xBRL-JSON
+    writes the day after, so both were labelled 2023 and one was lost."""
+
+    def fact(concept: str, period: str, value: float) -> dict:
+        return {
+            "value": str(value),
+            "dimensions": {"concept": concept, "period": period, "unit": "iso4217:EUR"},
+        }
+
+    y2022 = "2022-01-03T00:00:00/2023-01-02T00:00:00"
+    y2023 = "2023-01-02T00:00:00/2024-01-01T00:00:00"
+    frames = facts_to_frames(
+        {
+            "facts": {
+                "a": fact("ifrs-full:Revenue", y2022, 86_984.0),
+                "b": fact("ifrs-full:Revenue", y2023, 88_649.0),
+                "c": fact("ifrs-full:Assets", "2023-01-02T00:00:00", 48_555.0),
+                "d": fact("ifrs-full:Assets", "2024-01-01T00:00:00", 47_821.0),
+            }
+        }
+    )
+    income = frames[("income", "annual")].set_index("period")["TotalRevenue"]
+    assert income.to_dict() == {"2022": 86_984.0, "2023": 88_649.0}
+    balance = frames[("balance", "annual")].set_index("period")["TotalAssets"]
+    assert balance.to_dict() == {"2022": 48_555.0, "2023": 47_821.0}

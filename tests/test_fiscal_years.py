@@ -31,6 +31,8 @@ def frame(periods: list[str], **columns: list[float | None]) -> pd.DataFrame:
         ("2024-06-30", "2024-12-31", False),  # a changed year end is another year
         ("2024", "2024-12-31", True),  # ESEF: the year is all there is
         ("2024", "2023-12-31", False),
+        ("2022", "2023-01-01", True),  # Ahold Delhaize's 2022 closed on January 1
+        ("2023", "2023-01-01", False),
     ],
 )
 def test_same_fiscal_year(label: str, other: str, same: bool) -> None:

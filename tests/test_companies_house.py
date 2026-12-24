@@ -212,3 +212,9 @@ def test_parse_ixbrl_reads_a_figure_tagged_twice() -> None:
     income = parse_ixbrl(nested)[("income", "annual")].set_index("period")
     assert income.loc["2023", "NetIncome"] == 200_000.0
     assert income.loc["2023", "TotalRevenue"] == 1_500_000.0
+
+
+def test_parse_ixbrl_a_year_that_closes_in_early_january_is_the_one_before() -> None:
+    shifted = IXBRL.replace("2023-01-01", "2022-01-03").replace("2023-12-31", "2023-01-02")
+    income = parse_ixbrl(shifted)[("income", "annual")]
+    assert income["period"].tolist() == ["2022"]
