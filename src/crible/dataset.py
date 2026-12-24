@@ -391,7 +391,9 @@ def _settle(work: Path, data_dir: Path) -> None:
         if len(relative.parts) == 1 and file.is_symlink():
             log.warning("%s was a link to %s, whose files stay there", data_dir / relative, os.readlink(file))
             continue
-        if is_dataset_file(relative.as_posix()) or file.name.startswith(".tmp-"):
+        # a partial write has the name of its file behind the prefix
+        written_as = relative.with_name(file.name.removeprefix(".tmp-")).as_posix()
+        if is_dataset_file(written_as):
             continue
         target = data_dir / relative
         if os.path.lexists(target):

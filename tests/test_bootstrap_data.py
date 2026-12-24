@@ -536,6 +536,20 @@ def test_bootstrap_force_keeps_the_files_crible_did_not_write(tmp_path) -> None:
     assert _is_the_release(tmp_path / "data")
 
 
+def test_bootstrap_force_keeps_a_temporary_file_that_is_not_one_of_crible(tmp_path) -> None:
+    """`.tmp-` alone passed for a partial write of crible. Those have the name
+    of a dataset file behind it."""
+    data_dir = tmp_path / "data"
+    _own_dataset(data_dir)
+    partial = STATEMENT.format("MINE").replace("income-", ".tmp-income-")
+    for name in ("snapshot/.tmp-notes.txt", "snapshot/.tmp-base.parquet", partial):
+        (data_dir / name).write_bytes(b"temporary")
+    bootstrap_data(data_dir, repo=REPO, http=_release(), force=True)
+    assert _is_the_release(data_dir)
+    left = [name for name, content in _content(data_dir).items() if content == b"temporary"]
+    assert left == ["snapshot/.tmp-notes.txt"]
+
+
 def test_bootstrap_replaces_the_stores_the_new_dataset_does_not_have(tmp_path) -> None:
     """Splits and prices of the old dataset stayed under the statements of the
     new one, and the next compute priced one with the other."""
