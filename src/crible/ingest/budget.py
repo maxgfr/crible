@@ -105,7 +105,11 @@ def load_bucket(
     wall = time.time() if wall_now is None else wall_now
     offset = wall - bucket._now()
     horizon = wall - bucket.window
-    for stamp in sorted(state.get("stamps", [])):
-        if isinstance(stamp, (int, float)) and stamp > horizon:
-            bucket._stamps.append(stamp - offset)
+    stamps = state.get("stamps") if isinstance(state, dict) else None
+    if not isinstance(stamps, list):
+        return bucket
+    # a stamp ahead of this clock counts as spent now: kept as it is, it would
+    # hold the budget until its own date
+    for stamp in sorted(min(s, wall) for s in stamps if isinstance(s, (int, float)) and s > horizon):
+        bucket._stamps.append(stamp - offset)
     return bucket

@@ -190,3 +190,31 @@ def test_a_save_that_dies_mid_write_keeps_the_previous_state(tmp_path, monkeypat
 
     restored = load_bucket(path, capacity=10, window_seconds=3600, now=lambda: 3.0, wall_now=1_000_002.0)
     assert restored.used_in_window() == 5
+
+
+@pytest.mark.parametrize("state", ["[]", "null", "7", '{"stamps": null}', '{"stamps": 3}'])
+def test_load_bucket_survives_json_of_another_shape(tmp_path, state) -> None:
+    """The state travels with the dataset: valid JSON that is not one stopped
+    the ingest at start with an AttributeError or a TypeError."""
+    path = tmp_path / "budget-state.json"
+    path.write_text(state)
+    assert load_bucket(path, capacity=7).used_in_window() == 0
+
+
+def test_load_bucket_keeps_the_stamps_it_can_read(tmp_path) -> None:
+    path = tmp_path / "budget-state.json"
+    path.write_text('{"stamps": ["x", null, 999999.0, {}]}')
+    assert load_bucket(path, capacity=7, wall_now=1_000_000.0).used_in_window() == 1
+
+
+def test_a_stamp_from_a_clock_ahead_leaves_after_one_window(tmp_path) -> None:
+    """Saved on a machine whose clock is a day ahead: the budget stayed spent
+    for that day and the window, not for the window."""
+    path = tmp_path / "budget-state.json"
+    path.write_text('{"stamps": [1086400.0, 1e400]}')
+    clock = [0.0]
+    bucket = load_bucket(path, capacity=2, window_seconds=3600, now=lambda: clock[0], wall_now=1_000_000.0)
+    assert not bucket.try_acquire(1)  # still counted: never a double spend
+    assert bucket.seconds_until_available(1) == pytest.approx(3600.0)
+    clock[0] = 3601.0
+    assert bucket.try_acquire(2)
