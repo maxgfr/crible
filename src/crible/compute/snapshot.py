@@ -20,7 +20,9 @@ import pandas as pd
 
 from crible.compute.canonical import (
     CANONICAL_FIELDS,
+    FIELD_CANDIDATES,
     OUTFLOW_FIELDS,
+    SHARE_FIELDS,
     build_canonical,
     drop_partial_periods,
     price_shares,
@@ -620,11 +622,21 @@ AUDITED_CURRENCIES = {
 }
 
 
+SHARE_COUNT_COLUMNS = {column for field in SHARE_FIELDS for column in FIELD_CANDIDATES[field]}
+
+
+def _holds_amounts(frame: pd.DataFrame) -> bool:
+    amounts = [
+        c for c in frame.columns if c != "period" and not c.startswith("_") and c not in SHARE_COUNT_COLUMNS
+    ]
+    return bool(frame[amounts].notna().any(axis=None))
+
+
 def _audited_currency(per_provider: dict[str, dict[tuple[str, str], pd.DataFrame]]) -> str | None:
     """The reporting currency of the audited layer: its first source (in
-    precedence order) that holds frames."""
+    precedence order) that holds an amount — a share count has no currency."""
     for provider, frames in per_provider.items():
-        if not frames:
+        if not any(_holds_amounts(frame) for frame in frames.values()):
             continue
         if provider in AUDITED_CURRENCIES:
             return AUDITED_CURRENCIES[provider]
@@ -1039,7 +1051,8 @@ BASE_REFERENCE_NAME = "base-reference.parquet"
 # 17: values only — a fiscal year newer than the last four quarters is the TTM
 # 18: values only — no fcf_conversion on a loss
 # 19: values only — an audited year that closed in early January is the one before
-ENGINE_SCHEMA_VERSION = 19
+# 20: values only — a filing that only gives share counts is not one in dollars
+ENGINE_SCHEMA_VERSION = 20
 
 
 def publish_incremental(

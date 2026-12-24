@@ -1866,6 +1866,44 @@ def test_adrs_are_priced_in_their_statements_currency(tmp_path) -> None:
     assert row["price_to_earnings_ratio"] == pytest.approx(190.0 / 1.1 * 165.0 / eps_jpy)
 
 
+def test_a_filing_that_only_gives_shares_says_nothing_of_the_currency(tmp_path) -> None:
+    """Toyota's facts are in yen, which EDGAR's parser leaves out: only its
+    share count comes through. It passed for a filing in dollars, and the yen
+    statements of the crawl were thrown away as being in another currency."""
+    from crible.compute.snapshot import build_snapshot
+    from crible.ingest.raw import write_raw_statement
+
+    (tmp_path / "mirror" / "fx").mkdir(parents=True)
+    (tmp_path / "mirror" / "fx" / "rates.json").write_text('{"rates": {"USD": 1.1, "JPY": 165.0}}')
+    pd.DataFrame({"symbol": ["TM"], "currency": ["USD"]}).to_parquet(tmp_path / "universe.parquet")
+
+    def write(provider: str, statement_type: str, **columns: list) -> None:
+        write_raw_statement(
+            tmp_path,
+            symbol="TM",
+            provider=provider,
+            statement_type=statement_type,
+            freq="daily" if statement_type == "prices" else "annual",
+            frame=pd.DataFrame(columns),
+            fetched_at=1.0,
+        )
+
+    write(
+        "yfinance",
+        "income",
+        period=["2026-03-31"],
+        NetIncome=[4.8e12],
+        BasicAverageShares=[1.31e10],
+        _currency=["JPY"],
+    )
+    write("yfinance", "prices", Date=["2026-09-25"], Close=[190.0])
+    write("edgar", "income", period=["2026-03-31"], BasicAverageShares=[1.3e10])
+    row = build_snapshot(tmp_path).iloc[-1]
+    assert row["net_income"] == 4.8e12
+    assert row["reporting_currency"] == "JPY"
+    assert row["shares_outstanding"] == 1.3e10  # the audited count still wins
+
+
 def test_an_audited_share_scale_error_never_outranks_the_scraped_count() -> None:
     frames = {
         ("income", "annual"): income_frame(
