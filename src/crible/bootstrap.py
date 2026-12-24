@@ -203,6 +203,12 @@ def _check_complete(staged: Path, repo: str) -> None:
         )
 
 
+def _refuse_held(data_dir: Path) -> None:
+    held = held_data(data_dir)
+    if held:
+        raise BootstrapError(f"{data_dir} already contains a dataset ({held}) — pass --force to overwrite it")
+
+
 def bootstrap_data(
     data_dir: Path | str,
     repo: str | None = None,
@@ -222,16 +228,15 @@ def bootstrap_data(
         finish_interrupted(data_dir, STAGING_PREFIX)
     except (SwapError, OSError) as exc:
         raise BootstrapError(f"an interrupted bootstrap could not be finished — {exc}") from exc
-    held = None if force else held_data(data_dir)
-    if held:
-        raise BootstrapError(f"{data_dir} already contains a dataset ({held}) — pass --force to overwrite it")
+    if not force:
+        _refuse_held(data_dir)
     owned = http is None
     if owned:
         import httpx
 
         http = httpx.Client(timeout=120, follow_redirects=True)
     try:
-        return _download_and_extract(data_dir, repo, http)
+        return _download_and_extract(data_dir, repo, http, force)
     finally:
         if owned:
             http.close()
@@ -322,7 +327,7 @@ def _download(repo: str, http, data_dir: Path, archive: Path) -> None:
         time.sleep(delay)
 
 
-def _download_and_extract(data_dir: Path, repo: str, http) -> BootstrapDataReport:
+def _download_and_extract(data_dir: Path, repo: str, http, force: bool) -> BootstrapDataReport:
     url = release_asset_url(repo)
     with _staging(data_dir) as tmp:
         archive_path = tmp / "archive.tar.gz"
@@ -350,6 +355,8 @@ def _download_and_extract(data_dir: Path, repo: str, http) -> BootstrapDataRepor
         if files == 0:
             raise BootstrapError(f"no published dataset found for {repo} — archive contains no data/ layer")
         _check_complete(staging, repo)
+        if not force:
+            _refuse_held(data_dir)  # a crawl or an import may have ended since
         try:
             swap_in(tmp, data_dir)
         except SwapError as exc:

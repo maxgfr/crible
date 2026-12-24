@@ -504,6 +504,23 @@ def test_bootstrap_refuses_what_was_crawled_or_imported_without_a_snapshot(tmp_p
     assert _content(tmp_path / "data") == {name: b"crawled"}
 
 
+def test_bootstrap_refuses_what_was_imported_during_the_download(tmp_path) -> None:
+    """The directory was empty when it began: prices imported in the minutes a
+    download takes were deleted, without --force."""
+    bars = tmp_path / "data" / "prices/stooq.parquet"
+
+    class Slow(FakeHttp):
+        def stream(self, method: str, url: str, **options) -> FakeResponse:
+            bars.parent.mkdir(parents=True)
+            bars.write_bytes(b"imported")
+            return super().stream(method, url, **options)
+
+    http = Slow({release_asset_url(REPO): FakeResponse(200, RELEASE_TAR)})
+    with pytest.raises(BootstrapError, match="already contains a dataset .* --force"):
+        bootstrap_data(tmp_path / "data", repo=REPO, http=http)
+    assert _content(tmp_path / "data") == {"prices/stooq.parquet": b"imported"}
+
+
 def test_bootstrap_starts_in_a_directory_that_holds_no_data(tmp_path) -> None:
     """The heartbeat and the request window exist before any data does."""
     data_dir = tmp_path / "data"
