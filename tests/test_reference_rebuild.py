@@ -441,3 +441,27 @@ def test_a_listing_with_no_twin_is_not_priced_against_a_foreign_currency(tmp_pat
     first = snap.publish_incremental(tmp_path)
     assert pd.isna(_latest(first, "JPN.SG")["market_cap"])
     assert _latest(first, "HOME.T")["market_cap"] == pytest.approx(700.0)
+
+
+def test_a_receipt_of_a_fraction_of_a_share_is_not_priced_as_the_share(tmp_path, rebuilt) -> None:
+    """Costco in São Paulo and Toronto: the price of a sliver of a share times
+    every share of the company, 2.7 % of its value."""
+    for symbol, close in (("COST", 900.0), ("COWC34.SA", 24.0), ("COST.TO", 40.0)):
+        _company(tmp_path, symbol, close=close)
+    names = {
+        "COST": "Costco Wholesale Corporation",
+        "COWC34.SA": "Costco Wholesale Corporation",
+        "COST.TO": "Costco CDR (CAD Hedged)",
+    }
+    pd.DataFrame({"symbol": list(names), "name": list(names.values()), "currency": "USD"}).to_parquet(
+        tmp_path / "universe.parquet"
+    )
+    snapshot = snap.publish_incremental(tmp_path)
+    assert _latest(snapshot, "COST")["market_cap"] == pytest.approx(9000.0)
+    for symbol in ("COWC34.SA", "COST.TO"):
+        row = _latest(snapshot, symbol)
+        assert row[["market_cap", "price_to_earnings_ratio"]].isna().all()
+        assert row["net_income"] == 100.0
+    rebuilt.clear()
+    assert snap.publish_incremental(tmp_path) is None  # and nothing is built again
+    assert not rebuilt

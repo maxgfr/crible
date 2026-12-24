@@ -2190,3 +2190,21 @@ def test_two_computes_never_run_on_one_data_directory(tmp_path, monkeypatch) -> 
         assert not (tmp_path / "snapshot").exists()  # nothing was written under the lock
     # released: the next compute goes through (no raw data here → nothing to publish)
     assert publish_incremental(tmp_path).empty
+
+
+@pytest.mark.parametrize(
+    ("symbol", "name", "receipt"),
+    [
+        ("COWC34.SA", "Costco Wholesale Corporation", True),
+        ("A1GI34.SA", None, True),
+        ("AAPL.TO", "Apple CDR (CAD Hedged)", True),
+        ("PETR4.SA", "Petrobras", False),
+        ("SANB11.SA", "Banco Santander (Brasil) S.A.", False),
+        ("CDR.WA", "CD PROJEKT S.A.", False),
+        ("NVO", "Novo Nordisk A/S", False),
+    ],
+)
+def test_the_receipts_of_a_fraction_of_a_share(symbol, name, receipt) -> None:
+    from crible.compute.snapshot import is_fractional_receipt
+
+    assert is_fractional_receipt(symbol, name) is receipt

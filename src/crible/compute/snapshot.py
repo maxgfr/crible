@@ -98,8 +98,8 @@ def build_symbol_snapshot(
     (pence → pounds, a EUR quote of a USD filer → USD); no rate → no price.
 
     ``preferred``: known to be a preferred share otherwise than by its symbol.
-    ``unpriced``: the price is in another currency than the statements, and
-    theirs is unknown."""
+    ``unpriced``: the price cannot be set against the statements (it is in
+    another currency and theirs is unknown, or it buys a fraction of a share)."""
     canonical, audited_fields = _merge_audited(build_canonical(frames), audited_frames, symbol)
     if canonical.empty:
         return pd.DataFrame()
@@ -538,17 +538,18 @@ def _listing_currencies(data_dir: Path | str) -> dict[str, str]:
     }
 
 
-def _issuer_countries(data_dir: Path | str) -> dict[str, str]:
-    """symbol → its company's country (universe.parquet), {} without it."""
+def _issuers(data_dir: Path | str, column: str) -> dict[str, str]:
+    """symbol → its company's ``country`` or ``name`` (universe.parquet), {}
+    without it."""
     path = Path(data_dir) / "universe.parquet"
     if not path.exists():
         return {}
     import pyarrow.parquet as pq
 
-    if "country" not in pq.ParquetFile(path).schema_arrow.names:
+    if column not in pq.ParquetFile(path).schema_arrow.names:
         return {}
-    universe = pd.read_parquet(path, columns=["symbol", "country"]).dropna()
-    return dict(zip(universe["symbol"].astype(str), universe["country"].astype(str), strict=True))
+    universe = pd.read_parquet(path, columns=["symbol", column]).dropna()
+    return dict(zip(universe["symbol"].astype(str), universe[column].astype(str), strict=True))
 
 
 # two listings whose rows agree on all of these hold the same filing
@@ -670,6 +671,20 @@ def is_preferred(symbol: str) -> bool:
     JPM-PD had a P/E of 1.0 and a value rank of 98.5, a tenth of the US
     screens « P/E < 6 » were such lines. The row stays, without a price."""
     return _PREFERRED.fullmatch(symbol) is not None
+
+
+# São Paulo's receipts on foreign shares: AAPL34, A1GI34, GOGL35
+_BDR = re.compile(r"[A-Z0-9]{4}3[45]\.SA")
+
+
+def is_fractional_receipt(symbol: str, name: str | None = None) -> bool:
+    """A Brazilian (BDR) or Canadian (CDR) receipt on a foreign share: one of
+    them is a fraction of the share, in a ratio no source gives, and Yahoo
+    serves it the company's own share count. Costco's BDR put the company at
+    2.7 % of its value, with a P/E to match; of the receipts set beside other
+    listings of the same company, 6 in 10 were off. The row stays, without a
+    price. American receipts are left alone: most stand for one share."""
+    return _BDR.fullmatch(symbol) is not None or bool(name and re.search(r"\bCDR\b", name))
 
 
 US_EXCHANGES = ("NYSE", "NASDAQ", "AMEX")
@@ -876,7 +891,7 @@ def build_symbol_rows(
     rates = load_rates(data_dir)
     splits = _load_splits(data_dir)
     statement_currencies = load_statement_currencies(data_dir)
-    countries = _issuer_countries(data_dir)
+    countries, names = _issuers(data_dir, "country"), _issuers(data_dir, "name")
     # the raw layer's own symbols count as bases too: a warrant the SEC
     # directory maps to its parent's CIK (DAVEW) is not in the universe
     derivatives = derivative_listings(_universe_symbols(data_dir) | set(symbols) | (census or set()))
@@ -959,7 +974,7 @@ def build_symbol_rows(
             currency=(quote_currency, reporting, rates),
             splits=splits.get(symbol),
             preferred=preferred,
-            unpriced=unpriced,
+            unpriced=unpriced or is_fractional_receipt(symbol, names.get(symbol)),
         )
         if not part.empty:
             parts.append(part)
@@ -1164,7 +1179,8 @@ BASE_REFERENCE_NAME = "base-reference.parquet"
 # 23: values only — no TTM over a quarter counted twice
 # 24: values only — the statements' currency of another listing with the same
 #     filing, and no price against statements in an unknown foreign currency
-ENGINE_SCHEMA_VERSION = 24
+# 25: values only — no price-based figure on a Brazilian or Canadian receipt
+ENGINE_SCHEMA_VERSION = 25
 
 
 def publish_incremental(

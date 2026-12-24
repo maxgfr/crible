@@ -718,6 +718,11 @@ recompute ships them):
   used). A listing whose own sources give no currency takes the one of another listing holding the
   same filing, figure for figure (Sandvik in Stuttgart: kronor, as in Stockholm). Without one, a
   listing quoted in another currency than its company's country gets no price-based column.
+- **Receipts of a fraction of a share carry no price-based column.** A Brazilian (`COWC34.SA`) or
+  Canadian (`COST.TO`, « CDR ») receipt is a fraction of the foreign share in a ratio no source
+  gives, while the share count is the company's: use the company's own listing. American receipts
+  keep their price, and one that stands for several shares (or for a part of one) is off by that
+  ratio.
 - **TTM**: the source (audited 10-Q or scraped) whose last quarter is the most recent wins; once
   the annual report is out, the fiscal year replaces an older window (a 10-K has no separate
   fourth quarter); a window ending more than 200 days before the price date is dropped.
