@@ -14,21 +14,30 @@ import functools
 import inspect
 import logging
 from collections.abc import Callable
+from types import ModuleType
 
 import pandas as pd
-from financetoolkit.ratios import (
-    efficiency_model,
-    liquidity_model,
-    profitability_model,
-    solvency_model,
-    valuation_model,
-)
 
 from crible.compute.canonical import average, price_shares
 
 log = logging.getLogger(__name__)
 
-RATIO_MODULES = [profitability_model, liquidity_model, solvency_model, efficiency_model, valuation_model]
+
+@functools.lru_cache(maxsize=1)
+def _ratio_modules() -> tuple[ModuleType, ...]:
+    """Loaded by the first compute, not with this module: the import takes most
+    of a second and 110 MB, and every command, the API and the MCP server
+    import this module without computing anything."""
+    from financetoolkit.ratios import (
+        efficiency_model,
+        liquidity_model,
+        profitability_model,
+        solvency_model,
+        valuation_model,
+    )
+
+    return profitability_model, liquidity_model, solvency_model, efficiency_model, valuation_model
+
 
 # Resolvable but never emitted: net_current_asset_value duplicates extras.ncav;
 # dividend_yield would be TOTAL dividends over the share price (bogus units —
@@ -157,6 +166,8 @@ def build_inputs(canonical: pd.DataFrame, price: pd.Series | None = None) -> dic
     # not raw fields — feed them the same published components reflection
     # already emits, so cash_conversion_cycle / operating_cycle wire up and
     # can never diverge from their displayed inputs.
+    from financetoolkit.ratios import efficiency_model
+
     dio = efficiency_model.get_days_of_inventory_outstanding(
         inputs["average_inventory"], c["cost_of_goods_sold"]
     )
@@ -192,7 +203,7 @@ def build_inputs(canonical: pd.DataFrame, price: pd.Series | None = None) -> dic
 def compute_ratios(canonical: pd.DataFrame, price: pd.Series | None = None) -> pd.DataFrame:
     inputs = build_inputs(canonical, price)
     out: dict[str, pd.Series] = {}
-    for module in RATIO_MODULES:
+    for module in _ratio_modules():
         for name, fn in inspect.getmembers(module, inspect.isfunction):
             if not name.startswith("get_"):
                 continue

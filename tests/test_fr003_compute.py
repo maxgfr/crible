@@ -1180,6 +1180,17 @@ def test_fr003_capex_ratios_read_capex_as_a_magnitude() -> None:
     assert row["capex_per_share"] == pytest.approx(30.0 / 100.0)
 
 
+def test_starting_crible_does_not_load_the_ratio_library() -> None:
+    """Most of the start of every command, the API and the MCP server went
+    into a library only a compute uses."""
+    code = (
+        "import sys, crible.cli, crible.api.main, crible.mcp_server; "
+        "assert 'financetoolkit' not in sys.modules"
+    )
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr
+
+
 def test_fr003_a_raising_ratio_function_is_logged(monkeypatch, caplog) -> None:
     import logging
 
