@@ -306,8 +306,11 @@ def _resolve_price(
         pd.notna(quote_features.get(col, float("nan"))) for col in MOMENTUM_COLUMNS
     )
     quote_asof = str(dated if pd.notna(dated) else price_quote[1]) if held else None
-    if not held and bars_asof and _days_between(bars_asof, str(close[1])) > MAX_MOMENTUM_AGE_DAYS:
+    # neither stands next to a price of long after it, whatever the other one has
+    if bars_asof and _days_between(bars_asof, str(close[1])) > MAX_MOMENTUM_AGE_DAYS:
         bar_features = {}
+    if quote_asof and _days_between(quote_asof, str(close[1])) > MAX_MOMENTUM_AGE_DAYS:
+        quote_features = {}
     from_quote = quote_asof is not None and (bars_asof is None or quote_asof > bars_asof)
     primary, secondary = (quote_features, bar_features) if from_quote else (bar_features, quote_features)
     if (

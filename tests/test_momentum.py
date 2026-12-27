@@ -202,6 +202,15 @@ def test_a_quote_without_momentum_leaves_that_of_the_bars() -> None:
     # a crawl missed since: nothing says what the share did
     assert pd.isna(latest("2026-07-17")["return_6m"])
 
+    # nor does a dump that is as old, or older than the bars
+    def dumped(momentum_asof: str) -> float:
+        held = {**empty, "return_6m": 9.0, "momentum_asof": momentum_asof}
+        quote = {"price_quote": (42.0, "2026-07-17"), "quote_features": held}
+        return build_symbol_snapshot("M.PA", frames, computed_at=1.0, **quote).iloc[-1]["return_6m"]
+
+    assert pd.isna(dumped("2025-09-01")) and pd.isna(dumped("2025-12-01"))
+    assert dumped("2026-07-10") == 9.0
+
 
 def test_a_bar_without_a_readable_date_is_left_out() -> None:
     from crible.compute.momentum import bars_features
