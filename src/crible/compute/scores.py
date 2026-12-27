@@ -13,7 +13,7 @@ import numpy as np
 import pandas as pd
 
 from crible.compute.beneish import beneish_components
-from crible.compute.canonical import average, finite, price_shares, prior_period
+from crible.compute.canonical import average, finite, gross_margin, price_shares, prior_period
 from crible.compute.montier import montier_components
 
 PIOTROSKI_CRITERIA = [
@@ -45,7 +45,7 @@ def piotroski(canonical: pd.DataFrame) -> pd.DataFrame:
     roa = finite(c["net_income"] / avg_assets)
     leverage = finite(c["total_debt"] / c["total_assets"])
     current_ratio = finite(c["current_assets"] / c["current_liabilities"])
-    gross_margin = finite((c["revenue"] - c["cost_of_goods_sold"]) / c["revenue"])
+    margin = finite(gross_margin(c))
     turnover = finite(c["revenue"] / avg_assets)
     # a parsed cash-flow statement without an issuance line is a genuine
     # non-issuer (the shareholder_yield reading); no statement at all stays NULL
@@ -71,7 +71,7 @@ def piotroski(canonical: pd.DataFrame) -> pd.DataFrame:
         "piotroski_leverage_decreasing": improving(leverage, lower=True),
         "piotroski_current_ratio_improving": improving(current_ratio),
         "piotroski_no_dilution": _criterion(issued == 0, issued),
-        "piotroski_gross_margin_improving": improving(gross_margin),
+        "piotroski_gross_margin_improving": improving(margin),
         "piotroski_asset_turnover_improving": improving(turnover),
     }
     out = pd.DataFrame(criteria, index=canonical.index)

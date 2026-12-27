@@ -59,8 +59,11 @@ imputée** ; la colonne `missing_inputs` du snapshot nomme les champs absents.
 
 Direction reminder: distress and manipulation scores are **risk** measures (lower is
 safer); value and quality metrics are **opportunity** measures (higher is better).
+A margin, a multiple or a rate is **empty when what it divides by is zero or less** (a
+negative revenue, an EBITDA or a pretax loss): its sign would mean the opposite.
 Rappel : les scores de détresse/manipulation mesurent un **risque** (plus bas = plus sûr) ;
-les métriques value/qualité mesurent une **opportunité** (plus haut = meilleur).
+les métriques value/qualité mesurent une **opportunité** (plus haut = meilleur). Une marge, un
+multiple ou un taux est **vide quand son diviseur est nul ou négatif** : son signe dirait le contraire.
 
 ---
 
@@ -293,10 +296,10 @@ crible préfère l'EBITDA reporté par le fournisseur quand il existe (meilleure
 dérive sinon en `EBIT + D&A`. `ebitda_margin` est la part du chiffre d'affaires qui atteint
 l'EBITDA.
 
-> **Caveat · Nuance** — This `ebitda` field can differ slightly from the EBITDA that
-> financetoolkit uses internally for `ev_to_ebitda_ratio` (which derives its own). · Ce champ
-> `ebitda` peut légèrement différer de l'EBITDA utilisé en interne par financetoolkit pour
-> `ev_to_ebitda_ratio`.
+> **Note** — `ev_to_ebitda_ratio` and `net_debt_to_ebitda_ratio` divide by this `ebitda`, the
+> one of the row, and are empty when it is zero or less. · `ev_to_ebitda_ratio` et
+> `net_debt_to_ebitda_ratio` divisent par cet `ebitda`, celui de la ligne, et sont vides
+> quand il est nul ou négatif.
 
 ---
 

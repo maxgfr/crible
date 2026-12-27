@@ -180,6 +180,14 @@ def average(series: pd.Series) -> pd.Series:
     return (series + prior_period(series)) / 2
 
 
+def gross_margin(canonical: pd.DataFrame) -> pd.Series:
+    """Gross profit over revenue, of a year with sales: the one definition, for
+    the published ratio and for the scores that ask whether it improves. The
+    cost of revenue of a source is not always what its gross profit is net of
+    (Centene: 98.6 % from the cost, 7.3 % from the gross profit it files)."""
+    return canonical["gross_profit"] / canonical["revenue"].where(canonical["revenue"] > 0)
+
+
 # a period-end count further than this factor from the weighted average is a
 # different share unit, not a buyback (Yahoo's BRK-B period-end count is in
 # class-A equivalents, ~1,500× smaller than its B-share average)

@@ -1235,14 +1235,14 @@ def test_fr003_a_raising_ratio_function_is_logged(monkeypatch, caplog) -> None:
 
     from crible.compute import ratios as ratios_module
 
-    def boom(revenue, cost_of_goods_sold):  # noqa: ARG001
+    def boom(net_income, revenue):  # noqa: ARG001
         raise ZeroDivisionError("boom")
 
-    monkeypatch.setattr(profitability_model, "get_gross_margin", boom)
+    monkeypatch.setattr(profitability_model, "get_net_profit_margin", boom)
     with caplog.at_level(logging.DEBUG, logger="crible.compute.ratios"):
         out = ratios_module.compute_ratios(_quickwin_canonical())
-    assert "gross_margin" not in out.columns
-    assert any("get_gross_margin" in r.getMessage() for r in caplog.records)
+    assert "net_profit_margin" not in out.columns
+    assert any("get_net_profit_margin" in r.getMessage() for r in caplog.records)
 
 
 def test_fr003_piotroski_is_null_when_its_inputs_are_missing() -> None:

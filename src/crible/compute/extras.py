@@ -13,7 +13,7 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
-from crible.compute.canonical import average, price_shares, prior_period, yoy_growth
+from crible.compute.canonical import average, gross_margin, price_shares, prior_period, yoy_growth
 
 
 def _cagr_3y(series: pd.Series) -> pd.Series:
@@ -56,8 +56,9 @@ def compute_extras(canonical: pd.DataFrame, price: pd.Series | None = None) -> p
     out = pd.DataFrame(index=canonical.index)
 
     # cash / earnings quality — no price needed
-    out["ebitda_margin"] = c["ebitda"] / c["revenue"]
-    out["fcf_margin"] = c["free_cash_flow"] / c["revenue"]
+    sales = c["revenue"].where(c["revenue"] > 0)
+    out["ebitda_margin"] = c["ebitda"] / sales
+    out["fcf_margin"] = c["free_cash_flow"] / sales
     # a loss converts into nothing: cash burnt over a loss would read as > 0
     out["fcf_conversion"] = c["free_cash_flow"] / c["net_income"].where(c["net_income"] > 0)
     # abs() tolerates either sign convention for the reported outflow; 0 → NaN
@@ -142,8 +143,7 @@ def compute_extras(canonical: pd.DataFrame, price: pd.Series | None = None) -> p
     # the last eight reported years, at least four. Loss-making gross lines
     # have no franchise to measure; a perfectly flat margin has no dispersion
     # to divide by (NaN, never infinity).
-    gross_margin = c["gross_profit"] / c["revenue"].where(c["revenue"] > 0)
-    window = gross_margin.rolling(MARGIN_STABILITY_YEARS, min_periods=MARGIN_STABILITY_MIN_YEARS)
+    window = gross_margin(c).rolling(MARGIN_STABILITY_YEARS, min_periods=MARGIN_STABILITY_MIN_YEARS)
     margin_mean, margin_std = window.mean(), window.std()
     out["gross_margin_stability"] = margin_mean.where(margin_mean > 0) / margin_std.where(
         margin_std > MARGIN_STD_FLOOR
