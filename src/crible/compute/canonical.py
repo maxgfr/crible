@@ -78,15 +78,23 @@ SHARE_FIELDS = ("shares_outstanding", "shares_outstanding_end")
 SHARE_SCALE_MAX_FACTOR = 1_000
 
 
-def scrub_share_scale(shares: pd.Series) -> pd.Series:
+def scrub_share_scale(shares: pd.Series, other: pd.Series | None = None) -> pd.Series:
     """NaN for share counts in another unit than the symbol's other periods
-    (the filer-level floor lives in providers/edgar.py), or that count none."""
+    (the filer-level floor lives in providers/edgar.py), or that count none. The
+    ``other`` count of the period, in the unit of its own ones, has the last word:
+    Badger Meter filed its average in thousands until 2022, and the 29 million of
+    the years since were the odd ones out."""
+
+    def in_unit(counts: pd.Series) -> pd.Series:
+        ratio = counts / counts.median()
+        return ratio.isna() | ratio.between(1 / SHARE_SCALE_MAX_FACTOR, SHARE_SCALE_MAX_FACTOR)
+
     shares = shares.where(shares > 0)
-    median = shares.median()
-    if pd.isna(median):
-        return shares
-    ratio = shares / median
-    return shares.where(ratio.isna() | ratio.between(1 / SHARE_SCALE_MAX_FACTOR, SHARE_SCALE_MAX_FACTOR))
+    kept = in_unit(shares)
+    if other is not None and not kept.all():
+        beside = shares / other.where(other > 0).where(in_unit(other.where(other > 0)))
+        kept |= beside.between(1 / END_SHARES_MAX_FACTOR, END_SHARES_MAX_FACTOR)
+    return shares.where(kept)
 
 
 # outflows reported negative (yfinance convention): their growth is the
@@ -372,8 +380,9 @@ def read_canonical(
         both_sides = both_sides.mask(merged["DebtUnsettled"].eq(1.0))
     derive("total_debt", both_sides)
     derive("ebitda", out["earnings_before_interest_and_taxes"] + out["depreciation_and_amortization"])
-    for share_column in SHARE_FIELDS:
-        out[share_column] = scrub_share_scale(out[share_column])
+    average, end = (out[field] for field in SHARE_FIELDS)
+    out["shares_outstanding"] = scrub_share_scale(average, end)
+    out["shares_outstanding_end"] = scrub_share_scale(end, average)
 
     out = out.sort_index()
     out = drop_partial_periods(out) if freq == "annual" else out
