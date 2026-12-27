@@ -135,6 +135,7 @@ button:disabled {
 }
 
 .error-banner {
+  overflow-wrap: anywhere; /* it quotes what was typed, however long */
   margin: 0 var(--space-3);
   padding: var(--space-2) var(--space-3);
   background: color-mix(in srgb, var(--color-danger) 12%, var(--color-bg-raised));
@@ -1342,7 +1343,9 @@ table.results .symlink:hover {
 /* ------------------------------------------------- presets popover */
 
 .presets-menu {
-  min-width: 360px;
+  min-width: min(360px, calc(100vw - 2 * var(--space-3)));
+  /* a long saved query ends in an ellipsis: it never widens the page */
+  max-width: calc(100vw - 2 * var(--space-3));
   max-height: 440px;
 }
 
@@ -1421,4 +1424,46 @@ table.results .symlink:hover {
   border: 1px solid var(--color-danger);
   border-radius: var(--radius-sm);
   font-size: var(--scale-small);
+}
+
+/* ------------------------------------------------- phone width */
+
+/* the page is as wide as the screen: rows of controls wrap, only the grid
+   scrolls sideways. The controls alone fill a phone's height, which left the
+   rows a strip of 50px: the page scrolls, and the grid is a screen tall */
+@media (max-width: 640px) {
+  .app {
+    height: auto;
+    min-height: 100vh;
+  }
+
+  .grid-wrap {
+    flex: 1 0 auto;
+    max-height: 85vh;
+  }
+
+  .topbar,
+  .qb-row {
+    flex-wrap: wrap;
+  }
+
+  .qb-row,
+  .querybuilder select {
+    max-width: 100%;
+  }
+
+  /* menus open from the left edge, whichever button they hang from */
+  .toolbar {
+    position: relative;
+  }
+
+  .picker {
+    position: static;
+  }
+
+  .picker-menu {
+    top: auto;
+    left: var(--space-3);
+    max-width: calc(100vw - 2 * var(--space-3));
+  }
 }
