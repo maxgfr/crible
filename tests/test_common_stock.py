@@ -401,3 +401,56 @@ def test_a_class_that_is_a_third_of_the_shares_is_no_unit() -> None:
     )
     assert row["market_cap"] == pytest.approx(6e9)
     assert row["price_to_earnings_ratio"] == pytest.approx(20.0)
+
+
+def test_the_dividends_of_a_filing_are_those_of_the_year_and_of_a_kind_of_share() -> None:
+    common, whole, preferred = (
+        "PaymentsOfDividendsCommonStock",
+        "PaymentsOfDividends",
+        "PaymentsOfDividendsPreferredStockAndPreferenceStock",
+    )
+    takes = "PreferredStockDividendsIncomeStatementImpact"
+
+    def dividends(**facts: float) -> tuple:
+        held = columns_of({"NetIncomeLoss": 900.0, **facts})
+        names = ("CashDividendsPaid", "CommonStockDividendPaid", "PreferredStockDividendPaid")
+        return tuple(held.get(name) for name in names)
+
+    # Citizens Financial: each has its line
+    assert dividends(**{common: -735.0, preferred: -131.0}) == (-735.0, -735.0, -131.0)
+    # the total is the two of them, or as much as the preferred take
+    assert dividends(**{common: -90.0, whole: -100.0, preferred: -10.0}) == (-90.0, -90.0, -10.0)
+    assert dividends(**{common: -90.0, whole: -100.0, takes: 11.0}) == (-90.0, -90.0, None)
+    # Annaly: what it declared after the year has the name of the common stock
+    assert dividends(**{common: -494.9, whole: -1882.2, takes: 140.0}) == (-1882.2, None, None)
+    assert dividends(**{whole: -100.0}) == (-100.0, None, None)
+
+
+def test_a_payout_out_of_the_filing_of_an_american_company() -> None:
+    """CTO Realty paid 37.9 million on its common stock, out of the 2.0 that its
+    preferred left it of a profit of 9.5, and was at 400 %."""
+    filed = {"NetIncome": 9.5 * M, "NetIncomeCommonStockholders": 2.0 * M}
+    filed |= {"BasicEPS": 0.06, "BasicAverageShares": 32.0 * M}
+    paid = columns_of({"PaymentsOfDividendsCommonStock": -37.9 * M})
+    row = _row(filed, cashflow=paid)
+    assert row["dividend_payout_ratio"] == pytest.approx(37.9 / 2.0)
+    assert row["dividend_coverage"] == pytest.approx(2.0 / 37.9)
+
+
+def test_the_earnings_per_share_of_an_investment_company() -> None:
+    """Main Street calls « earnings per share » its interest less its costs."""
+    held = {"EarningsPerShareBasic": 3.95, "EarningsPerShareBasicAndDiluted": 3.95}
+    assert columns_of(held)["BasicEPS"] == 3.95
+    held["InvestmentCompanyInvestmentIncomeLossFromOperationsPerShare"] = 5.52
+    assert columns_of(held)["BasicEPS"] == 5.52
+
+
+def test_shares_issued_during_the_year_are_no_class() -> None:
+    """Capital One paid for Discover in shares: the average count of 2025 is 86 % of the
+    last one, by accident what the preferred leave of the profit too."""
+    filed = {"NetIncome": 2453 * M, "NetIncomeCommonStockholders": 2181 * M}
+    filed |= {"BasicEPS": 4.03, "BasicAverageShares": 540.7 * M}
+    paid = {"PaymentsOfDividendsCommonStock": -1516 * M}
+    paid |= {"PaymentsOfDividendsPreferredStockAndPreferenceStock": -252 * M}
+    row = _row(filed, end=625.1 * M, cashflow=columns_of(paid))
+    assert row["dividend_payout_ratio"] == pytest.approx(1516 / 2181)

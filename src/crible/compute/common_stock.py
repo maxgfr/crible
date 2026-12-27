@@ -28,12 +28,14 @@ from crible.compute.canonical import align_periods, price_shares
 
 # the income of a share and its dividends, on the canonical frame, with the part of
 # the profit that is the shares' in every year, and whether the reported earnings say
-# another income than any that is known. Never published
+# another income than any that is known, and whether the preferred dividends are all
+# that the shares do not have. Never published
 INCOME = "_common_income"
 DIVIDENDS = "_common_dividends"
 PART = "_common_part"
 DISPUTED = "_disputed_income"
-COLUMNS = (INCOME, DIVIDENDS, PART, DISPUTED)
+PREFERRED = "_all_but_the_preferred"
+COLUMNS = (INCOME, DIVIDENDS, PART, DISPUTED, PREFERRED)
 
 # the count of the year and the reported earnings per share are of two sources, and
 # those have two decimals
@@ -126,7 +128,7 @@ def with_common_stock(
         return canonical
 
     paid, deducted = canonical["dividends_paid"].abs(), income - earned
-    to_common = nothing
+    to_common, but_preferred = nothing, known & False
     for row in reported("cashflow", "CommonStockDividendPaid"):
         alone = row["CommonStockDividendPaid"].abs()
         to_common = to_common.fillna(paid.where((alone - paid).abs() <= SAME_DIVIDEND * paid))
@@ -134,7 +136,9 @@ def with_common_stock(
         preferred = row["PreferredStockDividendPaid"].abs()
         taken_off = (preferred - deducted).abs() <= SAME_DEDUCTION * deducted
         to_common = to_common.fillna((paid - preferred).where(taken_off & (preferred <= paid)))
-    out = canonical.assign(**{INCOME: earned, DIVIDENDS: to_common, PART: part, DISPUTED: disputed})
+        but_preferred |= taken_off & (preferred > 0)
+    told = (earned, to_common, part, disputed, but_preferred)
+    out = canonical.assign(**dict(zip(COLUMNS, told, strict=True)))
     # the dividends are those of every class, or of all the owners of the profit
     out[DIVIDENDS] = to_common.where(known | earned.isna()).mask(_of_one_class(out))
     return out
@@ -248,10 +252,12 @@ def _told_by(reported: pd.Series, shares: pd.Series, own: pd.Series, income: pd.
 
 def _of_one_class(canonical: pd.DataFrame) -> pd.Series:
     """The years whose average counts one class of the shares, that has as much of
-    the profit, or the shares of a class one by one that are worth a tenth."""
+    the profit, or the shares of a class one by one that are worth a tenth. Not those
+    in which shares were issued, and that leave the preferred theirs."""
     part = canonical["shares_outstanding"] / price_shares(canonical)
     of_profit = canonical[INCOME] / canonical["net_income"]
-    return ~part.between(CLASS_PART, 1 / CLASS_PART) & ((of_profit / part - 1).abs() <= SAME_PART)
+    of_class = ~part.between(CLASS_PART, 1 / CLASS_PART) & ((of_profit / part - 1).abs() <= SAME_PART)
+    return of_class & ~canonical[PREFERRED]
 
 
 def common_income(canonical: pd.DataFrame) -> pd.Series:
