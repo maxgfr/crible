@@ -726,6 +726,115 @@ describe("presets popover", () => {
     expect(saved().map((p: { dsl: string }) => p.dsl)).toEqual(["fcf_margin >= 0.05"]);
   });
 
+  describe("a preset opened here and changed elsewhere", () => {
+    const cows = { id: "custom-cash-cows", name: "Cash cows", description: "custom preset", dsl: "fcf_margin >= 0.05", listings: "main" };
+    const saved = () => JSON.parse(localStorage.getItem("crible.custom-presets") ?? "[]");
+    const elsewhere = (...entries: object[]) => {
+      localStorage.setItem("crible.custom-presets", JSON.stringify(entries));
+      act(() => void window.dispatchEvent(new StorageEvent("storage", { key: "crible.custom-presets" })));
+    };
+    /** `run`: what the screen shows from now on; `save`: saves it under a name. */
+    const openMenu = async (...entries: object[]) => {
+      vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, status: 200, json: async () => [] })));
+      localStorage.setItem("crible.custom-presets", JSON.stringify(entries));
+      const menu = (dsl: string, mainOnly: boolean, ran: string | null) => (
+        <PresetsMenu onPick={() => {}} currentQuery={dsl} activeDsl={ran} mainOnly={mainOnly} />
+      );
+      const { rerender } = render(menu("", true, null));
+      const trigger = await rtl.findByRole("button", { name: /^Preset/ });
+      const show = () => trigger.getAttribute("aria-expanded") === "true" || fireEvent.click(trigger);
+      return {
+        run: (dsl: string, mainOnly = true, ran: string | null = dsl) => rerender(menu(dsl, mainOnly, ran)),
+        pick: (name: string) => {
+          show();
+          fireEvent.click(rtl.getByText(name, { selector: ".preset-name" }));
+        },
+        save: (name: string) => {
+          show();
+          fireEvent.change(rtl.getByLabelText("New preset name"), { target: { value: name } });
+          fireEvent.submit(rtl.getByLabelText("New preset name").closest("form")!);
+        },
+      };
+    };
+
+    it("keeps that change however many times it is saved here", async () => {
+      const { run, pick, save } = await openMenu(cows);
+      pick("Cash cows");
+      run(cows.dsl, false);
+      elsewhere({ ...cows, dsl: "fcf_margin >= 0.3" });
+      const { listings: _, ...everywhere } = cows;
+      for (let i = 0; i < 2; i++) {
+        save("Cash cows");
+        expect(saved()).toEqual([{ ...everywhere, dsl: "fcf_margin >= 0.3" }]);
+      }
+    });
+
+    it("asks first, also when another preset has the same query", async () => {
+      const { listings: _, ...everywhere } = { ...cows, id: "custom-cash-cows-all", name: "Cash cows all" };
+      const { run, pick, save } = await openMenu(cows, everywhere);
+      pick("Cash cows all");
+      run(cows.dsl, false);
+      run("fcf_margin >= 0.1", false, cows.dsl);
+      elsewhere(cows, { ...everywhere, dsl: "fcf_margin >= 0.2" });
+      save("Cash cows all");
+      expect(saved()[1].dsl).toBe("fcf_margin >= 0.2");
+      fireEvent.click(rtl.getByRole("button", { name: "Replace anyway" }));
+      expect(saved()[1]).toEqual({ ...everywhere, dsl: "fcf_margin >= 0.1" });
+    });
+
+    it("asks first, also when a permalink opened both", async () => {
+      const other = { ...cows, id: "custom-cash-cows-all", name: "Cash cows all" };
+      const { run, save } = await openMenu(cows, other);
+      run(cows.dsl);
+      run("fcf_margin >= 0.1", true, cows.dsl);
+      elsewhere(cows, { ...other, dsl: "fcf_margin >= 0.2" });
+      save("Cash cows all");
+      expect(saved()[1].dsl).toBe("fcf_margin >= 0.2");
+      expect(rtl.getByRole("button", { name: "Replace anyway" })).toBeInTheDocument();
+    });
+
+    const longer = "fcf_margin >= 0.05 and roe > 0.2";
+    /** What is stored fits, and nothing longer. */
+    const full = () => {
+      const { setItem } = Storage.prototype;
+      return vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, key, value) {
+        if (value.includes(longer)) throw new DOMException("quota exceeded", "QuotaExceededError");
+        setItem.call(this, key, value);
+      });
+    };
+
+    it.each([["picked", true], ["typed again", false]])("is not said to be saved when it was not (%s)", async (_, isPicked) => {
+      const { run, pick, save } = await openMenu(cows);
+      if (isPicked) pick("Cash cows");
+      run(longer);
+      const setItem = full();
+      for (let i = 0; i < 2; i++) {
+        save("Cash cows");
+        expect(rtl.getByRole("alert")).toHaveTextContent(/lost on reload/);
+      }
+      // what is listed is only on this page: opening it does not make it the saved one
+      pick("Cash cows");
+      setItem.mockRestore();
+      save("Cash cows");
+      expect(saved()).toEqual([{ ...cows, dsl: longer }]);
+      expect(rtl.queryByRole("alert")).not.toBeInTheDocument();
+    });
+
+    it("still asks after a save that failed", async () => {
+      const { run, pick, save } = await openMenu(cows);
+      pick("Cash cows");
+      run(longer);
+      const setItem = full();
+      save("Cash cows");
+      setItem.mockRestore();
+      elsewhere({ ...cows, dsl: "fcf_margin >= 0.3" });
+      save("Cash cows");
+      expect(saved()[0].dsl).toBe("fcf_margin >= 0.3");
+      fireEvent.click(rtl.getByRole("button", { name: "Replace anyway" }));
+      expect(saved()[0].dsl).toBe(longer);
+    });
+  });
+
   it("says so when storage refuses to keep a saved preset", async () => {
     vi.stubGlobal(
       "fetch",

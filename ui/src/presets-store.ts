@@ -122,14 +122,15 @@ export function freePresetId(entries: readonly unknown[], name: string): string 
 type Content = Omit<Preset, "id">;
 
 /** A preset changed on two sides since `base`, field by field. Where both
- *  changed the same field, that of `mine`: a clash. */
+ *  changed the same field, that of `mine`: a clash. Without a `base`, so is any
+ *  difference: a field that is not there says something too. */
 export function mergePresets(base: Content | undefined, mine: Content, theirs: Content): { value: Content; clash: boolean } {
   let clash = false;
   const value: Record<string, unknown> = {};
   for (const key of new Set([...Object.keys(theirs), ...Object.keys(mine)]) as Set<keyof Content>) {
     const [was, a, b] = [base, mine, theirs].map((side) => JSON.stringify(side?.[key]));
-    if (a !== b && a !== was && b !== was) clash = true;
-    const kept = a === was ? theirs[key] : mine[key];
+    if (a !== b && (!base || (a !== was && b !== was))) clash = true;
+    const kept = base && a === was ? theirs[key] : mine[key];
     if (kept !== undefined) value[key] = kept;
   }
   return { value: value as unknown as Content, clash };

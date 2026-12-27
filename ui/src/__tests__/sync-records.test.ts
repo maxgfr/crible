@@ -73,6 +73,9 @@ describe("mergePresets", () => {
     expect(mergePresets(base, mine, theirs)).toEqual({ value: mine, clash: true });
     expect(mergePresets(undefined, mine, theirs).clash).toBe(true);
     expect(mergePresets(base, mine, mine).clash).toBe(false);
+    // no listings: all of them, which is a choice too
+    const main = { ...base, listings: "main" as const };
+    for (const [a, b] of [[main, base], [base, main]] as const) expect(mergePresets(undefined, a, b)).toEqual({ value: a, clash: true });
   });
 });
 

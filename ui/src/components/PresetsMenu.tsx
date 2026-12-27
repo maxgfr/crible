@@ -45,8 +45,10 @@ export function PresetsMenu({ onPick, currentQuery, activeDsl, mainOnly }: Props
   const [saveName, setSaveName] = useState("");
   // the last change could not be stored: say so rather than look saved
   const [unsaved, setUnsaved] = useState(false);
-  /** the saved preset that was opened, as it was then */
-  const [opened, setOpened] = useState<Preset | null>(null);
+  /** the custom preset last picked or saved here, with the values it had here then */
+  const [picked, setPicked] = useState<Preset | null>(null);
+  /** those that a reload or a permalink opened: they had the query of the screen */
+  const [matching, setMatching] = useState<Preset[]>([]);
   /** what it became elsewhere, when saving would undo that */
   const [clash, setClash] = useState<Preset | null>(null);
   const [panelFailed, setPanelFailed] = useState(false);
@@ -80,10 +82,22 @@ export function PresetsMenu({ onPick, currentQuery, activeDsl, mainOnly }: Props
 
   const all = useMemo(() => [...shipped, ...custom], [shipped, custom]);
   const active = all.find((p) => activeDsl != null && p.dsl === activeDsl) ?? null;
-  // a reload, or a permalink, opens one too
+  // several can have one query: the name to save under tells which was meant.
+  // What could not be stored is not what a save would replace
   useEffect(() => {
-    if (active?.id.startsWith("custom-")) setOpened((o) => (o?.id === active.id ? o : active));
-  }, [active]);
+    if (unsaved) return;
+    const found = custom.filter((p) => p.dsl === activeDsl);
+    if (found.length === 0) return;
+    setMatching((was) => {
+      // as they were then, even if they changed elsewhere since
+      const kept = was.filter((p) => p.dsl === activeDsl || found.some(({ id }) => id === p.id));
+      return [...kept, ...found.filter((p) => !kept.some(({ id }) => id === p.id))];
+    });
+  }, [custom, activeDsl, unsaved]);
+  const openAs = (preset: Preset) => {
+    setPicked(preset);
+    setMatching((was) => was.filter(({ id }) => id !== preset.id));
+  };
   const groups = useMemo(() => {
     const byGroup = new Map<string, Preset[]>();
     for (const preset of all) {
@@ -104,16 +118,24 @@ export function PresetsMenu({ onPick, currentQuery, activeDsl, mainOnly }: Props
    *  what it became elsewhere. */
   const save = (theirs: Preset | undefined) => {
     const name = saveName.trim();
-    let mine: Omit<Preset, "id"> = { name, description: "custom preset", dsl: currentQuery, ...(mainOnly ? { listings: "main" } : {}) };
-    if (theirs && opened && findCustomPreset([opened], name)) {
+    const here: Omit<Preset, "id"> = { name, description: "custom preset", dsl: currentQuery, ...(mainOnly ? { listings: "main" } : {}) };
+    let mine = here;
+    const opened = findCustomPreset(picked ? [picked, ...matching] : matching, name);
+    if (theirs && opened) {
       const { id: _, ...content } = theirs;
-      const { value, clash: isClash } = mergePresets(opened, mine, content);
-      if (isClash && !asked) return setClash(theirs);
+      const { value, clash: isClash } = mergePresets(opened, here, content);
+      if (isClash && !asked) {
+        // the question is about what is stored, not about a save that failed
+        applyChange({ presets: loadCustomPresets(), persisted: true });
+        return setClash(theirs);
+      }
       mine = value;
     }
     const result = saveCustomPreset(name, mine.dsl, mine.listings === "main");
     applyChange(result);
-    setOpened(findCustomPreset(result.presets, name) ?? null);
+    // the query bar still has the values of here, not those from elsewhere
+    const saved = findCustomPreset(result.presets, name);
+    if (saved && result.persisted) openAs({ ...here, id: saved.id });
     setClash(null);
     setSaveName("");
   };
@@ -155,7 +177,7 @@ export function PresetsMenu({ onPick, currentQuery, activeDsl, mainOnly }: Props
                     className="preset-pick"
                     title={preset.description}
                     onClick={() => {
-                      if (preset.id.startsWith("custom-")) setOpened(preset);
+                      if (preset.id.startsWith("custom-") && !unsaved) openAs(preset);
                       onPick(preset);
                       setOpen(false);
                     }}
