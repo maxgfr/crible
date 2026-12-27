@@ -109,6 +109,51 @@ def quote_currency(symbol: str, listing_currency: str | None) -> str | None:
     return listing_currency
 
 
+# Santiago lists an American share twice, in dollars (IBM) and in pesos
+# (IBMCL). Yahoo files both under the first, says « USD », and its bars are
+# either one's from day to day: VZ.SN closed at 46,394 « dollars ».
+SANTIAGO = ".SN"
+# a peso is worth a thousandth of a dollar: nothing between the two
+PESO_BAR_FACTOR = 50
+
+
+def home_closes(data_dir: Path | str) -> dict[str, float]:
+    """Every Santiago line listed in dollars → the last close of the same share
+    (the same ISIN) on its American listing, NaN when none is known."""
+    from crible.ingest.price_import import load_prices_latest
+
+    try:
+        listings = pd.read_parquet(
+            Path(data_dir) / "universe.parquet", columns=["symbol", "isin", "currency"]
+        )
+    except (OSError, ValueError, KeyError):
+        return {}
+    listings = listings[listings["currency"] == "USD"]
+    symbols = listings["symbol"].astype(str)
+    abroad = listings[symbols.str.endswith(SANTIAGO)]
+    if abroad.empty:
+        return {}
+    closes = load_prices_latest(data_dir).set_index("symbol")["close"]
+    american = listings[~symbols.str.contains(".", regex=False)]
+    american = american.assign(close=american["symbol"].map(closes).astype(float))
+    by_isin = american.dropna(subset=["isin", "close"]).groupby("isin")["close"].first()
+    return dict(zip(abroad["symbol"].astype(str), abroad["isin"].map(by_isin).astype(float), strict=True))
+
+
+def dollar_bars(bars: pd.DataFrame, symbol: str, home: dict[str, float]) -> pd.DataFrame:
+    """The daily bars of a listing, without those in pesos when it is a
+    Santiago line in dollars (``home_closes``). The share's own American price
+    tells them apart; without it nothing does, and none is kept."""
+    if symbol not in home:
+        return bars
+    if "_quote_currency" in bars.columns and bars["_quote_currency"].dropna().ne("USD").any():
+        return bars  # said to be in another currency: read in that one
+    column = next((c for c in ("Close", "close", "Adj Close") if c in bars.columns), None)
+    if column is None:
+        return bars
+    return bars[pd.to_numeric(bars[column], errors="coerce") < PESO_BAR_FACTOR * home[symbol]]
+
+
 # the currency companies of a country file in, unless they say otherwise. Only read
 # when no source gives the statements' currency (see ``foreign_quote``).
 HOME_CURRENCIES = {

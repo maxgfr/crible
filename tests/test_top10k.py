@@ -578,3 +578,26 @@ def test_snapshot_caps_are_read_in_the_reporting_currency(tmp_path) -> None:
     caps = snapshot_caps(tmp_path).set_index("symbol")
     assert caps.loc["MT.AS", "snap_currency"] == "USD"
     assert caps.loc["AIR.PA", "snap_currency"] == "EUR"
+
+
+def test_a_cap_read_in_pesos_is_not_carried_over() -> None:
+    """The ECB rates no peso: a cap kept from the previous universe on a
+    Santiago or Buenos Aires line was one in pesos taken for dollars."""
+    from crible.universe_caps import build_cap_table
+
+    symbols = ["META.SN", "BMA.BA", "GONE.PA"]
+    previous = pd.DataFrame(
+        {
+            "symbol": symbols,
+            "cap_eur": [1.39e15, 6.9e12, 5e9],
+            "cap_asof": "2026-11-04",
+            "cap_source": "carryover",
+            "top10k": True,
+        }
+    )
+    universe = _uni([{"symbol": s} for s in symbols])
+    caps = build_cap_table(universe, None, None, previous, RATES, NOW).set_index("symbol")
+    assert caps["cap_eur"].isna().to_dict() == {"META.SN": True, "BMA.BA": True, "GONE.PA": False}
+    # offline there is no rate at all: nothing is known, and nothing is thrown away
+    offline = build_cap_table(universe, None, None, previous, {}, NOW)
+    assert offline["cap_eur"].notna().all()

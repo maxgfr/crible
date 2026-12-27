@@ -26,6 +26,7 @@ from pathlib import Path
 import pandas as pd
 
 from crible.ingest.price_import import ImportReport, _merge_and_publish, universe_symbols
+from crible.providers.fx import MINOR_UNITS
 
 log = logging.getLogger("crible.ingest.tradingview")
 
@@ -46,6 +47,10 @@ SCAN_COLUMNS = [
     "type",
     "subtype",
     "isin",
+    # the currency of the market cap, which is not the one of the close: a US
+    # share in Santiago is quoted in dollars and its company sized in pesos, a
+    # London line is quoted in pence and sized in pounds
+    "fundamental_currency_code",
 ]
 
 CAPS_DIR = "caps"
@@ -333,6 +338,29 @@ def _match_universe(table: pd.DataFrame, known: set[str], isin_table: pd.DataFra
     return table.assign(symbol=symbols, match_method=methods)
 
 
+def _in_listing_currency(quotes: pd.DataFrame, data_dir: Path | str) -> pd.Series:
+    """Whether a close is in the currency its listing is read in. The
+    distillate keeps no currency: the Toronto quote of a line known by its OTC
+    symbol passed for dollars, the dollar line of a Chilean share for pesos.
+    An unknown currency on either side says nothing."""
+    listed = _listed_currencies(data_dir)
+
+    def major(currency) -> str | None:
+        return MINOR_UNITS.get(currency, (currency, 1))[0] if isinstance(currency, str) and currency else None
+
+    read_in = quotes["symbol"].map(listed).map(major)
+    quoted_in = quotes["currency"].map(major)
+    return read_in.isna() | quoted_in.isna() | (read_in == quoted_in)
+
+
+def _listed_currencies(data_dir: Path | str) -> dict[str, str]:
+    try:
+        table = pd.read_parquet(Path(data_dir) / "universe.parquet", columns=["symbol", "currency"]).dropna()
+    except (OSError, ValueError, KeyError):  # no universe, or one without currencies
+        return {}
+    return dict(zip(table["symbol"].astype(str), table["currency"].astype(str), strict=True))
+
+
 def _write_census(data_dir: Path | str, table: pd.DataFrame) -> Path:
     directory = Path(data_dir) / CAPS_DIR
     directory.mkdir(parents=True, exist_ok=True)
@@ -374,6 +402,8 @@ def import_tradingview(
     table = table[table["type"] == "stock"]  # belt and braces vs schema drift
     known = universe_symbols(data_dir)
     table = _match_universe(table, known, _universe_isin_table(data_dir))
+    if "fundamental_currency_code" not in table.columns:
+        table["fundamental_currency_code"] = None
 
     now = time.time()
     asof = _price_asof()
@@ -389,6 +419,7 @@ def import_tradingview(
             "subtype",
             "isin",
             "market_cap_basic",
+            "fundamental_currency_code",
             "currency",
             "close",
             "volume",
@@ -396,12 +427,20 @@ def import_tradingview(
             "tv_exchange",
             "match_method",
         ]
-    ].rename(columns={"market_cap_basic": "market_cap", "tv_exchange": "exchange", "description": "name"})
+    ].rename(
+        columns={
+            "market_cap_basic": "market_cap",
+            "fundamental_currency_code": "cap_currency",
+            "tv_exchange": "exchange",
+            "description": "name",
+        }
+    )
     census = census.assign(asof=asof, source="tradingview", imported_at=now)
     _write_census(data_dir, census.reset_index(drop=True))
 
     quotes = table[table["symbol"].notna() & table["close"].notna()]
     quotes = quotes[pd.to_numeric(quotes["close"], errors="coerce") > 0]
+    quotes = quotes[_in_listing_currency(quotes, data_dir)]
     # several venues can map onto one universe symbol (BMV+BIVA → .MX):
     # keep the largest-cap row, deterministically
     quotes = quotes.sort_values(["market_cap_basic", "tv_symbol"], na_position="first").drop_duplicates(

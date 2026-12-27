@@ -75,12 +75,15 @@ def load_census(data_dir: Path | str) -> pd.DataFrame | None:
     path = Path(data_dir) / "caps" / "tradingview.parquet"
     if not path.exists():
         return None
-    table = pd.read_parquet(
-        path, columns=["symbol", "isin", "market_cap", "currency", "volume", "country", "asof"]
-    )
+    table = pd.read_parquet(path)
     table = table[table["symbol"].notna()]
     if not len(table):
         return None
+    if "cap_currency" in table.columns:
+        # the currency of the close is another one in Santiago, Buenos Aires
+        # and London; a census older than the column only has that one
+        table["currency"] = table["cap_currency"].fillna(table["currency"])
+    table = table[["symbol", "isin", "market_cap", "currency", "volume", "country", "asof"]]
     return (
         table.sort_values("market_cap", na_position="first")
         .drop_duplicates("symbol", keep="last")
@@ -137,6 +140,19 @@ def snapshot_caps(data_dir: Path | str) -> pd.DataFrame | None:
     return latest[["symbol", "snap_cap", "snap_currency", "snap_asof"]].reset_index(drop=True)
 
 
+# venues sized in a currency the ECB publishes no rate for
+UNRATED_VENUES = {".SN": "CLP", ".BA": "ARS"}
+
+
+def _misread_carryover(symbols: pd.Series, rates: dict[str, float]) -> pd.Series:
+    """Previous caps that can only come from pesos read as dollars: no rate
+    ever converted them (IBM in Santiago ranked fifth in the world at 256
+    trillion euros), so the last known figure is not one to keep. Without
+    rates at all (offline) nothing is said."""
+    venue = symbols.astype(str).str.extract(r"(\.[A-Z]+)$", expand=False).map(UNRATED_VENUES)
+    return venue.notna() & ~venue.isin(set(rates)) & bool(rates)
+
+
 def _census_is_fresh(asof, now: float) -> bool:
     try:
         stamp = datetime.fromisoformat(str(asof)).timestamp()
@@ -185,6 +201,7 @@ def build_cap_table(
         caps = caps.merge(prev, on="symbol", how="left")
     else:
         caps = caps.assign(prev_cap_eur=float("nan"), prev_asof=None, prev_source=None, prev_top10k=None)
+    caps["prev_cap_eur"] = caps["prev_cap_eur"].mask(_misread_carryover(caps["symbol"], rates))
 
     cap_eur, cap_asof, cap_source = [], [], []
     for row in caps.itertuples():

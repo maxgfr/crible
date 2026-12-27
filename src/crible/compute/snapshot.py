@@ -37,7 +37,14 @@ from crible.compute.ratios import RATIO_DENYLIST, compute_ratios, price_dependen
 from crible.compute.scores import all_scores
 from crible.ingest.raw import RawInventory, iter_raw_files
 from crible.providers.audited import merge_audited
-from crible.providers.fx import foreign_quote, load_rates, price_factor, quote_currency
+from crible.providers.fx import (
+    dollar_bars,
+    foreign_quote,
+    home_closes,
+    load_rates,
+    price_factor,
+    quote_currency,
+)
 
 log = logging.getLogger("crible.compute.snapshot")
 
@@ -889,6 +896,7 @@ def build_symbol_rows(
     quotes = _price_quotes(data_dir)
     quote_currencies = _listing_currencies(data_dir)
     rates = load_rates(data_dir)
+    at_home = home_closes(data_dir)
     splits = _load_splits(data_dir)
     statement_currencies = load_statement_currencies(data_dir)
     countries, names = _issuers(data_dir, "country"), _issuers(data_dir, "name")
@@ -950,6 +958,9 @@ def build_symbol_rows(
             scraped = {key: frame for key, frame in scraped.items() if key[0] == "prices"}
         quote = quotes.get(symbol)
         quote_currency = _crawled_quote_currency(scraped) or quote_currencies.get(symbol)
+        if ("prices", "daily") in scraped:
+            bars = dollar_bars(scraped[("prices", "daily")], symbol, at_home)
+            scraped = {**scraped, ("prices", "daily"): bars}
         reporting = audited_currency or _reporting_currency(scraped) or statement_currencies.get(symbol)
         lent = None if reporting else (borrowed or {}).get(symbol)
         reporting = reporting or lent
@@ -1180,7 +1191,8 @@ BASE_REFERENCE_NAME = "base-reference.parquet"
 # 24: values only — the statements' currency of another listing with the same
 #     filing, and no price against statements in an unknown foreign currency
 # 25: values only — no price-based figure on a Brazilian or Canadian receipt
-ENGINE_SCHEMA_VERSION = 25
+# 26: values only — no price in pesos on a dollar line of Santiago
+ENGINE_SCHEMA_VERSION = 26
 
 
 def publish_incremental(

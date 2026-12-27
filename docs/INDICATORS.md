@@ -718,6 +718,10 @@ recompute ships them):
   used). A listing whose own sources give no currency takes the one of another listing holding the
   same filing, figure for figure (Sandvik in Stuttgart: kronor, as in Stockholm). Without one, a
   listing quoted in another currency than its company's country gets no price-based column.
+- **American shares in Santiago.** The exchange lists them twice, in dollars (`VZ`) and in pesos
+  (`VZCL`), and Yahoo mixes the bars of both under the dollar line, `VZ.SN`. The share's own
+  American price (same ISIN) tells them apart, a peso being a thousandth of a dollar: only the
+  bars in dollars are read, by the snapshot and by the price chart. No American price → no bar.
 - **Receipts of a fraction of a share carry no price-based column.** A Brazilian (`COWC34.SA`) or
   Canadian (`COST.TO`, « CDR ») receipt is a fraction of the foreign share in a ratio no source
   gives, while the share count is the company's: use the company's own listing. American receipts

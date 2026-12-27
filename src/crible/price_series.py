@@ -21,6 +21,7 @@ import pandas as pd
 
 from crible.dataset import is_dataset_file
 from crible.ingest.raw import newest_raw_file
+from crible.providers.fx import SANTIAGO, dollar_bars, home_closes
 
 SERIES_WINDOW_DAYS = 400  # covers the 1-year chart + the 6-month return base
 SERIES_DIR = "prices"
@@ -105,6 +106,7 @@ def _load_yf_series(data_dir: Path | str, symbol: str | None = None) -> pd.DataF
             directories = [exact] if exact.parent == root and exact.is_dir() else []
         except OSError:  # a 255-char symbol: ENAMETOOLONG is a miss, not a 500
             directories = []
+    home = home_closes(data_dir) if symbol is None or symbol.endswith(SANTIAGO) else {}
     parts = []
     for directory in directories:
         newest = newest_raw_file(directory, "prices", "daily")
@@ -116,7 +118,7 @@ def _load_yf_series(data_dir: Path | str, symbol: str | None = None) -> pd.DataF
             if "_symbol" in raw.columns and len(raw)
             else (directory.name.split("=", 1)[1])
         )
-        parts.append(normalize_yf_bars(raw, str(name)))
+        parts.append(normalize_yf_bars(dollar_bars(raw, str(name), home), str(name)))
     return _concat(parts)
 
 

@@ -465,3 +465,52 @@ def test_a_receipt_of_a_fraction_of_a_share_is_not_priced_as_the_share(tmp_path,
     rebuilt.clear()
     assert snap.publish_incremental(tmp_path) is None  # and nothing is built again
     assert not rebuilt
+
+
+def _quotes(data_dir, closes: dict[str, float]) -> None:
+    pd.DataFrame(
+        {
+            "symbol": list(closes),
+            "close": list(closes.values()),
+            "price_asof": "2026-03-01",
+            "source": "tradingview",
+            "imported_at": 0.0,
+        }
+    ).to_parquet(data_dir / "prices-latest.parquet")
+
+
+def test_a_santiago_line_in_dollars_is_not_priced_in_pesos(tmp_path) -> None:
+    """Verizon in Santiago: two lines there, one in dollars and one in pesos.
+    Yahoo mixes their bars under the first and calls them dollars: the company
+    was worth 174 trillion euros at a P/E of 11,392."""
+    from crible.price_series import load_symbol_series
+
+    for symbol in ("VZ", "VZ.SN", "XOM.SN", "CHILE.SN"):
+        _company(tmp_path, symbol)
+    for symbol in ("VZ.SN", "XOM.SN", "CHILE.SN"):
+        write_raw_statement(
+            tmp_path,
+            symbol=symbol,
+            provider="yfinance",
+            statement_type="prices",
+            freq="daily",
+            frame=pd.DataFrame(
+                {"Date": ["2026-03-02", "2026-03-03", "2026-03-04"], "Close": [47.0, 48.0, 46394.0]}
+            ),
+            fetched_at=2000.0,
+        )
+    pd.DataFrame(
+        {
+            "symbol": ["VZ", "VZ.SN", "XOM.SN", "CHILE.SN"],
+            "isin": ["US92343V1044", "US92343V1044", None, "CLP0939W1081"],
+            "currency": ["USD", "USD", "USD", "CLP"],
+        }
+    ).to_parquet(tmp_path / "universe.parquet")
+    _quotes(tmp_path, {"VZ": 48.06})
+    snapshot = snap.publish_incremental(tmp_path)
+    assert _latest(snapshot, "VZ.SN")["market_cap"] == pytest.approx(480.0)
+    assert _latest(snapshot, "VZ.SN")["price_asof"] == "2026-03-03"
+    # nothing tells the dollars of this one from its pesos
+    assert pd.isna(_latest(snapshot, "XOM.SN")["market_cap"])
+    assert load_symbol_series(tmp_path, "VZ.SN")["close"].tolist() == [47.0, 48.0]
+    assert load_symbol_series(tmp_path, "CHILE.SN")["close"].tolist() == [47.0, 48.0, 46394.0]

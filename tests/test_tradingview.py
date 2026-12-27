@@ -200,3 +200,69 @@ def test_price_asof_is_the_last_closed_session() -> None:
         _price_asof(datetime(2026, 10, 13, 22, 0, tzinfo=timezone.utc)) == "2026-10-13"
     )  # Tuesday, all closed
     assert _price_asof(datetime(2026, 10, 11, 23, 0, tzinfo=timezone.utc)) == "2026-10-09"  # Sunday
+
+
+def test_a_cap_is_in_its_own_currency_and_a_close_in_the_one_of_its_listing(tmp_path) -> None:
+    """Santiago quotes IBM in dollars and sizes it in pesos (IBM.SN ranked
+    fifth in the world); a Chilean share has a dollar line whose close is
+    another number; London quotes in pence and sizes in pounds."""
+    from crible.universe_caps import load_census
+
+    pd.DataFrame(
+        {
+            "symbol": ["IBM.SN", "CHILE.SN", "SHEL.L", "SRVTF"],
+            "isin": ["US4592001014", "CLP0939W1081", "GB00BP6MXD84", "CA8176481076"],
+            "country": ["US", "CL", "GB", "CA"],
+            "currency": ["USD", "CLP", "GBP", "USD"],
+        }
+    ).to_parquet(tmp_path / "universe.parquet", index=False)
+
+    def row(*args, cap_currency, **kwargs):
+        return {**_row(*args, **kwargs), "fundamental_currency_code": cap_currency}
+
+    rows = {
+        "chile": [
+            row("chile", "BCS", "IBM", close=282.08, currency="USD", cap=2.7e14, cap_currency="CLP"),
+            row("chile", "BCS", "CHILE", close=188.2, currency="CLP", cap=1.9e13, cap_currency="CLP"),
+            row(
+                "chile",
+                "BCS",
+                "CHILE1",
+                close=0.21,
+                currency="USD",
+                cap=1.9e13,
+                cap_currency="CLP",
+                isin="CLP0939W1081",
+            ),
+        ],
+        "uk": [row("uk", "LSE", "SHEL", close=3836.0, currency="GBX", cap=2.1e11, cap_currency="GBP")],
+        "canada": [
+            row(
+                "canada",
+                "TSXV",
+                "SRV",
+                close=1.4,
+                currency="CAD",
+                cap=1e7,
+                cap_currency="CAD",
+                isin="CA8176481076",
+            )
+        ],
+    }
+    import_tradingview(tmp_path, countries=tuple(rows), fetch=lambda c: rows[c], jitter=(0, 0))
+    closes = load_prices_latest(tmp_path).set_index("symbol")["close"].to_dict()
+    # pesos over dollars for CHILE.SN, and no Canadian dollars for a US line
+    assert closes == {"IBM.SN": 282.08, "CHILE.SN": 188.2, "SHEL.L": 3836.0}
+    currencies = load_census(tmp_path).set_index("symbol")["currency"].to_dict()
+    assert currencies == {"IBM.SN": "CLP", "CHILE.SN": "CLP", "SHEL.L": "GBP", "SRVTF": "CAD"}
+
+
+def test_a_census_from_before_the_cap_currency_still_loads(tmp_path) -> None:
+    from crible.universe_caps import load_census
+
+    _universe(tmp_path)
+    rows = [_row("france", "EURONEXT", "AI", isin="FR0000120073")]
+    import_tradingview(tmp_path, countries=("france",), fetch=lambda c: rows, jitter=(0, 0))
+    path = tmp_path / "caps" / "tradingview.parquet"
+    pd.read_parquet(path).drop(columns="cap_currency").to_parquet(path, index=False)
+    assert load_census(tmp_path)["currency"].tolist() == ["EUR"]
