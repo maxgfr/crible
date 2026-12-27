@@ -321,6 +321,20 @@ def test_fr003_montier_c_null_when_a_flag_input_is_missing() -> None:
     assert pd.isna(out.loc["2025", "montier_c"])  # a missing flag nulls the score
 
 
+def test_a_share_count_of_zero_is_none() -> None:
+    """Jio Platforms was listed with no share at all, and a market value of 0."""
+    frames = {
+        ("income", "annual"): income_frame(
+            {"NetIncome": [5.0, 6.0], "BasicAverageShares": [0.0, 0.0]}, ["2024-12-31", "2025-12-31"]
+        ),
+        ("balance", "annual"): income_frame(
+            {"TotalAssets": [50.0, 60.0], "OrdinarySharesNumber": [0.0, -1.0]}, ["2024-12-31", "2025-12-31"]
+        ),
+    }
+    row = build_symbol_snapshot("JPL.NS", frames, price_quote=(10.0, "2026-03-02")).iloc[-1]
+    assert pd.isna(row["market_cap"]) and pd.isna(row["shares_outstanding_end"])
+
+
 # ----------------------------------------------------------------- extras (value)
 
 EXTRAS_FRAME = {

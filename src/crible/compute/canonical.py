@@ -77,7 +77,8 @@ SHARE_SCALE_MAX_FACTOR = 1_000
 
 def scrub_share_scale(shares: pd.Series) -> pd.Series:
     """NaN for share counts in another unit than the symbol's other periods
-    (the filer-level floor lives in providers/edgar.py)."""
+    (the filer-level floor lives in providers/edgar.py), or that count none."""
+    shares = shares.where(shares > 0)
     median = shares.median()
     if pd.isna(median):
         return shares
