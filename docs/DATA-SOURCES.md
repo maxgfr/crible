@@ -237,9 +237,10 @@ bounded role — **additional + fallback**:
   US fundamentals but no prices" gap in bulk, without rate limits. Dividends,
   splits and shares outstanding land in `data/events/defeatbeta-*.parquet`
   (published, full history). Every symbol it prices drops out of the Yahoo
-  top-up AND defers its marathon slot (`defer_covered_symbols`, 30 days,
-  re-applied nightly — self-healing if the dump dies), so the crawl budget
-  flows to Europe and the world, which defeatbeta does not cover.
+  top-up AND defers its marathon slot (`defer_covered_symbols`, 30 days at
+  most, re-applied nightly while the dump's last bar is under 45 days old), so
+  the crawl budget flows to Europe and the world, which defeatbeta does not
+  cover.
 - **Fundamentals (last resort only)** — `crible import-fundamentals defeatbeta`
   fills ONLY symbols with no audited raw and no crawled yfinance statements
   (`fundamentals_gap_symbols`). The snapshot tags them `provider=defeatbeta`;
@@ -247,7 +248,7 @@ bounded role — **additional + fallback**:
 - **Bus factor, stated plainly** — a single maintainer re-scraping Yahoo
   ("I will update the data regularly"): treated as a degradable enrichment.
   No mirror; the last-good guarantee is the data-latest restore→publish cycle,
-  and the crawl deferral expires on its own within 30 days.
+  and the crawl takes the symbols back once their last bar is 45 days old.
 - **Not a dependency** — the tables are read directly over DuckDB httpfs
   (`src/crible/ingest/defeatbeta.py`); the `defeatbeta-api` Python package is
   not installed. Zero-key contract unchanged.

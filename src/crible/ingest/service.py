@@ -182,6 +182,11 @@ def prioritize_sample(con: duckdb.DuckDBPyConnection, symbols: list[str]) -> Non
     )
 
 
+# a dump's bar older than this no longer counts as price coverage. The five
+# Stooq markets take weekly turns, so a healthy store is up to five weeks old
+DUMP_BAR_MAX_AGE_SECONDS = 45 * 86400
+
+
 def defer_covered_symbols(
     con: duckdb.DuckDBPyConnection,
     data_dir,
@@ -197,8 +202,9 @@ def defer_covered_symbols(
 
     ``next_due``, not ``priority``: seed_from_universe re-syncs priorities
     from companies.crawl_priority on every run and would silently revert a
-    priority-based deferral. Re-applied each nightly and capped at 30 days,
-    so the queue self-heals within a month if the dump ever dies.
+    priority-based deferral. Re-applied each nightly, for 30 days at most and
+    never past the day the last bar is ``DUMP_BAR_MAX_AGE_SECONDS`` old: a
+    dump that dies stops covering its symbols and the crawl takes them.
     ``last_crawled_at IS NULL`` protects the bootstrap sample and everything
     the crawl already reached — their quarterly re-crawls continue.
 
@@ -213,23 +219,29 @@ def defer_covered_symbols(
     from crible.price_series import series_stores
 
     now = time.time() if now is None else now
-    priced: set[str] = set()
-    for store in series_stores(data_dir):
-        priced |= set(pd.read_parquet(store, columns=["symbol"])["symbol"].unique())
-    if not priced:
+    stores = [store.as_posix() for store in series_stores(data_dir)]
+    if not stores:
         return 0
-    covered = sorted(priced & statement_served_symbols(data_dir, inventory=inventory))
+    bars = con.execute(
+        "SELECT symbol, epoch(max(date)) AS last_bar FROM read_parquet(?) GROUP BY symbol", [stores]
+    ).fetchall()
+    served = statement_served_symbols(data_dir, inventory=inventory)
+    covered = [
+        (symbol, min(now + defer_seconds, last_bar + DUMP_BAR_MAX_AGE_SECONDS))
+        for symbol, last_bar in bars
+        if symbol in served and last_bar + DUMP_BAR_MAX_AGE_SECONDS > now
+    ]
     if not covered:
         return 0
-    frame = pd.DataFrame({"symbol": covered})
-    register_frame(con, "covered_symbols", frame)
+    register_frame(con, "covered_symbols", pd.DataFrame(covered, columns=["symbol", "next_due"]))
     changed = con.execute(
         """
-        UPDATE crawl_tasks SET next_due = ?
-        WHERE symbol IN (SELECT symbol FROM covered_symbols)
-          AND last_crawled_at IS NULL AND next_due <= ?
+        UPDATE crawl_tasks SET next_due = covered_symbols.next_due
+        FROM covered_symbols
+        WHERE crawl_tasks.symbol = covered_symbols.symbol
+          AND last_crawled_at IS NULL AND crawl_tasks.next_due <= ?
         """,
-        [now + defer_seconds, now],
+        [now],
     ).fetchone()
     con.unregister("covered_symbols")
     return int(changed[0]) if changed else 0

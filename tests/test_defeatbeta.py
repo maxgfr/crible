@@ -464,3 +464,52 @@ def test_a_split_table_that_does_not_come_down_holds_the_prices_back(tmp_path) -
 
     import_defeatbeta(tmp_path, tables=tables)
     assert load_prices_latest(tmp_path).set_index("symbol").loc["AAPL", "close"] == 56.0
+
+
+def test_a_dump_that_died_no_longer_holds_its_symbols_back(tmp_path) -> None:
+    """The huggingface store stopped in October and its symbols were put off
+    by 30 days every night, on bars that never moved again."""
+    from datetime import UTC, datetime
+
+    import duckdb
+
+    from crible.ingest.queue import SCHEMA
+    from crible.ingest.service import defer_covered_symbols
+    from crible.price_series import write_series
+
+    day = 86400
+    last_bars = {"OLD": "2026-10-09", "ROTATION": "2026-11-20", "FRESH": "2026-12-24", "TWICE": "2026-10-09"}
+    _universe(tmp_path, symbols=tuple(last_bars))
+    for symbol in last_bars:
+        write_raw_statement(
+            tmp_path,
+            symbol=symbol,
+            provider="edgar",
+            statement_type="income",
+            freq="annual",
+            frame=pd.DataFrame({"period": ["2025-12-31"], "TotalRevenue": [1.0]}),
+            fetched_at=1.0,
+        )
+
+    def store(source: str, bars: dict[str, str]) -> None:
+        rows = [(symbol, date) for symbol, last in bars.items() for date in ("2026-01-05", last)]
+        frame = pd.DataFrame(rows, columns=["symbol", "date"])
+        for column in ("open", "high", "low", "close", "adj_close", "volume"):
+            frame[column] = 1.0
+        write_series(tmp_path, source, frame.assign(source=source))
+
+    store("huggingface", last_bars)
+    store("stooq", {"TWICE": "2026-12-20"})  # the newest store decides
+
+    con = duckdb.connect()
+    con.execute(SCHEMA)
+    for symbol in last_bars:
+        con.execute("INSERT INTO crawl_tasks (symbol, priority, next_due) VALUES (?, 1, 0)", [symbol])
+    now = datetime(2026, 12, 27, tzinfo=UTC).timestamp()
+    assert defer_covered_symbols(con, tmp_path, now=now) == 3
+    due = dict(con.execute("SELECT symbol, next_due FROM crawl_tasks").fetchall())
+    assert due["OLD"] == 0
+    assert due["FRESH"] == due["TWICE"] == now + 30 * day
+    # five markets of Stooq take turns: five weeks old is its normal age, and
+    # the deferral ends when the bars would be too old
+    assert due["ROTATION"] == datetime(2026, 11, 20, tzinfo=UTC).timestamp() + 45 * day
