@@ -516,8 +516,8 @@ def test_a_dump_that_died_no_longer_holds_its_symbols_back(tmp_path) -> None:
     assert due["ROTATION"] == datetime(2026, 11, 20, tzinfo=UTC).timestamp() + 45 * day
 
 
-def _split_rows(count: int, symbol: str = "AAPL") -> pd.DataFrame:
-    dates = [f"{1980 + n}-01-01" for n in range(count)]
+def _split_rows(count: int, symbol: str = "AAPL", start: int = 0) -> pd.DataFrame:
+    dates = pd.date_range("2016-01-01", periods=start + count, freq="MS").strftime("%Y-%m-%d")[start:]
     return pd.DataFrame({"symbol": symbol, "report_date": dates, "split_factor": "2:1"})
 
 
@@ -525,9 +525,14 @@ def _split_rows(count: int, symbol: str = "AAPL") -> pd.DataFrame:
     ("splits", "imported"),
     [
         (_split_rows(0), False),
-        (_split_rows(20, "ZZUNKNOWN"), False),
-        (_split_rows(7), False),
-        (_split_rows(8), True),
+        (_split_rows(200, "ZZUNKNOWN"), False),
+        # the last ones are gone: nine in ten are there, and those that count
+        # today are not. As many rows of other days take the place of none
+        (_split_rows(89), False),
+        (_split_rows(97), False),
+        (_split_rows(110, start=11), False),
+        (_split_rows(98), True),
+        (_split_rows(105), True),
     ],
 )
 def test_bars_do_not_come_without_the_splits_they_are_rebased_on(tmp_path, splits, imported) -> None:
@@ -537,8 +542,12 @@ def test_bars_do_not_come_without_the_splits_they_are_rebased_on(tmp_path, split
 
     _universe(tmp_path)
     tables = _tables_with_events(tmp_path)
-    _split_rows(10).to_parquet(tables["splits"], index=False)
+    # the splits of a listing that left the universe are missed by nobody
+    _universe(tmp_path, ("AAPL", "BRK-B", "GONE"))
+    held = pd.concat([_split_rows(100), _split_rows(50, "GONE")])
+    held.to_parquet(tables["splits"], index=False)
     import_defeatbeta(tmp_path, tables=tables)
+    _universe(tmp_path)
     stores = [*tmp_path.glob("prices*.parquet"), *tmp_path.glob("prices/*"), *tmp_path.glob("events/*")]
     before = {file: file.read_bytes() for file in stores}
 
@@ -548,7 +557,7 @@ def test_bars_do_not_come_without_the_splits_they_are_rebased_on(tmp_path, split
     if imported:
         import_defeatbeta(tmp_path, tables=tables)
         return
-    with pytest.raises(DumpSourceError, match="10 are held"):
+    with pytest.raises(DumpSourceError, match="the split table (lost|has no split)"):
         import_defeatbeta(tmp_path, tables=tables)
     assert {file: file.read_bytes() for file in before} == before
 

@@ -42,9 +42,11 @@ DB_TABLES = {
 }
 
 EVENTS_DIR = "events"
-# a split does not go away: the table only grows. Bars rebased on a split the
-# table lost are read against the share count from before it
-MIN_SPLITS_SHARE = 0.8
+# a split does not go away, but for the few the source corrects (none of 7,890
+# in the five days before 2026-12-27; those of one quarter are 3%). Bars
+# rebased on a split the table lost are read against the share count from
+# before it
+MAX_LOST_SPLITS = 0.02
 
 # capital events keep their FULL history (tiny tables — MBs, not GBs);
 # split_factor stays the raw "1398:1000" string, never a lossy float
@@ -277,14 +279,22 @@ def _read_events(tables: dict[str, str], known: set[str]) -> dict[str, pd.DataFr
 
 
 def _check_splits(data_dir: Path | str, splits: pd.DataFrame | None, known: set[str]) -> None:
-    """Raises when the splits cannot be all of them."""
-    held = 0
+    """Raises when splits that are held, of listings still in the universe,
+    are not in the new table."""
+
+    def events(frame: pd.DataFrame) -> set:
+        frame = frame[frame["symbol"].isin(known)]
+        return set(zip(frame["symbol"], pd.to_datetime(frame["date"]).dt.date))
+
+    if splits is None:
+        raise DumpSourceError("the split table has no split of the universe")
     file = Path(data_dir) / EVENTS_DIR / "defeatbeta-splits.parquet"
-    if file.exists():
-        held = int(pd.read_parquet(file, columns=["symbol"])["symbol"].isin(known).sum())
-    count = 0 if splits is None else len(splits)
-    if not count or count < MIN_SPLITS_SHARE * held:
-        raise DumpSourceError(f"the split table has {count} splits of the universe, {held} are held")
+    if not file.exists():
+        return
+    held = events(pd.read_parquet(file, columns=["symbol", "date"]))
+    lost = held - events(splits)
+    if len(lost) > MAX_LOST_SPLITS * len(held):
+        raise DumpSourceError(f"the split table lost {len(lost)} of the {len(held)} splits held")
 
 
 def _write_events(data_dir: Path | str, events: dict[str, pd.DataFrame]) -> None:
