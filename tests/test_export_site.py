@@ -431,3 +431,12 @@ def test_export_site_killed_between_two_files_cannot_be_published(data_dir, tmp_
     manifest = export_site(data_dir, out, min_symbols=1)
     assert not_of_one_export(out, site_files(manifest), data_dir) == []
     assert sorted(f.name for f in out.iterdir()) == sorted(site_files(manifest))
+
+
+def test_export_refuses_a_universe_without_rows(data_dir, tmp_path_factory) -> None:
+    """The snapshot alone passes its own floor: search would find nothing."""
+    pd.read_parquet(data_dir / "universe.parquet").head(0).to_parquet(data_dir / "universe.parquet")
+    out = tmp_path_factory.mktemp("site")
+    with pytest.raises(SiteExportError, match="universe"):
+        export_site(data_dir, out, min_symbols=2)
+    assert not list(out.iterdir())

@@ -225,3 +225,23 @@ def test_fr001_secondary_german_listings_crawl_last_in_their_region() -> None:
     priority = dict(con.execute("SELECT symbol, crawl_priority FROM companies").fetchall())
     assert priority["AIR.PA"] == priority["AIR.DE"] == 0
     assert priority["AIR.BE"] == 7
+
+
+def test_a_universe_without_a_single_usable_row_is_an_outage(con, tmp_path) -> None:
+    """The columns are there, no symbol is. Taken for a success, it published a
+    universe of 0 rows on a fresh runner; at best it raised a TypeError. The
+    last good one is what the night must go on with."""
+    from crible.ingest.service import sync_universe
+    from crible.universe import export_universe_parquet
+
+    bootstrap_universe(con, fixture_frame())
+    known = con.execute("SELECT count(*) FROM companies").fetchone()[0]
+    export_universe_parquet(con, tmp_path)
+    fresh = duckdb.connect()
+    unusable = fixture_frame().assign(symbol=None)
+    for frame in (unusable, unusable.head(0)):
+        with pytest.raises(UniverseSourceError, match="no usable"):
+            bootstrap_universe(fresh, frame)
+        synced = sync_universe(fresh, tmp_path, fetch=lambda frame=frame: frame)
+        assert synced["universe_restored"] and synced["universe_loaded"] == known
+    assert len(pd.read_parquet(tmp_path / "universe.parquet")) == known

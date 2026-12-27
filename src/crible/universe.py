@@ -229,6 +229,8 @@ def bootstrap_universe(con: duckdb.DuckDBPyConnection, frame: pd.DataFrame) -> B
     before = len(rows)
     rows = rows[rows["symbol"].notna() & (rows["symbol"].astype(str).str.strip() != "")]
     dropped = before - len(rows)
+    if rows.empty:
+        raise UniverseSourceError(f"FinanceDatabase frame has no usable symbol ({before} rows)")
 
     rows["region"] = rows["country"].map(region_for)
     rows["country_name"] = rows["country"]

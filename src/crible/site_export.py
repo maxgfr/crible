@@ -125,6 +125,9 @@ def export_site(data_dir: Path | str, out_dir: Path | str, min_symbols: int = 50
             " — refusing to publish, keep the last-good data"
         )
 
+    if not universe_rows:
+        raise SiteExportError("universe.parquet has no row — refusing to publish, keep the last-good data")
+
     previous = _previous_export(out)
     # everything is written to a sibling staging directory first and only
     # moved over `out` once complete: a failure (a shard past the git wall,
