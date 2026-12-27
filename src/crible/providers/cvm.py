@@ -200,6 +200,14 @@ def parse_dfp(zip_path: Path | str, wanted: set[str]) -> dict[str, dict[tuple[st
     return frames
 
 
+def statements_in(zip_path: Path | str) -> set[tuple[str, str]]:
+    """The statements a DFP ZIP carries, whoever filed them: one whose file is
+    not in it was not withdrawn by anybody."""
+    with zipfile.ZipFile(zip_path) as bundle:
+        kinds = [kind for kind in map(_member_kind, bundle.namelist()) if kind]
+    return {(_MEMBER_STATEMENTS[member], "annual") for member, _ in kinds}
+
+
 def resolve_cvm(symbols: list[str], fca_zip: Path | str) -> tuple[dict[str, str], list[str]]:
     """Universe ``.SA`` symbols → CNPJ via the FCA trading-code register
     (``Codigo_Negociacao``; one company ⇒ several tickers, all enriched —
