@@ -1613,6 +1613,8 @@ def _stale_reference(
         ):
             stale.add(symbol)
             continue
+        if was.get("unpriced"):
+            continue  # it has no price, whatever the rates
         # the factor depends on the rates only when both currencies are known
         # (otherwise it is 1, or a minor-unit constant, whatever the rates) —
         # and absent rates say nothing about them

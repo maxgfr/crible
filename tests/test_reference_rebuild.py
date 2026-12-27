@@ -469,6 +469,18 @@ def test_a_receipt_of_a_fraction_of_a_share_is_not_priced_as_the_share(tmp_path,
     assert not rebuilt
 
 
+def test_a_line_that_is_not_priced_settles_with_the_rates_there(tmp_path, rebuilt) -> None:
+    """Costco's receipt: a quote in reais, statements in dollars, a rate for both,
+    and no price. Every run built it again."""
+    _company(tmp_path, "COWC34.SA", currency="USD")
+    _universe(tmp_path, {"COWC34.SA": "BRL"})
+    _rates(tmp_path, {"USD": 1.1, "BRL": 6.0})
+    assert pd.isna(_latest(snap.publish_incremental(tmp_path), "COWC34.SA")["market_cap"])
+    rebuilt.clear()
+    assert snap.publish_incremental(tmp_path) is None
+    assert rebuilt == []
+
+
 def _quotes(data_dir, closes: dict[str, float]) -> None:
     pd.DataFrame(
         {
