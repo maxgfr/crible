@@ -60,3 +60,21 @@ def test_three_hung_fetches_in_a_row_end_the_refresh(tmp_path) -> None:
     assert outcome.aborted
     assert calls == ["A", "B", "C"]
     assert outcome.skipped == ["A", "B", "C", "D", "E"] and outcome.refreshed == []
+
+
+def test_a_refresh_out_of_time_leaves_the_rest_for_the_next_one(tmp_path, monkeypatch) -> None:
+    """500 slow answers took more than the hour and a half that was left before
+    the job of the night is killed: nothing was computed nor published."""
+    clock = [0.0]
+    monkeypatch.setattr("crible.ingest.prices.time.monotonic", lambda: clock[0])
+
+    class Slow(HungPriceProvider):
+        def fetch_prices(self, symbol):
+            clock[0] += 12.0
+            return None
+
+    budget = TokenBucket(capacity=100, window_seconds=3600)
+    refresher = PriceRefresher(provider=Slow(), budget=budget, data_dir=tmp_path)
+    outcome = refresher.refresh(["A", "B", "C", "D"], time_budget_seconds=20.0)
+    assert (outcome.answered, outcome.out_of_time) == (2, 2)
+    assert outcome.skipped == ["A", "B", "C", "D"] and outcome.outage is None

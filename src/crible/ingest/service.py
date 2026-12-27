@@ -828,7 +828,12 @@ def run_once(
         con.close()
 
 
-def run_price_refresh(budget: TokenBucket, provider=None, topup_limit: int = 500) -> dict:
+def run_price_refresh(
+    budget: TokenBucket,
+    provider=None,
+    topup_limit: int = 500,
+    time_budget_seconds: float | None = None,
+) -> dict:
     """FR-011 — daily price refresh for the priority set within the budget.
 
     After the sample, audited-but-never-priced symbols (``price_gap_symbols``:
@@ -851,8 +856,10 @@ def run_price_refresh(budget: TokenBucket, provider=None, topup_limit: int = 500
     sample = bootstrap_sample()
     sampled = set(sample)
     gaps = [s for s in price_gap_symbols(config.data_dir(), limit=topup_limit) if s not in sampled]
-    outcome = refresher.refresh(sample + gaps)
+    outcome = refresher.refresh(sample + gaps, time_budget_seconds)
     stopped = f"budget, {outcome.unaffordable} not asked" if outcome.unaffordable else None
+    if outcome.out_of_time:
+        stopped = f"time budget, {outcome.out_of_time} not asked"
     if outcome.rate_limited:
         stopped = "rate-limited"
     return {
@@ -1080,7 +1087,14 @@ def run_refresh(
         # inside the compute reserve — prices are an enrichment, never a gate
         result["prices"] = {"skipped": "time budget"}
     else:
-        _stage(result, "prices", run_price_refresh, crawler.budget, provider=price_provider)
+        _stage(
+            result,
+            "prices",
+            run_price_refresh,
+            crawler.budget,
+            provider=price_provider,
+            time_budget_seconds=budget_left,
+        )
         save_bucket(crawler.budget, budget_state)  # prices spend the window too
 
     result["pruned"] = prune_raw(data)

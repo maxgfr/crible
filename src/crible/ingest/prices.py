@@ -45,6 +45,7 @@ class PriceRefreshOutcome:
     failed: int = 0
     rate_limited: bool = False
     unaffordable: int = 0  # not asked: no request left in the hour
+    out_of_time: int = 0  # not asked either: the run has a publication to reach
     error: str | None = None
 
     @property
@@ -63,10 +64,16 @@ class PriceRefresher:
     now: Callable[[], float] = time.time
     fetch_timeout: float = 60.0
 
-    def refresh(self, symbols: list[str]) -> PriceRefreshOutcome:
+    def refresh(self, symbols: list[str], time_budget_seconds: float | None = None) -> PriceRefreshOutcome:
+        """``time_budget_seconds``: no request starts after it (None: no limit)."""
         outcome = PriceRefreshOutcome()
         consecutive_failures = 0
-        for symbol in symbols:
+        started = time.monotonic()
+        for position, symbol in enumerate(symbols):
+            if time_budget_seconds is not None and time.monotonic() - started >= time_budget_seconds:
+                outcome.skipped.extend(symbols[position:])
+                outcome.out_of_time = len(symbols) - position
+                break
             if not self.budget.try_acquire():
                 outcome.skipped.append(symbol)
                 outcome.unaffordable += 1
