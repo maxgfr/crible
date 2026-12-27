@@ -10,6 +10,7 @@ import duckdbSource from "../data/duckdb.ts?raw";
 const state = vi.hoisted(() => ({
   sql: [] as string[],
   files: [] as [string, string][],
+  params: [] as unknown[],
   config: null as unknown,
   failInstantiate: false,
   hangInstantiate: false,
@@ -35,7 +36,14 @@ vi.mock("@duckdb/duckdb-wasm", () => {
           state.sql.push(sql);
           return { toArray: () => [] };
         },
-        prepare: async () => ({ query: async () => ({ toArray: () => [] }), close: async () => {} }),
+        prepare: async () => ({
+          query: async (...params: unknown[]) => {
+            // duckdb-wasm sends the parameters as JSON
+            state.params = JSON.parse(JSON.stringify(params));
+            return { toArray: () => [] };
+          },
+          close: async () => {},
+        }),
       };
     }
   }
@@ -117,6 +125,17 @@ describe("createDuckDbRunner", () => {
     expect(state.files.slice(2)).toEqual([
       ["history-ab-003.parquet", "http://localhost:3000/crible/data/history-ab-003.parquet"],
     ]);
+  });
+
+  it("sends a number JSON cannot carry as one it can, on the same side", async () => {
+    const { createDuckDbRunner } = await import("../data/duckdb");
+    const runner = await createDuckDbRunner("/", BROWSER);
+    await runner.query("SELECT 1", [Infinity, -Infinity, 0.1, "x"]);
+    expect(state.params).toEqual([Number.MAX_VALUE, -Number.MAX_VALUE, 0.1, "x"]);
+    // written without an exponent it reads as an integer, and one between
+    // 2^63 and 2^64 is refused ("Invalid column type")
+    await runner.query("SELECT 1", [12345678901234567890, -12345678901234567890, 9e18]);
+    expect(state.params).toEqual([2 ** 64, -(2 ** 64), 9e18]);
   });
 
   it("escapes quotes in file names", async () => {

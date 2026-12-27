@@ -38,6 +38,15 @@ export const RANGE_READS = {
   reliableHeadRequests: false,
 } as const;
 
+/** duckdb-wasm sends parameters as JSON, which has no infinity (it became
+ * null: no row at all) and in which an integer between 2^63 and 2^64 is
+ * refused. No figure is that large: the nearest number that passes, on the
+ * same side, compares the same. */
+function sendable(param: unknown): unknown {
+  if (typeof param !== "number" || Math.abs(param) < 2 ** 63) return param;
+  return Math.sign(param) * Math.min(Math.max(Math.abs(param), 2 ** 64), Number.MAX_VALUE);
+}
+
 const identifier = (name: string) => `"${name.replaceAll('"', '""')}"`;
 
 interface Queryable {
@@ -157,7 +166,7 @@ export async function createDuckDbRunner(
         }
         const statement = await conn.prepare(sql);
         try {
-          const table = await statement.query(...params);
+          const table = await statement.query(...params.map(sendable));
           return table.toArray().map((row) => row.toJSON() as Record<string, unknown>);
         } finally {
           await statement.close();
