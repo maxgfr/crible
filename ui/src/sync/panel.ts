@@ -8,10 +8,13 @@ import "./panel.css";
 /** A preset does not say when it was saved: which of two versions shows is not
  *  a matter of date. */
 const ASIDE = "Changed on two devices at once. One version shows in crible; here is the other.";
+const OFF = "Off. Your presets are in this browser only: clearing it deletes them here; a copy on a storage you used before stays there.";
+const CODE =
+  "This code holds your storage's credentials and the key: whoever has it can read and change your data. For a folder, they need the folder too. Keep it as you would a password.";
 
 let dialog: HTMLDialogElement | undefined;
 
-function build({ keep, countLeftOut }: typeof Sync): HTMLDialogElement {
+function build({ keep, countLeftOut, countRefused }: typeof Sync): HTMLDialogElement {
   const element = document.createElement("dialog");
   element.className = "storage";
   element.setAttribute("aria-labelledby", "storage-title");
@@ -33,13 +36,17 @@ function build({ keep, countLeftOut }: typeof Sync): HTMLDialogElement {
   const leftOut = element.querySelector(".storage-left-out")!;
   const count = () => {
     if (keep.state.syncing) return;
-    const n = keep.state.target ? countLeftOut() : 0;
-    leftOut.textContent =
-      n === 0 ? "" : `${n === 1 ? "One saved entry" : `${n} saved entries`} of this device cannot be read: left as is, and out of the sync.`;
+    const [n, later] = keep.state.target ? [countLeftOut(), countRefused()] : [0, 0];
+    leftOut.textContent = [
+      n > 0 && `${n === 1 ? "One saved entry" : `${n} saved entries`} of this device cannot be read: left as is, and out of the sync.`,
+      later > 0 && `${later === 1 ? "One preset" : `${later} presets`} of your storage cannot be shown here: a later version of crible saved it.`,
+    ]
+      .filter(Boolean)
+      .join(" ");
   };
   count();
   keep.subscribe(count);
-  mountPanel(element, keep, { lang: "en", heading: 3, messages: { asideHint: ASIDE } });
+  mountPanel(element, keep, { lang: "en", heading: 3, messages: { asideHint: ASIDE, off: OFF, setupWarning: CODE } });
   return element;
 }
 

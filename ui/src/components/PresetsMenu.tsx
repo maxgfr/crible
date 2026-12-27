@@ -13,6 +13,7 @@ import {
   deleteCustomPreset,
   findCustomPreset,
   loadCustomPresets,
+  mergePresets,
   PRESETS_KEY,
   saveCustomPreset,
 } from "../presets-store";
@@ -44,6 +45,10 @@ export function PresetsMenu({ onPick, currentQuery, activeDsl, mainOnly }: Props
   const [saveName, setSaveName] = useState("");
   // the last change could not be stored: say so rather than look saved
   const [unsaved, setUnsaved] = useState(false);
+  /** the saved preset that was opened, as it was then */
+  const [opened, setOpened] = useState<Preset | null>(null);
+  /** what it became elsewhere, when saving would undo that */
+  const [clash, setClash] = useState<Preset | null>(null);
   const [panelFailed, setPanelFailed] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -75,6 +80,10 @@ export function PresetsMenu({ onPick, currentQuery, activeDsl, mainOnly }: Props
 
   const all = useMemo(() => [...shipped, ...custom], [shipped, custom]);
   const active = all.find((p) => activeDsl != null && p.dsl === activeDsl) ?? null;
+  // a reload, or a permalink, opens one too
+  useEffect(() => {
+    if (active?.id.startsWith("custom-")) setOpened((o) => (o?.id === active.id ? o : active));
+  }, [active]);
   const groups = useMemo(() => {
     const byGroup = new Map<string, Preset[]>();
     for (const preset of all) {
@@ -83,10 +92,30 @@ export function PresetsMenu({ onPick, currentQuery, activeDsl, mainOnly }: Props
     }
     return GROUP_ORDER.filter((g) => byGroup.has(g)).map((g) => [g, byGroup.get(g)!] as const);
   }, [all]);
-  const wouldReplace = findCustomPreset(custom, saveName) !== undefined;
+  const replaced = findCustomPreset(custom, saveName);
+  const wouldReplace = replaced !== undefined;
+  // asked about that very version
+  const asked = clash && replaced && JSON.stringify(clash) === JSON.stringify(replaced) ? clash : null;
   const applyChange = ({ presets, persisted }: CustomPresetsResult) => {
     setCustom(presets);
     setUnsaved(!persisted);
+  };
+  /** Only what was changed here since the preset was opened is written over
+   *  what it became elsewhere. */
+  const save = (theirs: Preset | undefined) => {
+    const name = saveName.trim();
+    let mine: Omit<Preset, "id"> = { name, description: "custom preset", dsl: currentQuery, ...(mainOnly ? { listings: "main" } : {}) };
+    if (theirs && opened && findCustomPreset([opened], name)) {
+      const { id: _, ...content } = theirs;
+      const { value, clash: isClash } = mergePresets(opened, mine, content);
+      if (isClash && !asked) return setClash(theirs);
+      mine = value;
+    }
+    const result = saveCustomPreset(name, mine.dsl, mine.listings === "main");
+    applyChange(result);
+    setOpened(findCustomPreset(result.presets, name) ?? null);
+    setClash(null);
+    setSaveName("");
   };
   const openPanel = () => {
     setPanelFailed(false);
@@ -126,6 +155,7 @@ export function PresetsMenu({ onPick, currentQuery, activeDsl, mainOnly }: Props
                     className="preset-pick"
                     title={preset.description}
                     onClick={() => {
+                      if (preset.id.startsWith("custom-")) setOpened(preset);
                       onPick(preset);
                       setOpen(false);
                     }}
@@ -138,7 +168,7 @@ export function PresetsMenu({ onPick, currentQuery, activeDsl, mainOnly }: Props
                       className="preset-delete"
                       aria-label={`Delete preset ${preset.name}`}
                       title={`Delete preset ${preset.name}`}
-                      onClick={() => applyChange(deleteCustomPreset(preset.id))}
+                      onClick={() => applyChange(deleteCustomPreset(preset.id, preset.name))}
                     >
                       ×
                     </button>
@@ -155,12 +185,12 @@ export function PresetsMenu({ onPick, currentQuery, activeDsl, mainOnly }: Props
                 // saved in another tab since: the button said "Save", so show
                 // that preset and let it say "Replace" first
                 const stored = loadCustomPresets();
-                if (!wouldReplace && findCustomPreset(stored, saveName)) {
+                const found = findCustomPreset(stored, saveName);
+                if (!wouldReplace && found) {
                   setCustom(stored);
                   return;
                 }
-                applyChange(saveCustomPreset(saveName.trim(), currentQuery, mainOnly));
-                setSaveName("");
+                save(found);
               }
             }}
           >
@@ -171,9 +201,15 @@ export function PresetsMenu({ onPick, currentQuery, activeDsl, mainOnly }: Props
               onChange={(event) => setSaveName(event.target.value)}
             />
             <button type="submit" disabled={!saveName.trim() || !currentQuery.trim()}>
-              {wouldReplace ? "Replace" : "Save"}
+              {asked ? "Replace anyway" : wouldReplace ? "Replace" : "Save"}
             </button>
           </form>
+          {asked && (
+            <p className="preset-unsaved" role="alert">
+              “{asked.name}” changed elsewhere since you opened it: <code>{asked.dsl}</code>, over{" "}
+              {asked.listings === "main" ? "the main listings" : "every listing"}. Replace it, or save yours under another name.
+            </p>
+          )}
           {unsaved && (
             <p className="preset-unsaved" role="alert">
               Storage for this site is full or blocked — this change will be lost on reload.

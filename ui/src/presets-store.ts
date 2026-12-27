@@ -80,7 +80,7 @@ function update(change: (entries: unknown[]) => unknown[]): CustomPresetsResult 
 }
 
 // FNV-1a over the UTF-16 code units: short, stable across sessions
-function nameHash(name: string): string {
+export function nameHash(name: string): string {
   let hash = 0x811c9dc5;
   for (let i = 0; i < name.length; i += 1) {
     hash ^= name.charCodeAt(i);
@@ -99,33 +99,57 @@ export function customPresetId(name: string): string {
   return `custom-${slug ? `${slug}-` : ""}${nameHash(name)}`;
 }
 
-/** The preset saving under `name` replaces: the one of that name, letter case
- *  and outer spaces aside. Two names can share a slug ("P/E < 12", "P/E > 12")
- *  without being one preset. */
-export function findCustomPreset(presets: Preset[], name: string): Preset | undefined {
-  const wanted = name.trim();
-  return presets.find(
-    (p) =>
-      customPresetId(p.name.trim()) === customPresetId(wanted) &&
-      p.name.trim().toLowerCase() === wanted.toLowerCase(),
-  );
+/** What makes a name the same one: letter case and outer spaces aside. A name
+ *  with any non-ASCII character is taken as it is, like its id. Two names can
+ *  share a slug ("P/E < 12", "P/E > 12") without being one preset. */
+export function nameKey(name: string): string {
+  const trimmed = name.trim();
+  return customPresetId(trimmed) === customPresetId(trimmed.toLowerCase()) ? trimmed.toLowerCase() : trimmed;
 }
 
-/** The id of a preset whose own is taken by another name. */
-export const otherPresetId = (id: string, name: string): string => `${id}-${nameHash(name)}`;
+/** The preset saving under `name` replaces. */
+export const findCustomPreset = (presets: Preset[], name: string): Preset | undefined =>
+  presets.find((p) => nameKey(p.name) === nameKey(name));
 
-const idOf = (entry: unknown): unknown => (entry as Partial<Preset> | null)?.id;
+/** The id of a new preset beside these entries: another name may have its own. */
+export function freePresetId(entries: readonly unknown[], name: string): string {
+  const taken = new Set(entries.map((entry) => (entry as Partial<Preset> | null)?.id));
+  let id = customPresetId(name);
+  while (taken.has(id)) id = `${id}-${nameHash(name)}`;
+  return id;
+}
+
+type Content = Omit<Preset, "id">;
+
+/** A preset changed on two sides since `base`, field by field. Where both
+ *  changed the same field, that of `mine`: a clash. */
+export function mergePresets(base: Content | undefined, mine: Content, theirs: Content): { value: Content; clash: boolean } {
+  let clash = false;
+  const value: Record<string, unknown> = {};
+  for (const key of new Set([...Object.keys(theirs), ...Object.keys(mine)]) as Set<keyof Content>) {
+    const [was, a, b] = [base, mine, theirs].map((side) => JSON.stringify(side?.[key]));
+    if (a !== b && a !== was && b !== was) clash = true;
+    const kept = a === was ? theirs[key] : mine[key];
+    if (kept !== undefined) value[key] = kept;
+  }
+  return { value: value as unknown as Content, clash };
+}
 
 export function saveCustomPreset(name: string, dsl: string, mainOnly = false): CustomPresetsResult {
   return update((entries) => {
     const replaced = findCustomPreset(entries.filter(isPreset), name);
     const others = entries.filter((entry) => entry !== replaced);
-    let id = replaced?.id ?? customPresetId(name);
-    if (others.some((entry) => idOf(entry) === id)) id = otherPresetId(id, name);
+    const isFree = replaced && !others.some((entry) => (entry as Partial<Preset> | null)?.id === replaced.id);
+    const id = isFree ? replaced.id : freePresetId(others, name);
     return [...others, { id, name, description: "custom preset", dsl, ...(mainOnly ? { listings: "main" as const } : {}) }];
   });
 }
 
-export function deleteCustomPreset(id: string): CustomPresetsResult {
-  return update((entries) => entries.filter((entry) => idOf(entry) !== id));
+/** `name` tells between two presets that share an id, which only a hand edit
+ *  gives. An entry that the menu does not show is not what was deleted. */
+export function deleteCustomPreset(id: string, name?: string): CustomPresetsResult {
+  return update((entries) => {
+    const gone = entries.find((e) => isPreset(e) && e.id === id && (name === undefined || e.name === name));
+    return entries.filter((entry) => entry !== gone);
+  });
 }

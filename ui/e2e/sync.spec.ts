@@ -28,6 +28,7 @@ interface Saved {
   id: string;
   name: string;
   dsl: string;
+  listings?: "main";
 }
 
 /** The API of a small dataset. */
@@ -36,10 +37,17 @@ const serveApi = (context: BrowserContext) =>
     const { pathname } = new URL(route.request().url());
     if (pathname === "/api/screen")
       return route.fulfill({
-        json: { rows: [{ symbol: "AIR.PA", name: "Airbus", country: "FR", piotroski_f: 8 }], total: 1, page: 1, tookMs: 3, listings: "main" },
+        json: {
+          rows: [{ symbol: "AIR.PA", name: "Airbus", country: "FR", piotroski_f: 8 }],
+          total: 1,
+          page: 1,
+          tookMs: 3,
+          listings: (route.request().postDataJSON() as { listings?: string }).listings ?? "all",
+        },
       });
     if (pathname === "/api/presets")
       return route.fulfill({ json: [{ id: "piotroski-strong", name: "Piotroski strong", description: "", dsl: "piotroski_f >= 7" }] });
+    if (pathname === "/api/fields") return route.fulfill({ json: [{ name: "main_listing", type: "boolean" }] });
     if (pathname === "/api/status") return route.fulfill({ json: { universe: 8, snapshot: true } });
     return route.fulfill({ status: 404, json: {} });
   });
@@ -96,6 +104,28 @@ async function openPanel(page: Page) {
   await openMenu(page);
   await page.getByRole("button", { name: "Your own storage…" }).click();
   await expect(panel(page)).toBeVisible();
+}
+/** A real folder of the browser's own storage, in place of the one its window would let the user choose. */
+const giveFolder = (context: BrowserContext) =>
+  context.addInitScript(() => {
+    const showDirectoryPicker = async () => (await navigator.storage.getDirectory()).getDirectoryHandle("Drive", { create: true });
+    Object.assign(globalThis, { showDirectoryPicker });
+  });
+async function saveFolder(page: Page) {
+  await panel(page).getByRole("button", { name: "Choose the folder" }).click();
+  await panel(page).getByRole("button", { name: "Save and sync" }).click();
+  await expect(panel(page).getByText("Connected to Local folder")).toBeVisible();
+}
+/** What a device that has nothing gets from the folder. */
+async function readFolder(page: Page) {
+  const code = await copySetupCode(page);
+  await page.goto("/icon.svg");
+  await eraseBrowserData(page);
+  await open(page);
+  await openPanel(page);
+  await enterSetupCode(page, code);
+  await saveFolder(page);
+  return names(page);
 }
 async function closePanel(page: Page) {
   if (await panel(page).isVisible()) await page.getByRole("button", { name: "Close" }).click();
@@ -239,6 +269,73 @@ test("a preset changed on both devices shows one version, and the panel holds th
   await phone.context().close();
 });
 
+test("saving a preset that was opened keeps what changed elsewhere since, and asks when both changed the same", async ({ page, browser }) => {
+  await openWith(page);
+  await connect(page);
+  const phone = await secondDevice(browser, page);
+  const cows = async (device: Page) => (await saved(device)).find((p) => p.name === "Cash cows")!;
+  const pickCows = async (device: Page, name = "Cash cows") => {
+    await closePanel(device);
+    await openMenu(device);
+    await device.getByRole("group", { name: "Custom" }).getByText(name, { exact: true }).click();
+  };
+  expect((await cows(page)).listings).toBe("main");
+  await pickCows(page);
+  await page.getByLabel("DSL query").fill("fcf_margin >= 0.1");
+  await page.getByLabel("DSL query").press("Enter");
+  // The other device saves it over every listing.
+  await pickCows(phone);
+  await phone.getByRole("checkbox", { name: "All listings" }).click();
+  await expect(phone.getByRole("checkbox", { name: "All listings" })).toBeChecked();
+  await save(phone, "Cash cows", "fcf_margin >= 0.05");
+  expect((await cows(phone)).listings).toBeUndefined();
+  await sync(phone);
+  await comeBack(page);
+  await expect.poll(async () => (await cows(page)).listings).toBeUndefined();
+  await openMenu(page);
+  await newName(page).fill("cash cows");
+  await page.getByRole("button", { name: "Replace" }).click();
+  await expect.poll(async () => (await saved(page)).find((p) => p.name === "cash cows")).toMatchObject({ dsl: "fcf_margin >= 0.1" });
+  expect((await saved(page)).find((p) => p.name === "cash cows")!.listings).toBeUndefined();
+
+  // Now the filter itself.
+  await sync(page);
+  await sync(phone);
+  await pickCows(phone, "cash cows");
+  await save(phone, "Cash cows", "fcf_margin >= 0.3");
+  await sync(phone);
+  await closePanel(page);
+  await comeBack(page);
+  await expect.poll(async () => (await cows(page))?.dsl).toBe("fcf_margin >= 0.3");
+  await page.getByLabel("DSL query").fill("fcf_margin >= 0.2");
+  await page.getByLabel("DSL query").press("Enter");
+  await openMenu(page);
+  await newName(page).fill("Cash cows");
+  await page.getByRole("button", { name: "Replace" }).click();
+  const asked = page.getByRole("alert").filter({ hasText: "changed elsewhere since you opened it" });
+  await expect(asked).toContainText("fcf_margin >= 0.3");
+  expect((await cows(page)).dsl).toBe("fcf_margin >= 0.3");
+  await page.getByRole("button", { name: "Replace anyway" }).click();
+  await expect.poll(async () => (await cows(page)).dsl).toBe("fcf_margin >= 0.2");
+  await expect(asked).toBeHidden();
+  await phone.context().close();
+});
+
+test("a preset that both devices have under two ids stays one", async ({ page, browser }) => {
+  // Saved alone, "P/E > 12" has the id that "P/E < 12" has here.
+  const alone = JSON.stringify([{ id: "custom-p-e-12", name: "P/E > 12", description: "custom preset", dsl: "price_to_earnings_ratio > 12", listings: "main" }]);
+  await openWith(page, alone);
+  await connect(page);
+  const phone = await secondDevice(browser, page, BEFORE[KEY]);
+  await sync(page);
+  for (const device of [page, phone]) {
+    expect(await names(device)).toEqual(NAMES);
+    expect(new Set((await saved(device)).map((p) => p.id)).size).toBe(NAMES.length);
+    await expect(panel(device).getByText("here is the other")).toBeHidden();
+  }
+  await phone.context().close();
+});
+
 test("two names that give one id both stay", async ({ page, browser }) => {
   const one = (name: string, dsl: string) => JSON.stringify([{ id: "custom-p-e-12", name, description: "custom preset", dsl }]);
   await openWith(page, one("P/E < 12", "price_to_earnings_ratio < 12"));
@@ -256,7 +353,54 @@ test("two names that give one id both stay", async ({ page, browser }) => {
     expect(new Set(both.map((p) => p.id)).size).toBe(2);
     await expect(panel(device).getByText("here is the other")).toBeHidden();
   }
+
+  // Deleted there, and its id taken by another one here: putting it back touches neither the other nor its name.
+  await remove(page, "P/E > 12");
+  await sync(page);
+  await sync(phone);
+  expect(await names(phone)).toEqual(["P/E < 12"]);
+  await save(phone, "P/E = 12", "price_to_earnings_ratio = 12");
+  expect((await saved(phone)).at(-1)!.id).toBe("custom-p-e-12");
+  await openPanel(phone);
+  await panel(phone).getByText("Safety copies").click();
+  await panel(phone).getByRole("button", { name: "Put back" }).first().click();
+  await expect.poll(() => names(phone)).toEqual(["P/E < 12", "P/E = 12", "P/E > 12"]);
+  await sync(phone);
+  await sync(page);
+  expect((await saved(page)).map((p) => `${p.name}: ${p.dsl}`).sort()).toEqual([
+    "P/E < 12: price_to_earnings_ratio < 12",
+    "P/E = 12: price_to_earnings_ratio = 12",
+    "P/E > 12: price_to_earnings_ratio > 12",
+  ]);
   await phone.context().close();
+});
+
+test("a backup that replaces everything does, beside an entry that cannot be read", async ({ page }) => {
+  await openWith(page);
+  await openPanel(page);
+  await panel(page).getByText("Backup file", { exact: true }).click();
+  const download = page.waitForEvent("download");
+  await panel(page).getByRole("button", { name: "Export to a file" }).click();
+  const file = await (await download).path();
+  await openWith(page, JSON.stringify([{ name: "No id", dsl: "roe > 0" }, { id: "custom-x", name: "X", description: "", dsl: "roe > 1" }]));
+  await openPanel(page);
+  await panel(page).getByText("Backup file", { exact: true }).click();
+  await panel(page).locator("#file").setInputFiles(file);
+  await panel(page).locator("#mode-replace").check();
+  await panel(page).getByRole("button", { name: "Import the file" }).click();
+  await panel(page).locator("#import-confirm").click();
+  await expect.poll(() => names(page)).toEqual(["No id", ...NAMES].sort());
+});
+
+test("the panel says what a storage keeps, and what a setup code opens", async ({ page, context }) => {
+  await giveFolder(context);
+  await openWith(page);
+  await openPanel(page);
+  await expect(panel(page).getByText("a copy on a storage you used before stays there")).toBeVisible();
+  await expect(panel(page).getByText("clearing it deletes everything")).toBeHidden();
+  await panel(page).getByRole("radio", { name: "Local folder" }).check();
+  await saveFolder(page);
+  await expect(panel(page).getByText("For a folder, they need the folder too")).toBeVisible();
 });
 
 test("what is being typed stays: a name while presets come, the storage when its panel closes", async ({ page, browser }) => {
@@ -285,10 +429,11 @@ test("what is being typed stays: a name while presets come, the storage when its
   await phone.context().close();
 });
 
+const LOST_ID = JSON.stringify([...JSON.parse(BEFORE[KEY]!).slice(1), { name: "Cash cows", dsl: "fcf_margin >= 0.05" }]);
 for (const [what, damaged] of [
   ["all of it", "{damaged"],
-  ["one that lost its id", JSON.stringify([...JSON.parse(BEFORE[KEY]!).slice(1), { name: "Cash cows", dsl: "fcf_margin >= 0.05" }])],
-] as const)
+  ["one that lost its id", LOST_ID],
+] as const) {
   test(`presets that got damaged (${what}) come back, and delete nothing elsewhere`, async ({ page, browser }) => {
     await openWith(page);
     await connect(page);
@@ -300,14 +445,32 @@ for (const [what, damaged] of [
     await sync(phone);
     expect(await names(phone)).toEqual([...NAMES, "New here"].sort());
 
-    // Over: from now on, what is deleted here is deleted.
+    // Over: from now on, what is deleted here is deleted, after a reload too.
     expect(await page.evaluate(() => localStorage.getItem("crible.custom-presets.lost"))).toBeNull();
     await remove(page, "New here");
+    await page.reload();
+    await expect(page.getByText("AIR.PA").first()).toBeVisible();
+    await sync(page);
     await sync(page);
     await sync(phone);
     expect(await names(phone)).toEqual(NAMES);
+    expect(new Set(await names(page))).toEqual(new Set(NAMES));
     await phone.context().close();
   });
+
+  test(`presets that got damaged (${what}) come back from a folder, and are never deleted there`, async ({ page, context }) => {
+    await giveFolder(context);
+    await openWith(page);
+    await openPanel(page);
+    await panel(page).getByRole("radio", { name: "Local folder" }).check();
+    await saveFolder(page);
+    await openWith(page, damaged);
+    await save(page, "New here", "altman_z > 3");
+    await sync(page);
+    await expect.poll(async () => new Set(await names(page))).toEqual(new Set([...NAMES, "New here"]));
+    expect(await readFolder(page)).toEqual([...NAMES, "New here"].sort());
+  });
+}
 
 test("a preset that cannot be read is left alone and counted, and unreadable presets send nothing", async ({ page, browser }) => {
   await openWith(page);

@@ -1,49 +1,61 @@
-// The saved presets as records that devices merge one by one. The stored
-// format is presets-store's own, and does not change.
+// The saved presets as records that devices merge one by one. A preset is known
+// by its name, as when it is saved: its id depends on which ones were there
+// before it, and stays this device's own. The stored format is presets-store's,
+// and does not change.
 
 import type { Preset } from "../data/types";
-import { isPreset } from "../presets-store";
+import { freePresetId, isPreset, nameKey } from "../presets-store";
+
+export type Content = Omit<Preset, "id">;
 
 const PRESET = "preset/";
-export const keyOf = (id: string): string => PRESET + id;
+export const keyOf = (name: string): string => PRESET + nameKey(name);
 export const isKnown = (key: string): boolean => key.startsWith(PRESET) && key !== PRESET;
 
 const isNames = (value: unknown): boolean =>
   value == null || (Array.isArray(value) && value.every((name) => typeof name === "string"));
 
 /** Whether this version shows all that such a preset says. */
-export const isReadable = (key: string, value: unknown): value is Preset =>
-  isPreset(value) &&
-  keyOf(value.id) === key &&
-  (value.description === undefined || typeof value.description === "string") &&
-  (value.listings === undefined || value.listings === "main") &&
-  isNames(value.columns);
+export function isReadable(key: string, value: unknown): value is Content {
+  const entry = { ...(value as Content | null), id: "any" };
+  return (
+    isPreset(entry) &&
+    isKnown(key) &&
+    keyOf(entry.name) === key &&
+    typeof (entry.description ?? "") === "string" &&
+    (entry.listings === undefined || entry.listings === "main") &&
+    isNames(entry.columns)
+  );
+}
 
-const keyIn = (entry: unknown): string | undefined => {
-  const id = (entry as Partial<Preset> | null)?.id;
-  return typeof id === "string" && id !== "" ? keyOf(id) : undefined;
-};
+/** A stored entry as a record; undefined when it cannot be read. */
+function toRecord(entry: unknown): [key: string, value: Content] | undefined {
+  if (!isPreset(entry)) return undefined;
+  const { id: _, ...value } = entry;
+  const key = keyOf(entry.name);
+  return isReadable(key, value) ? [key, value] : undefined;
+}
 
 export interface Entries {
-  records: Map<string, Preset>;
-  /** Keys of the entries that cannot be read, or that share one id. */
+  records: Map<string, Content>;
+  /** Names that several presets have. */
   unclear: Set<string>;
-  /** Entries that do not even say which preset they are. */
-  nameless: unknown[];
+  /** Entries that cannot be read, where they are. */
+  damaged: unknown[];
 }
 
 export function toRecords(entries: readonly unknown[]): Entries {
-  const records = new Map<string, Preset>();
+  const records = new Map<string, Content>();
   const unclear = new Set<string>();
-  const nameless: unknown[] = [];
+  const damaged: unknown[] = [];
   for (const entry of entries) {
-    const key = keyIn(entry);
-    if (key === undefined) nameless.push(entry);
-    else if (!records.has(key) && isReadable(key, entry)) records.set(key, entry);
-    else unclear.add(key);
+    const record = toRecord(entry);
+    if (!record) damaged.push(entry);
+    else if (records.has(record[0])) unclear.add(record[0]);
+    else records.set(...record);
   }
   for (const key of unclear) records.delete(key);
-  return { records, unclear, nameless };
+  return { records, unclear, damaged };
 }
 
 /** `entries` after these changes: the others stay as they are, where they are. */
@@ -52,17 +64,17 @@ export function withRecords(
   put: ReadonlyMap<string, unknown>,
   remove: readonly string[],
 ): unknown[] {
-  const added = new Map(put);
-  const kept = entries.flatMap((entry) => {
-    const key = keyIn(entry);
+  const added = new Map(put) as Map<string, Content>;
+  const next = entries.flatMap((entry) => {
+    const key = toRecord(entry)?.[0];
     if (key === undefined) return [entry];
     if (remove.includes(key)) return [];
-    if (!added.has(key)) return [entry];
     const value = added.get(key);
     added.delete(key);
-    return [value];
+    return [value ? { id: (entry as Preset).id, ...value } : entry];
   });
-  return [...kept, ...added.values()];
+  for (const value of added.values()) next.push({ id: freePresetId(next, value.name), ...value });
+  return next;
 }
 
 /** The same content, whatever the order of its fields. */

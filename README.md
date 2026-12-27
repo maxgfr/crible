@@ -295,9 +295,9 @@ product, running on the published dataset.
 - **Your own storage**: saved presets stay in the browser. Off unless you set it up (Presets → Your
   own storage…, self-hosted too), they can also be kept on GitHub, GitLab, Codeberg, S3, WebDAV, or
   a folder of yours, synced by Google Drive or iCloud for example, and shared between devices.
-  [localkeep](https://github.com/maxgfr/localkeep) encrypts them on the device first. A preset
-  changed on two devices shows one version; the panel holds the other. Recent filters, the theme
-  and the company panel's settings stay on each device.
+  [localkeep](https://github.com/maxgfr/localkeep) encrypts them on the device first. Where
+  two devices changed the same thing in a preset, one version shows and the panel holds the other.
+  Recent filters, the theme and the company panel's settings stay on each device.
 - **Last-good guarantee**: a refresh that fails or covers too few symbols never publishes —
   the site keeps the previous dataset, and its Status view shows data freshness honestly.
 

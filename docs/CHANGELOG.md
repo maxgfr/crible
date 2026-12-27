@@ -7,6 +7,8 @@
   Set up from the presets menu; off by default, and nothing of it is loaded until then.
 - **A saved preset that cannot be read stays where it is** when another one is saved or deleted,
   and the menu follows what another tab changes.
+- **Replacing a preset you opened** keeps what changed elsewhere since, and asks first when that
+  is the very thing you changed.
 
 ## Unreleased — 2026-12-27 (whose earnings, whose debt)
 
