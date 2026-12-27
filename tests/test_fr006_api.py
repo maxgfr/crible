@@ -271,6 +271,22 @@ def test_fr006_duckdb_error_maps_to_422(tmp_path, monkeypatch) -> None:
     assert "Conversion" in response.json()["detail"]["error"]
 
 
+def test_fr006_the_page_number_is_only_bounded_by_the_offset(client) -> None:
+    """The limit was that of the largest pages: with one row per page, row
+    10,001 could not be asked for."""
+    from crible.store import MAX_OFFSET
+
+    def page(number: int, size: int):
+        return client.post("/api/screen", json={"query": "", "page": number, "page_size": size})
+
+    answer = page(10_001, 1)
+    assert answer.status_code == 200, answer.text
+    assert answer.json()["rows"] == [] and answer.json()["total"] == 4
+    assert page(MAX_OFFSET // 1000 + 1, 1000).status_code == 200
+    assert page(MAX_OFFSET // 1000 + 2, 1000).status_code == 422
+    assert page(MAX_OFFSET + 2, 1).status_code == 422
+
+
 def test_fr006_pages_are_deterministic_and_never_overlap(client) -> None:
     """Ties on the sort key are broken by symbol: two pages of 2 over 4 rows
     cover each row exactly once, every time."""

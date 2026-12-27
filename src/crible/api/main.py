@@ -23,8 +23,6 @@ from crible.presets import PRESETS
 from crible.runtime import Runtime, SnapshotMissingError
 
 MAX_PAGE_SIZE = 1000
-# page × page_size stays within store.MAX_OFFSET — no int64 OFFSET overflow
-MAX_PAGE = store.MAX_OFFSET // MAX_PAGE_SIZE
 
 
 # every listing, or one row per company: its main one
@@ -34,7 +32,7 @@ Listings = Literal["all", "main"]
 class ScreenRequest(BaseModel):
     query: str
     sort: str | None = None
-    page: int = Field(default=1, ge=1, le=MAX_PAGE)
+    page: int = Field(default=1, ge=1)  # the offset it makes is what store limits
     page_size: int = Field(default=100, ge=1, le=MAX_PAGE_SIZE)
     listings: Listings = "all"
 
