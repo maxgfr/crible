@@ -39,6 +39,11 @@ MAX_MOVED_FLOOR = 20
 # the two sources of the SEC know a company by the same number
 _SAME_NUMBER = {"edgar": "edgar-fsds", "edgar-fsds": "edgar"}
 
+# scraped by ticker, before the audited sources are asked: what came since the
+# run started (five hours at most) is of whoever has the ticker now
+SCRAPED = ("yfinance", "defeatbeta")
+RUN_SECONDS = 6 * 3600
+
 
 class MappingRefused(RuntimeError):
     """Too many listings would change issuer at once to be believed."""
@@ -118,15 +123,18 @@ class IssuerLog:
         """The source answered for this listing at ``at``, with new figures or
         without, and they are written. The files of a former issuer go."""
         if self.is_moved(provider, symbol):
-            self._retire(provider, symbol, str(issuer), f"{int(at * 1000):015d}")
+            self._retire(provider, symbol, str(issuer), at)
         self._write_down(provider, symbol, issuer, at, depth)
 
     def _write_down(self, provider: str, symbol: str, issuer, at: float, depth: int | None) -> None:
         self.rows[(provider, symbol)] = {"issuer": str(issuer), "checked_at": at, "history_depth": depth}
 
-    def _retire(self, provider: str, symbol: str, issuer: str, written: str) -> None:
-        """Every raw file of the listing but those just written, whoever it
-        came from, and what was known of its freshness."""
+    def _retire(self, provider: str, symbol: str, issuer: str, at: float) -> None:
+        """Every raw file of the listing, whoever it came from, and what was
+        known of its freshness: but those just written, and what the crawl of
+        this very run brought."""
+        written, started = f"{int(at * 1000):015d}", f"{int((at - RUN_SECONDS) * 1000):015d}"
+        crawled = False
         for source in (self.data_dir / "raw").glob("provider=*"):
             other, directory = (
                 source.name.removeprefix("provider="),
@@ -135,12 +143,16 @@ class IssuerLog:
             if other != provider and (self.rows.get((other, symbol)) or {}).get("issuer") == issuer:
                 continue  # the other half of the SEC has the new issuer already
             for file in iter_raw_files(directory):
-                if other != provider or not file.stem.endswith(f"-{written}"):
+                stamp = file.stem.rsplit("-", 1)[1]
+                if other in SCRAPED and stamp >= started:
+                    crawled |= other == "yfinance"
+                elif other != provider or stamp != written:
                     file.unlink()
             if other != provider:
                 self.rows.pop((other, symbol), None)
         self.moved[provider].discard(symbol)
-        self._crawl_again.append(symbol)
+        if not crawled:
+            self._crawl_again.append(symbol)
 
     def save(self) -> None:
         if self._crawl_again:

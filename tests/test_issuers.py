@@ -428,3 +428,25 @@ def test_the_two_sources_of_the_sec_know_one_company(tmp_path, monkeypatch) -> N
     fsds(2, _fsds_zip(["20241231"], cik="1", revenue0=500.0))
     assert _sources(tmp_path) == ["edgar"]
     assert build_snapshot(tmp_path, symbols=["ABC"])["revenue"].tolist() == [2000.0]
+
+
+def test_what_this_run_crawled_is_of_the_new_company(tmp_path, monkeypatch) -> None:
+    """The crawl comes before the audited sources: a listing whose new company
+    has filed nothing yet had its fresh Yahoo figures deleted, and vanished."""
+    from crible.ingest.queue import CrawlQueue
+
+    for error in (None, _Refusal(404)):
+        data = tmp_path / str(error)
+        data.mkdir()
+        _reassigned(data, monkeypatch)
+        _raw(data, "yfinance", revenue=70.0, at=time.time() - 600)
+        con = duckdb.connect(str(data / "crible.duckdb"))
+        CrawlQueue(con).mark_done("ABC", time.time() - 600)
+        con.close()
+        run_edgar_cycle(limit=5, client=_Sec(error), ticker_map={"ABC": 2})
+        assert _sources(data) == (["yfinance"] if error else ["edgar", "yfinance"])
+        (kept,) = data.glob("raw/provider=yfinance/symbol=ABC/*.parquet")
+        assert pd.read_parquet(kept)["TotalRevenue"].tolist() == [70.0]
+        con = duckdb.connect(str(data / "crible.duckdb"))
+        assert CrawlQueue(con).next_batch(time.time(), 5) == []  # not to be crawled again
+        con.close()
