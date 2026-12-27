@@ -530,6 +530,8 @@ def _members_zip(**members: str) -> bytes:
         _members_zip(
             sub=SUB, num=NUM + "0000320193-24-000001\tAssets\tus-gaap/2024\t\t20240930\t0\tUSD\t36498"
         ),
+        # and so may the one of a line in the middle
+        _members_zip(sub=SUB, num=NUM + "0000320193-24-000001\tAssets\tus-gaap/2024\t\t2024\n" + NUM),
         _members_zip(sub=SUB + "0001652044-25-000001\t1652", num=NUM),
         _members_zip(sub=SUB, num=NUM).replace(b"391035000000", b"999935000000"),  # its checksum is wrong
     ],
