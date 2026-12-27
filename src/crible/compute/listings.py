@@ -175,6 +175,8 @@ def other_securities(rows: pd.DataFrame, data_dir: Path | str) -> set[str]:
     the company times such a price is nobody's market value. A line is set
     against those of its ISIN the cap census quotes, or against all of them when
     it quotes none of three, then against the main listing of its company."""
+    if "market_cap" not in rows:
+        return set()  # not one price in the dataset
     listings = _latest(rows)
     company = companies(rows, listings)
     cap = listings["market_cap"].where(listings["market_cap"] > 0)
