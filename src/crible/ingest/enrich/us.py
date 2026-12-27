@@ -37,6 +37,12 @@ def symbols_by_cik(resolved: dict[str, int]) -> dict[int, list[str]]:
     return by_cik
 
 
+def _those_of(by_cik: dict[int, list[str]], resolved: dict) -> dict[int, list[str]]:
+    """The CIKs that still have a listing: the others would use up a limit."""
+    left = {cik: [s for s in symbols if s in resolved] for cik, symbols in by_cik.items()}
+    return {cik: symbols for cik, symbols in left.items() if symbols}
+
+
 def _by_period(frame):
     """Stable row order, so an unchanged merge is byte-identical to the raw
     file it would replace (skip_identical)."""
@@ -266,7 +272,7 @@ def run_edgar_bulk(
             con, issuers, provider="edgar", table="edgar_tasks", key_column="cik", keys=resolved
         )
         outcome["left_out"] = issuers.left_out.get("edgar")
-        by_cik = {cik: [s for s in symbols if s in resolved] for cik, symbols in by_cik.items()}
+        by_cik = _those_of(by_cik, resolved)
 
         def stamp(symbol: str, cik: int, at: float) -> None:
             con.execute(
@@ -385,7 +391,7 @@ def run_fsds(
         by_cik = symbols_by_cik(resolved)
         resolved = issuers.settle("edgar-fsds", resolved)
         outcome["left_out"] = issuers.left_out.get("edgar-fsds")
-        by_cik = {cik: [s for s in symbols if s in resolved] for cik, symbols in by_cik.items()}
+        by_cik = _those_of(by_cik, resolved)
         headers = {"User-Agent": config.sec_user_agent()}
         # one archive holds ~2 fiscal years per filer: accumulate every
         # quarter's frames per CIK (the first quarter given wins the figures it

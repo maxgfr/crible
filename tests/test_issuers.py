@@ -680,3 +680,36 @@ def test_an_error_page_of_the_index_is_no_answer(tmp_path, monkeypatch) -> None:
             assert "without a list" in outcome["outage"], (run.__name__, page)
             assert _esef_revenue(data) == {"2024": 100.0}
             assert pd.read_parquet(data / "issuers.parquet").equals(before)
+
+
+def test_a_company_left_out_does_not_use_up_the_limit_of_fsds(tmp_path, monkeypatch) -> None:
+    """Its reports counted as enriched, and nothing was written: with a limit
+    the listings behind it were never reached."""
+    from crible.ingest.enrich import issuers
+    from crible.ingest.service import run_fsds
+
+    import io
+    import zipfile
+
+    def joined(*archives: bytes) -> bytes:
+        texts: dict[str, list[str]] = {"sub.txt": [], "num.txt": []}
+        for number, body in enumerate(archives):
+            with zipfile.ZipFile(io.BytesIO(body)) as archive:
+                for name, lines in texts.items():
+                    text = archive.read(name).decode().replace("-000001", f"-00000{number}")
+                    lines += text.splitlines()[1 if lines else 0 :]
+        out = io.BytesIO()
+        with zipfile.ZipFile(out, "w") as archive:
+            for name, lines in texts.items():
+                archive.writestr(name, "\n".join(lines) + "\n")
+        return out.getvalue()
+
+    monkeypatch.setenv("CRIBLE_DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(issuers, "MAX_MOVED_FLOOR", 0)
+    _us_universe(tmp_path, ["ABC", "XYZ"])
+    run_edgar_cycle(limit=5, client=_Sec(), ticker_map={"ABC": 1})
+    body = joined(_fsds_zip(["20241231"], cik="2"), _fsds_zip(["20241231"], cik="3", revenue0=7.0))
+    http = _QuarterHttp({"2024q1": body})
+    outcome = run_fsds([(2024, 1)], ticker_map={"ABC": 2, "XYZ": 3}, http=http, limit=1)
+    assert outcome["left_out"] and outcome["enriched"] == 1
+    assert _sources(tmp_path, "XYZ") == ["edgar-fsds"] and _sources(tmp_path) == ["edgar"]
