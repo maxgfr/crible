@@ -23,13 +23,15 @@ import crible.compute.snapshot as snap
 from crible.ingest.raw import write_raw_statement
 
 
-def _company(data_dir, symbol: str, *, currency: str | None = "USD", close: float = 50.0) -> None:
+def _company(
+    data_dir, symbol: str, *, currency: str | None = "USD", close: float = 50.0, shares: float = 10.0
+) -> None:
     """One priced company: statements (tagged with their currency) + bars."""
     statements = {
         "income": {
             "TotalRevenue": [900.0, 1000.0],
             "NetIncome": [90.0, 100.0],
-            "BasicAverageShares": [10.0, 10.0],
+            "BasicAverageShares": [shares, shares],
         },
         "balance": {"StockholdersEquity": [450.0, 500.0], "TotalAssets": [900.0, 1000.0]},
     }

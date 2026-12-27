@@ -21,7 +21,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from crible.compute.canonical import SHARE_FIELDS, price_shares
+from crible.compute.canonical import price_shares
 
 # the ratios banks issue receipts at (and their inverses)
 RATIOS = (2, 3, 4, 5, 6, 8, 10, 15, 20, 25, 30, 40, 50, 60, 80, 100, 200, 250, 500, 1000)
@@ -154,13 +154,28 @@ def in_receipts(
     the row is priced only if that makes the census's market value."""
     if receipts == NOT_A_RECEIPT:
         return canonical
+    last = canonical.iloc[-1]
+    counts = (last["shares_outstanding_end"], last["shares_outstanding"], price_shares(canonical).iloc[-1])
+    ratios = receipt_ratios(*map(float, counts), receipts, split, parity)
+    if not ratios:
+        return None if ratios is None else canonical
+    return canonical.assign(
+        **{field: canonical[field] / (ratio or float("nan")) for field, ratio in ratios.items()}
+    )
+
+
+def receipt_ratios(
+    end: float, average: float, default: float, receipts: float, split: float, parity: float | None
+) -> dict[str, float | None] | None:
+    """What each count is divided by (None: it is dropped) — nothing when the
+    line is priced as the share it is, None when it is not priced. ``default``
+    is the count of the two that a price is multiplied by."""
     if receipts < 0:
         return None
     if parity is not None and not _same(parity):
-        company = float(price_shares(canonical).iloc[-1]) * split / receipts
-        return canonical if _same(company * parity) else None
-    last = canonical.iloc[-1]
-    held = {field: float(last[field]) * split / receipts for field in SHARE_FIELDS if last[field] > 0}
+        return {} if _same(default * split / receipts * parity) else None
+    counts = {"shares_outstanding": average, "shares_outstanding_end": end}
+    held = {field: count * split / receipts for field, count in counts.items() if count > 0}
     ratios = {field: whole_ratio(ratio) for field, ratio in held.items()}
     sure = next((field for field, ratio in ratios.items() if ratio), None)
     if held and not sure:
@@ -168,6 +183,4 @@ def in_receipts(
     for field, ratio in ratios.items():
         if not ratio and ONE_UNIT[0] <= held[field] / held[sure] <= ONE_UNIT[1]:
             ratios[field] = ratios[sure]
-    return canonical.assign(
-        **{field: canonical[field] / (ratio or float("nan")) for field, ratio in ratios.items()}
-    )
+    return ratios

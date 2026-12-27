@@ -36,6 +36,7 @@ from crible.compute.canonical import (
     SHARE_FIELDS,
     price_shares,
 )
+from crible.compute.receipts import NOT_A_RECEIPT, receipt_ratios
 
 # as far apart as two dates of one count: buybacks, an average over the year
 SAME = math.log(1.25)
@@ -53,6 +54,8 @@ EXACT = 0.002
 # shares of one class
 UNRELATED = math.log(5)
 THOUSANDS = 1000.0
+# the split events are asked for every day: this late, one may be missing
+SPLITS_LATE_DAYS = 10
 # one class A share of Berkshire Hathaway converts into 1,500 of class B
 CLASS_RATIOS = {"US0846707026": 1500.0}
 
@@ -167,65 +170,138 @@ def sound_averages(canonical: pd.DataFrame, filed: list[bool]) -> pd.Series:
     return average.mask(steady & (apart > NEAR) & ~np.array(filed) & of_one_class)
 
 
-def settle_share_counts(
-    canonical: pd.DataFrame,
-    split: float,
-    readings: tuple[float, ...],
-    census: tuple[float, float] | None,
-    price: float,
-    held_price: float | None = None,
-    class_ratio: float | None = None,
-    splits_known: bool = True,
-) -> tuple[pd.DataFrame, float] | None:
-    """(``canonical``, ``split``) with the latest share count and split ratio
-    whose product is the number of shares of the day; None when they are plainly
-    not those of the price and nothing says which are.
+@dataclass(frozen=True)
+class PricedCount:
+    """What the number of shares behind the latest price is chosen from, the
+    census apart. Kept with the rows of a listing: the census moves every day,
+    and they are built again when it chooses otherwise."""
 
-    ``split``: the ratio the sources give. ``readings``: the others they can be
-    read with. ``held_price``: the last price of the line before this one, from
-    another source, at today's split. ``splits_known``: whether the split events
-    were asked for up to the day of the price."""
-    last = canonical.iloc[-1]
+    end: float
+    average: float
+    # the count the price is multiplied by, of the two
+    default: float
+    # the ratio the sources give, and the one of every split since the period
+    split: float
+    since_period: float
+    price: float
+    # the price in dollars, that the one of a receipt is compared with
+    dollars: float | None
+    # the last price of the line before this one, from another source, at today's
+    # split
+    held_price: float | None
+    price_asof: str | None
+
+    @classmethod
+    def of(
+        cls,
+        canonical: pd.DataFrame,
+        split: float,
+        since_period: float,
+        price: float,
+        dollars: float | None = None,
+        held_price: float | None = None,
+        price_asof: str | None = None,
+    ) -> PricedCount:
+        last = canonical.iloc[-1]
+        counts = (
+            last["shares_outstanding_end"],
+            last["shares_outstanding"],
+            price_shares(canonical).iloc[-1],
+        )
+        return cls(*map(float, counts), split, since_period, price, dollars, held_price, price_asof)
+
+    def choice(
+        self,
+        receipts: tuple[float, float | None],
+        census: tuple[float, float] | None,
+        class_ratio: float | None,
+        splits_until: str | None,
+    ) -> tuple | None:
+        """How the two counts are read, None when nothing is priced."""
+        count, close = receipts
+        if count != NOT_A_RECEIPT:
+            held = (self.end, self.average, self.default)
+            return receipt_ratios(*held, count, self.split, self.parity(close))
+        return choose_count(self, census, class_ratio, self.splits_known(splits_until))
+
+    def parity(self, receipt_close: float | None) -> float | None:
+        return (self.dollars or float("nan")) / receipt_close if receipt_close else None
+
+    def splits_known(self, splits_until: str | None) -> bool:
+        """Whether the split events were asked for up to the day of the price."""
+        if not splits_until or not self.price_asof:
+            return True
+        return (pd.to_datetime(self.price_asof) - pd.to_datetime(splits_until)).days <= SPLITS_LATE_DAYS
+
+
+def choose_count(
+    held: PricedCount, census: tuple[float, float] | None, class_ratio: float | None, splits_known: bool
+) -> tuple[str, str | None, float] | None:
+    """(how the count is read, which one, by what) for the number of shares of
+    the day; None when the counts are plainly not those of the price and nothing
+    says which are."""
     counts = {
-        field: float(last[field])
-        for field in ("shares_outstanding_end", "shares_outstanding")
-        if pd.notna(last[field]) and last[field] > 0
+        field: count
+        for field, count in (("shares_outstanding_end", held.end), ("shares_outstanding", held.average))
+        if count > 0
     }
+    split, price = held.split, held.price
+    readings = (split, held.since_period, 1.0)
+    stands = ("as it is", None, split)
     if not counts:
-        return canonical, split
-    broken = held_price / price if held_price else None
+        return stands
+    broken = held.held_price / price if held.held_price else None
     if census is None or abs(math.log(price / census[1])) > SAME:
         # a price that fell to a fifth in some weeks, and no other source to ask
         lost = class_ratio or (broken and _whole(broken, PRICE_TOLERANCE))
-        return None if lost else (canonical, split)
+        return None if lost else stands
     company = census[0]
 
     def apart(count: float) -> float:
         return abs(math.log(count / company))
 
-    default = float(price_shares(canonical).iloc[-1]) * split
+    default = held.default * split
     if apart(default) <= SAME:
-        return canonical, split
+        return stands
     # the count the price goes with first
     fields = sorted(counts, key=lambda field: counts[field] * split != default)
     for field in fields:
-        factor = min((split, *readings), key=lambda ratio: apart(counts[field] * ratio))
+        factor = min(readings, key=lambda ratio: apart(counts[field] * ratio))
         distance = apart(counts[field] * factor)
         if distance <= NEARER * apart(default) and distance <= NEAR:
-            return _counting(canonical, field, (split, *readings), class_ratio), factor
+            return "split", field, factor
     for unit in (THOUSANDS, 1 / THOUSANDS, class_ratio):
         for field in fields:
             if unit and apart(counts[field] * split * unit) <= SAME:
-                return _in_unit(canonical, field, unit), split
+                return "unit", field, unit
     if broken:
         for field in fields:
             whole = _whole(company / (counts[field] * split), COUNT_TOLERANCE)
             if whole and _nearer(broken, whole):
-                return _counting(canonical, field, (split, *readings), class_ratio), split * whole
+                return "split", field, split * whole
     split_since = (broken or not splits_known) and _whole(company / default, PRICE_TOLERANCE)
     if apart(default) > UNRELATED or (split_since and (not broken or _nearer(broken, split_since))):
         return None
-    return canonical, split
+    return stands
+
+
+def settle_share_counts(
+    canonical: pd.DataFrame,
+    held: PricedCount,
+    census: tuple[float, float] | None,
+    class_ratio: float | None = None,
+    splits_known: bool = True,
+) -> tuple[pd.DataFrame, float] | None:
+    """(``canonical``, split) with the latest share count and split ratio whose
+    product is the number of shares of the day (``choose_count``)."""
+    choice = choose_count(held, census, class_ratio, splits_known)
+    if choice is None:
+        return None
+    how, field, factor = choice
+    if how == "split":
+        readings = (held.split, held.since_period, 1.0)
+        return _counting(canonical, field, readings, class_ratio), factor
+    return (canonical, factor) if how == "as it is" else (_in_unit(canonical, field, factor), held.split)
 
 
 def _counting(

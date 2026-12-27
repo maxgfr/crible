@@ -10,10 +10,12 @@ from __future__ import annotations
 
 import contextlib
 import functools
+import json
 import logging
 import re
 import time
 from collections.abc import Callable
+from dataclasses import asdict
 from pathlib import Path
 
 import numpy as np
@@ -40,8 +42,14 @@ from crible.compute.extras import compute_extras
 from crible.compute.momentum import FEATURE_COLUMNS as MOMENTUM_COLUMNS
 from crible.compute.momentum import bars_features
 from crible.compute.ranks import attach_ranks
-from crible.compute.receipts import NOT_A_RECEIPT, SAME, in_receipts, load_receipts
-from crible.compute.share_counts import is_split, load_share_census, settle_share_counts, sound_averages
+from crible.compute.receipts import NOT_A_RECEIPT, in_receipts, load_receipts
+from crible.compute.share_counts import (
+    PricedCount,
+    is_split,
+    load_share_census,
+    settle_share_counts,
+    sound_averages,
+)
 from crible.compute.ttm import TTM_COLUMNS, TTM_RATIOS, select_ttm, ttm_ratios
 from crible.compute.ratios import RATIO_DENYLIST, compute_ratios, price_dependent_ratio_columns
 from crible.compute.scores import all_scores
@@ -114,6 +122,7 @@ def build_symbol_snapshot(
     share_census: tuple[float, float] | None = None,
     class_ratio: float | None = None,
     splits_until: str | None = None,
+    record: dict | None = None,
 ) -> pd.DataFrame:
     """One symbol's rows: merged canonical fields → price → per-period blocks
     → latest-row overlays (momentum, TTM) → provenance. ±inf never leaves:
@@ -133,7 +142,8 @@ def build_symbol_snapshot(
     ``share_census``: how many shares the company is worth in the cap census, and
     at which close (``compute/share_counts.py``). ``class_ratio``: of this class
     for one of the class Yahoo counts in. ``splits_until``: the day the split
-    events were last asked for."""
+    events were last asked for. ``record`` is given what the share count is
+    chosen from (``PricedCount``)."""
     canonical, audited_fields = _merge_audited(frames, audited_frames, symbol)
     if canonical.empty:
         return pd.DataFrame()
@@ -158,33 +168,31 @@ def build_symbol_snapshot(
         price = pd.Series(float("nan"), index=price.index)
     reporting = currency[1] if currency else None
     quoted_price = float(price.iloc[-1]) if price is not None else float("nan")
-    parity = None
-    if price is not None and receipt_close:
-        quoted, _, rates = currency or (None, None, None)
-        to_dollars = price_factor(quoted, "USD", rates) if quoted else None
-        parity = float(price.iloc[-1]) * (to_dollars or float("nan")) / receipt_close
     if price is not None and currency:
         factor = price_factor(*currency)
         # an all-NaN price keeps the price-ratio columns, empty
         price = price * factor if factor is not None else pd.Series(float("nan"), index=price.index)
     if price is not None:
-        split = _split_factor(canonical, frames, splits or [], price_asof, as_filed)
+        quoted, _, rates = currency or (None, None, None)
+        to_dollars = price_factor(quoted, "USD", rates) if quoted else None
+        held = PricedCount.of(
+            canonical,
+            _split_factor(canonical, frames, splits or [], price_asof, as_filed),
+            _split_since_period(canonical, frames, splits or [], price_asof),
+            quoted_price,
+            dollars=quoted_price * to_dollars if to_dollars else None,
+            held_price=_price_before(frames, splits or [], price_asof),
+            price_asof=price_asof,
+        )
+        split = held.split
+        if record is not None:
+            record["priced_count"] = json.dumps(asdict(held)) if quoted_price > 0 else None
         if receipts == NOT_A_RECEIPT and quoted_price > 0:
-            settled = settle_share_counts(
-                canonical,
-                split,
-                (_split_since_period(canonical, frames, splits or [], price_asof), 1.0),
-                share_census,
-                quoted_price,
-                held_price=_price_before(frames, splits or [], price_asof),
-                class_ratio=class_ratio,
-                splits_known=not splits_until
-                or not price_asof
-                or (pd.to_datetime(price_asof) - pd.to_datetime(splits_until)).days <= SPLITS_LATE_DAYS,
-            )
+            known = held.splits_known(splits_until)
+            settled = settle_share_counts(canonical, held, share_census, class_ratio, known)
             canonical, split = settled or (canonical, split)
             price = price if settled else price * float("nan")
-        counted = in_receipts(canonical, receipts, split, parity)
+        counted = in_receipts(canonical, receipts, split, held.parity(receipt_close))
         if counted is None:
             price = pd.Series(float("nan"), index=price.index)
         else:
@@ -315,8 +323,6 @@ def _resolve_price(
     return price, price_asof, features
 
 
-# the events are asked for every day: this late, a split may be missing
-SPLITS_LATE_DAYS = 10
 # two sources date one split up to a few sessions apart; two real splits at
 # the same ratio never come this close
 SPLIT_SAME_EVENT_DAYS = 5
@@ -482,6 +488,10 @@ def _load_splits(data_dir: Path | str) -> dict[str, list[tuple[str, float]]]:
         if ratio is not None:
             out.setdefault(str(symbol), []).append((str(day)[:10], ratio))
     return out
+
+
+def _splits_until(splits: dict[str, list[tuple[str, float]]]) -> str:
+    return max((day for events in splits.values() for day, _ in events), default="1970-01-01")
 
 
 # the latest fiscal period must end within this many days of the price date
@@ -780,8 +790,6 @@ def statement_currencies(directory: dict) -> dict[str, str]:
 
 def load_statement_currencies(data_dir: Path | str) -> dict[str, str]:
     """The ``statement_currencies`` of the mirror, {} without it."""
-    import json
-
     path = Path(data_dir) / "mirror" / STATEMENT_CURRENCIES_FILE[0] / STATEMENT_CURRENCIES_FILE[1]
     try:
         return statement_currencies(json.loads(path.read_text()))
@@ -1201,7 +1209,7 @@ def build_symbol_rows(
     rates = load_rates(data_dir)
     at_home = home_closes(data_dir)
     splits = _load_splits(data_dir)
-    splits_until = max((day for events in splits.values() for day, _ in events), default="1970-01-01")
+    splits_until = _splits_until(splits)
     share_census = load_share_census(data_dir, rates)
     statement_currencies = load_statement_currencies(data_dir)
     countries, names = _issuers(data_dir, "country"), _issuers(data_dir, "name")
@@ -1233,6 +1241,8 @@ def build_symbol_rows(
             receipt_close=receipt_close,
             home_close=at_home.get(symbol),
             share_census=counted,
+            class_ratio=share_census.class_ratios.get(symbol),
+            splits_until=splits_until,
         )
         if reference is not None:
             reference[symbol] = record
@@ -1301,6 +1311,7 @@ def build_symbol_rows(
             share_census=counted,
             class_ratio=share_census.class_ratios.get(symbol),
             splits_until=splits_until,
+            record=record,
         )
         # pass the audited frames ALWAYS (not only when scraped exists): an
         # audited-only listing has empty scraped canonical, so build_symbol_snapshot
@@ -1350,6 +1361,10 @@ REFERENCE_COLUMNS = [
     "raw",
     "census_count",
     "census_close",
+    "class_ratio",
+    "splits_until",
+    # what the share count was chosen from (PricedCount)
+    "priced_count",
     "unpriced",
 ]
 # absent from the bases written before they existed: read as « not preferred »,
@@ -1364,14 +1379,15 @@ OPTIONAL_REFERENCE_COLUMNS = {
     "raw",
     "census_count",
     "census_close",
+    "class_ratio",
+    "splits_until",
+    "priced_count",
     "unpriced",
 }
 # rates move every day: a row is rebuilt once the price factor it was built
 # with is this far from today's (rebuilding every cross-currency row nightly
 # would cost a tenth of a full build for a fraction of a percent)
 FX_REBUILD_TOLERANCE = 0.01
-# the census only chooses between counts a quarter apart
-CENSUS_REBUILD_TOLERANCE = 0.05
 
 
 def _splits_key(splits: list[tuple[str, float]] | None) -> str:
@@ -1389,6 +1405,8 @@ def _reference_record(
     receipt_close: float | None,
     home_close: float | None,
     share_census: tuple[float, float] | None,
+    class_ratio: float | None,
+    splits_until: str | None,
 ) -> dict:
     """The reference inputs of one symbol; the currencies actually used and
     the resulting price factor are filled in once its frames are read."""
@@ -1408,13 +1426,30 @@ def _reference_record(
         "home_close": home_close,
         "census_count": share_census[0] if share_census else None,
         "census_close": share_census[1] if share_census else None,
+        "class_ratio": class_ratio,
+        "splits_until": splits_until,
+        "priced_count": None,
     }
 
 
-def _moved(before: float, now: float, tolerance: float = FX_REBUILD_TOLERANCE) -> bool:
-    """A count moves a little every day with the buybacks, a price more: past
-    the tolerance of the rates only, or from or to nothing."""
-    return abs(now - before) > tolerance * abs(before)
+def _count_choice(
+    record: dict,
+    receipts: tuple[float, float | None],
+    census: tuple[float, float] | None,
+    class_ratio: float | None,
+    splits_until: str | None,
+) -> tuple | dict | None:
+    """How a census reads the share count that the rows of ``record`` hold."""
+    if not record.get("priced_count"):
+        return None  # no price: nothing is multiplied by it
+    held = PricedCount(**json.loads(record["priced_count"]))
+    return held.choice(receipts, census, class_ratio, splits_until)
+
+
+def _moved(before: float, now: float) -> bool:
+    """A price moves a little every day: past the tolerance of the rates only, or
+    from or to nothing."""
+    return abs(now - before) > FX_REBUILD_TOLERANCE * abs(before)
 
 
 def _reference_frame(records: dict[str, dict]) -> pd.DataFrame:
@@ -1480,15 +1515,22 @@ def _stale_reference(
                 symbol in typed_preferred
                 and bool(was.get("preferred")) != (typed_preferred[symbol] or is_preferred(symbol))
             )
-            or _moved(was.get("receipts") or NOT_A_RECEIPT, receipts.of(symbol, was)[0])
-            or _moved(
-                was.get("census_count") or 0.0,
-                (share_census.of(symbol, was) or (0.0, 0.0))[0],
-                CENSUS_REBUILD_TOLERANCE,
+            # the census moves every day; with a fresh price of its own, the row is
+            # built again anyway
+            or _count_choice(
+                was,
+                (was.get("receipts") or NOT_A_RECEIPT, was.get("receipt_close")),
+                (was["census_count"], was["census_close"]) if was.get("census_count") else None,
+                was.get("class_ratio"),
+                was.get("splits_until"),
             )
-            # past what the line's own price is compared with it at: with a fresh
-            # price of its own, the row is built again anyway
-            or _moved(was.get("receipt_close") or 0.0, receipts.of(symbol, was)[1] or 0.0, SAME[1] - 1)
+            != _count_choice(
+                was,
+                receipts.of(symbol, was),
+                share_census.of(symbol, was),
+                share_census.class_ratios.get(symbol),
+                _splits_until(splits) if splits_present else was.get("splits_until"),
+            )
             or (
                 symbol in countries
                 and was.get("unpriced") is not None
@@ -1831,8 +1873,6 @@ def _scrub_retired_columns(rows: pd.DataFrame) -> pd.DataFrame:
 
 
 def _base_meta(data_dir: Path | str) -> dict:
-    import json
-
     path = Path(data_dir) / "snapshot" / BASE_SCHEMA_NAME
     try:
         meta = json.loads(path.read_text())
@@ -1861,8 +1901,6 @@ def _publish_base(
     quotes: pd.DataFrame | None = None,
     reference: dict[str, dict] | None = None,
 ) -> None:
-    import json
-
     directory = Path(data_dir) / "snapshot"
     directory.mkdir(parents=True, exist_ok=True)
     tmp = directory / f".tmp-{BASE_NAME}"

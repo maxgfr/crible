@@ -10,7 +10,12 @@ import pandas as pd
 import pytest
 
 import crible.compute.snapshot as snap
-from crible.compute.share_counts import is_split, load_share_census, settle_share_counts
+from crible.compute.share_counts import (
+    PricedCount,
+    is_split,
+    load_share_census,
+    settle_share_counts,
+)
 from tests.test_reference_rebuild import _company, _latest, _rates, _splits, rebuilt  # noqa: F401 — a fixture
 
 
@@ -19,11 +24,13 @@ def _counts(end: float | None, average: float | None) -> pd.DataFrame:
     return pd.DataFrame(counts, index=["2025-03-31", "2026-03-31"], dtype="float64")
 
 
-def _settled(end, average, *args, **kwargs) -> float | None:
+def _settled(end, average, split, readings, census, price, held_price=None, **kwargs) -> float | None:
     """The number of shares the price ends up multiplied by, None when withheld."""
     from crible.compute.canonical import price_shares
 
-    settled = settle_share_counts(_counts(end, average), *args, **kwargs)
+    counts = _counts(end, average)
+    held = PricedCount.of(counts, split, readings[0], price, held_price=held_price)
+    settled = settle_share_counts(counts, held, census, **kwargs)
     return None if settled is None else float(price_shares(settled[0]).iloc[-1]) * settled[1]
 
 
@@ -68,9 +75,9 @@ def test_a_count_in_another_unit() -> None:
     assert _settled(None, 268691.0, 1.0, (1.0,), (2.7259e8, 50.28), 50.28) == pytest.approx(2.68691e8)
     assert _settled(None, 8.55583e10, 1.0, (1.0,), (9.5004e7, 3.67), 3.67) == pytest.approx(8.55583e7)
     # Berkshire's B line, counted in A shares by Yahoo, in every year
-    berkshire = settle_share_counts(
-        _counts(1438223.0, 1438223.0), 1.0, (1.0,), (2.1185e9, 551.0), 551.0, class_ratio=1500.0
-    )
+    counts = _counts(1438223.0, 1438223.0)
+    held = PricedCount.of(counts, 1.0, 1.0, 551.0)
+    berkshire = settle_share_counts(counts, held, (2.1185e9, 551.0), class_ratio=1500.0)
     assert berkshire is not None
     assert (berkshire[0] == 1438223.0 * 1500).all(axis=None)
 
@@ -183,3 +190,47 @@ def test_the_census_settles_the_market_value_of_a_split_listing(tmp_path, rebuil
     rebuilt.clear()
     _census(tmp_path, [("8766.T", None, 50.0, "USD", 7500.0, "USD")])
     assert snap.publish_incremental(tmp_path) is None and rebuilt == []
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "empty"),
+    [
+        # half the shares of the census and no split that says why: withheld until
+        # the split table reaches the day of the price
+        ({"count": 200.0}, {"count": 200.0, "splits": "2026-03-02"}, (True, False)),
+        # the price the census is of goes out of reach of the line's own
+        ({"count": 171.0, "close": 62.0}, {"count": 171.0, "close": 63.0}, (True, False)),
+        # and its count nears the double of the line's own
+        ({"count": 169.0}, {"count": 171.0}, (False, True)),
+        # a receipt of two shares, to within a tenth, and one of a ratio nobody says
+        ({"receipts": 46.35}, {"receipts": 46.2}, (False, True)),
+    ],
+)
+def test_an_incremental_build_is_a_full_one(tmp_path, rebuilt, before, after, empty) -> None:  # noqa: F811
+    """Nothing of the company moved: another one's split, the close or the count of
+    the census. A row kept its price and another none, that a full build did not."""
+
+    def inputs(data_dir, splits="2026-01-02", count=100.0, close=50.0, receipts=None) -> None:
+        _splits(data_dir, [("OTHER", splits, "2:1")])
+        _census(data_dir, [("X", None, close, "USD", count * close, "USD")])
+        if receipts:
+            path = data_dir / "caps" / "tradingview.parquet"
+            census = pd.read_parquet(path).assign(type="dr", country="america", isin="US0000000001")
+            census.assign(market_cap=receipts * close).to_parquet(path)
+            listed = {"symbol": "X", "isin": "US0000000001", "country": "GB", "name": "X", "currency": "USD"}
+            pd.DataFrame([listed]).to_parquet(data_dir / "universe.parquet")
+
+    snapshots = {}
+    for build in ("incremental", "full"):
+        data_dir = tmp_path / build
+        _company(data_dir, "X", shares=100.0)
+        if build == "incremental":
+            inputs(data_dir, **before)
+            snapshots["before"] = snap.publish_incremental(data_dir)
+        inputs(data_dir, **after)
+        snapshots[build] = snap.publish_incremental(data_dir)
+        if snapshots[build] is None:
+            snapshots[build] = snapshots["before"]
+    built = [snapshots[build].drop(columns="computed_at") for build in ("incremental", "full")]
+    pd.testing.assert_frame_equal(*built)
+    assert tuple(pd.isna(_latest(snapshots[b], "X")["market_cap"]) for b in ("before", "full")) == empty
