@@ -32,6 +32,7 @@ def run_companies_house(
     url: str = "",
     http=None,
     name: str = "accounts.zip",
+    run_started: float | None = None,
 ) -> dict:
     """UK audited layer: mirror an Accounts Data Product ZIP and write
     provider='companies-house' raw for the mapped listings. ``mapping`` is
@@ -67,7 +68,7 @@ def run_companies_house(
     accumulated: dict[str, dict] = {}
     for number, frames in iter_accounts(result.path, set(by_number)):
         accumulated[number] = merge_filings(accumulated[number], frames) if number in accumulated else frames
-    issuers = IssuerLog(data)
+    issuers = IssuerLog(data, run_started)
     settled = issuers.settle("companies-house", {symbol: number for number, symbol in by_number.items()})
     outcome["left_out"] = issuers.left_out.get("companies-house")
     for number, frames in accumulated.items():

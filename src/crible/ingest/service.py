@@ -982,7 +982,7 @@ def run_refresh(
     from crible.ingest.budget import load_bucket, save_bucket
     from crible.ingest.raw import RawInventory, prune_raw
 
-    started = time.monotonic()
+    started, run_started = time.monotonic(), time.time()
     hard_deadline = started + max_seconds if max_seconds else None
     deadline = started + deadline_seconds
     if hard_deadline is not None:
@@ -1030,13 +1030,21 @@ def run_refresh(
         limit=esef_limit,
         time_budget_seconds=stage_budget(),
         history=esef_history,
+        run_started=run_started,
         **esef_kwargs,
     )
     if edgar_bulk:
         # the bulk sweep marks every issuer fetched, so the per-CIK cycle
         # below finds nothing due — no double work
-        _stage(result, "edgar_bulk", run_edgar_bulk, client=edgar_client, time_budget_seconds=stage_budget())
-    _stage(result, "edgar", run_edgar_cycle, limit=edgar_limit, client=edgar_client)
+        _stage(
+            result,
+            "edgar_bulk",
+            run_edgar_bulk,
+            client=edgar_client,
+            time_budget_seconds=stage_budget(),
+            run_started=run_started,
+        )
+    _stage(result, "edgar", run_edgar_cycle, limit=edgar_limit, client=edgar_client, run_started=run_started)
     if fsds_quarters > 0:
         from crible.providers.edgar_fsds import recent_quarters
 
@@ -1047,13 +1055,23 @@ def run_refresh(
             recent_quarters(fsds_quarters),
             client=edgar_client,
             time_budget_seconds=stage_budget(),
+            run_started=run_started,
         )
     if companies_house_url:
         # UK non-listed backfill — needs the operator CSV (self-skips without)
-        _stage(result, "companies_house", run_companies_house, url=companies_house_url)
+        _stage(
+            result, "companies_house", run_companies_house, url=companies_house_url, run_started=run_started
+        )
     if cvm_limit > 0:
         # audited Brazil — keyless yearly ZIPs, fully-free (ODbL)
-        _stage(result, "cvm", run_cvm, limit=cvm_limit, time_budget_seconds=stage_budget())
+        _stage(
+            result,
+            "cvm",
+            run_cvm,
+            limit=cvm_limit,
+            time_budget_seconds=stage_budget(),
+            run_started=run_started,
+        )
     if twse_limit > 0:
         # audited Taiwan — keyless snapshot JSONs, forward accumulation
         _stage(result, "twse", run_twse, limit=twse_limit, time_budget_seconds=stage_budget())

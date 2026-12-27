@@ -452,16 +452,39 @@ def test_what_this_run_crawled_is_of_the_new_company(tmp_path, monkeypatch) -> N
         data = tmp_path / str(error)
         data.mkdir()
         _reassigned(data, monkeypatch)
-        _raw(data, "yfinance", revenue=70.0, at=time.time() - 600)
+        started = time.time() - 900
+        _raw(data, "yfinance", revenue=70.0, at=started + 300)
         con = duckdb.connect(str(data / "crible.duckdb"))
         CrawlQueue(con).mark_done("ABC", time.time() - 600)
         con.close()
-        run_edgar_cycle(limit=5, client=_Sec(error), ticker_map={"ABC": 2})
+        run_edgar_cycle(limit=5, client=_Sec(error), ticker_map={"ABC": 2}, run_started=started)
         assert _sources(data) == (["yfinance"] if error else ["edgar", "yfinance"])
         (kept,) = data.glob("raw/provider=yfinance/symbol=ABC/*.parquet")
         assert pd.read_parquet(kept)["TotalRevenue"].tolist() == [70.0]
         con = duckdb.connect(str(data / "crible.duckdb"))
         assert CrawlQueue(con).next_batch(time.time(), 5) == []  # not to be crawled again
+        con.close()
+
+
+def test_what_an_earlier_job_crawled_is_of_the_former_company(tmp_path, monkeypatch) -> None:
+    """The marathon of the afternoon crawled the ticker, the night gave it to
+    another company: four hours old passed for « of this run »."""
+    from crible.compute.snapshot import build_snapshot
+    from crible.ingest.queue import CrawlQueue
+
+    for started in (time.time() - 60, None):  # None: the loop, whose crawl has no beginning
+        data = tmp_path / str(started)
+        data.mkdir()
+        _reassigned(data, monkeypatch)
+        _raw(data, "yfinance", revenue=500.0, at=time.time() - 4 * 3600)
+        con = duckdb.connect(str(data / "crible.duckdb"))
+        CrawlQueue(con).mark_done("ABC", time.time() - 4 * 3600)
+        con.close()
+        run_edgar_cycle(limit=5, client=_Sec(), ticker_map={"ABC": 2}, run_started=started)
+        assert _sources(data) == ["edgar"]
+        assert build_snapshot(data, symbols=["ABC"])["revenue"].tolist() == [2000.0]
+        con = duckdb.connect(str(data / "crible.duckdb"))
+        assert CrawlQueue(con).next_batch(time.time(), 5) == ["ABC"]
         con.close()
 
 

@@ -42,7 +42,12 @@ def _by_period(frame):
     return frame.sort_values("period", kind="stable").reset_index(drop=True)
 
 
-def run_edgar_cycle(limit: int = 5, client=None, ticker_map: dict[str, int] | None = None) -> dict:
+def run_edgar_cycle(
+    limit: int = 5,
+    client=None,
+    ticker_map: dict[str, int] | None = None,
+    run_started: float | None = None,
+) -> dict:
     """FR-016 — the EDGAR enrichment cycle: US companies whose ticker resolves
     in the SEC directory (company_tickers.json) get audited figures pulled
     from companyfacts into provider='edgar' raw statements. Outages are
@@ -59,7 +64,7 @@ def run_edgar_cycle(limit: int = 5, client=None, ticker_map: dict[str, int] | No
         return outcome
 
     con = _connect()
-    issuers = IssuerLog(data)
+    issuers = IssuerLog(data, run_started)
     try:
         con.execute(EDGAR_SCHEMA)
         companies = [
@@ -177,6 +182,7 @@ def run_edgar_bulk(
     download: bool = True,
     limit: int | None = None,
     time_budget_seconds: float | None = None,
+    run_started: float | None = None,
 ) -> dict:
     """FR-016 / ADR-0005 scale-up — the bulk variant: ONE companyfacts.zip
     gives the audited layer for EVERY resolved US listing (~10k issuers),
@@ -200,7 +206,7 @@ def run_edgar_bulk(
         return stage_deadline is not None and time.monotonic() >= stage_deadline
 
     con = _connect()
-    issuers = IssuerLog(data)
+    issuers = IssuerLog(data, run_started)
     try:
         con.execute(EDGAR_SCHEMA)
         companies = [
@@ -323,6 +329,7 @@ def run_fsds(
     http=None,
     limit: int | None = None,
     time_budget_seconds: float | None = None,
+    run_started: float | None = None,
 ) -> dict:
     """SEC FSDS depth cycle: for each (year, quarter), mirror the archive and
     write provider='edgar-fsds' raw for resolved US issuers. companyfacts
@@ -348,7 +355,7 @@ def run_fsds(
     stage_deadline = None if time_budget_seconds is None else time.monotonic() + time_budget_seconds
 
     con = _connect()
-    issuers = IssuerLog(data)
+    issuers = IssuerLog(data, run_started)
     try:
         companies = [
             {"symbol": s}

@@ -24,6 +24,7 @@ def run_cvm(
     limit: int = 0,
     http=None,
     time_budget_seconds: float | None = None,
+    run_started: float | None = None,
 ) -> dict:
     """Audited Brazil: mirror the CVM DFP yearly ZIPs, accumulate the current
     year (filings still landing) and the last ``years`` closed fiscal years
@@ -129,7 +130,7 @@ def run_cvm(
         fetched_years.append(year)
     outcome["years"] = fetched_years
 
-    issuers = IssuerLog(data)
+    issuers = IssuerLog(data, run_started)
     mapping = issuers.settle("cvm", mapping)
     outcome["left_out"] = issuers.left_out.get("cvm")
 

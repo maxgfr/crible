@@ -274,6 +274,7 @@ def run_esef_sweep(
     time_budget_seconds: float | None = None,
     refresh_seconds: float = ESEF_REFRESH_SECONDS,
     history: int = ESEF_DEFAULT_HISTORY,
+    run_started: float | None = None,
 ) -> dict:
     """FR-010 at index scale: walk filings.xbrl.org's FULL index (newest
     first) instead of querying one LEI at a time — every request lands on a
@@ -324,7 +325,7 @@ def run_esef_sweep(
         _created.append(client)
 
     con = _connect()
-    issuers = IssuerLog(data)
+    issuers = IssuerLog(data, run_started)
     try:
         ensure_esef_schema(con)
         outcome["backfilled"] = _backfill_nameless_isins(con, client, mapping)

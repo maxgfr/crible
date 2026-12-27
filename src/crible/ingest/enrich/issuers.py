@@ -42,15 +42,16 @@ ACCEPT = "CRIBLE_ACCEPT_REASSIGNED"
 # the two sources of the SEC know a company by the same number
 _SAME_NUMBER = {"edgar": "edgar-fsds", "edgar-fsds": "edgar"}
 
-# scraped by ticker, before the audited sources are asked: what came since the
-# run started (five hours at most) is of whoever has the ticker now
+# scraped by ticker: what a run brought is of whoever has the ticker now
 SCRAPED = ("yfinance", "defeatbeta")
-RUN_SECONDS = 6 * 3600
 
 
 class IssuerLog:
-    def __init__(self, data_dir: Path | str) -> None:
+    def __init__(self, data_dir: Path | str, run_started: float | None = None) -> None:
+        """``run_started``: when the run began that crawled before it came
+        here. None: what was scraped may be of any time."""
         self.data_dir = Path(data_dir)
+        self.run_started = run_started
         self.rows: dict[tuple[str, str], dict] = {}
         # provider → the listings whose files are still those of another issuer
         # than the mapping's, until their source answers for the new one
@@ -134,12 +135,21 @@ class IssuerLog:
     def _write_down(self, provider: str, symbol: str, issuer, at: float, depth: int | None) -> None:
         self.rows[(provider, symbol)] = {"issuer": str(issuer), "checked_at": at, "history_depth": depth}
 
+    def _scraped_now(self, symbol: str) -> list[Path]:
+        """The files of the listing that this very run has scraped."""
+        if self.run_started is None:
+            return []
+        started = f"{int(self.run_started * 1000):015d}"
+        directories = (
+            self.data_dir / "raw" / f"provider={p}" / f"symbol={symbol.replace('/', '_')}" for p in SCRAPED
+        )
+        return [f for d in directories for f in iter_raw_files(d) if f.stem.rsplit("-", 1)[1] >= started]
+
     def _retire(self, provider: str, symbol: str, issuer: str, at: float) -> None:
         """Every raw file of the listing, whoever it came from, and what was
-        known of its freshness: but those just written, and what the crawl of
-        this very run brought."""
-        written, started = f"{int(at * 1000):015d}", f"{int((at - RUN_SECONDS) * 1000):015d}"
-        crawled = False
+        known of its freshness: but those just written, and those this very
+        run has scraped."""
+        written, scraped = f"{int(at * 1000):015d}", self._scraped_now(symbol)
         for source in (self.data_dir / "raw").glob("provider=*"):
             other, directory = (
                 source.name.removeprefix("provider="),
@@ -148,15 +158,12 @@ class IssuerLog:
             if other != provider and (self.rows.get((other, symbol)) or {}).get("issuer") == issuer:
                 continue  # the other half of the SEC has the new issuer already
             for file in iter_raw_files(directory):
-                stamp = file.stem.rsplit("-", 1)[1]
-                if other in SCRAPED and stamp >= started:
-                    crawled |= other == "yfinance"
-                elif other != provider or stamp != written:
+                if file not in scraped and (other != provider or not file.stem.endswith(f"-{written}")):
                     file.unlink()
             if other != provider:
                 self.rows.pop((other, symbol), None)
         self.moved[provider].discard(symbol)
-        if not crawled:
+        if not any("provider=yfinance" in file.parts for file in scraped):
             self._crawl_again.append(symbol)
 
     def save(self) -> None:
