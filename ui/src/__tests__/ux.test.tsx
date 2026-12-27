@@ -250,6 +250,27 @@ describe("request races", () => {
   });
 });
 
+describe("the grid's scroll position", () => {
+  it("starts at the first row of the next page, and keeps its columns in view", async () => {
+    mockApi(1200);
+    render(<App />);
+    await waitFor(() => expect(rtl.getAllByText("AIR.PA").length).toBeGreaterThan(0));
+    const grid = document.querySelector(".grid-wrap") as HTMLElement;
+    grid.scrollTop = 5000;
+    grid.scrollLeft = 300;
+    fireEvent.click(rtl.getByRole("button", { name: "Next page" }));
+    await rtl.findByText(/page 2/);
+    expect(document.querySelector(".grid-wrap")).toBe(grid);
+    expect(grid.scrollTop).toBe(0);
+    expect(grid.scrollLeft).toBe(300);
+
+    grid.scrollTop = 5000;
+    fireEvent.click(rtl.getByRole("button", { name: /^Piotroski F/ }));
+    await waitFor(() => expect(screenCalls.length).toBe(3));
+    await waitFor(() => expect(grid.scrollTop).toBe(0));
+  });
+});
+
 describe("export", () => {
   it("the blank default screen is exportable (q='' is a real screen)", async () => {
     mockApi();

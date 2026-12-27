@@ -545,6 +545,7 @@ export default function App() {
               onSort={toggleSort}
               hrefFor={companyHref}
               onAllListings={mainOnly ? showAllListings : undefined}
+              page={page}
             />
           )}
         </>

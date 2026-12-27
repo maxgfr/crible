@@ -10,7 +10,7 @@ import {
   getCoreRowModel,
   useReactTable,
 } from "@tanstack/react-table";
-import { memo, useMemo } from "react";
+import { memo, useLayoutEffect, useMemo, useRef } from "react";
 import { fieldLabel } from "../data/field-catalog";
 import { formatCell } from "../format";
 import { ZeroDiagnosis } from "./ZeroDiagnosis";
@@ -31,6 +31,7 @@ interface Props {
   query?: string;
   /** set when these rows are the main listings only: runs it over all */
   onAllListings?: () => void;
+  page?: number;
 }
 
 function ariaSort(sort: string | null | undefined, column: string): "ascending" | "descending" | undefined {
@@ -43,7 +44,7 @@ const helper = createColumnHelper<Row>();
 const defaultHref = (symbol: string) => `#/company/${encodeURIComponent(symbol)}`;
 
 export const ResultsGrid = memo(function ResultsGrid({
-  rows, columns, selected, onSelect, sort, onSort, hrefFor, query, onAllListings,
+  rows, columns, selected, onSelect, sort, onSort, hrefFor, query, onAllListings, page,
 }: Props) {
   const linkFor = hrefFor ?? defaultHref;
   const tableColumns = useMemo(
@@ -86,6 +87,14 @@ export const ResultsGrid = memo(function ResultsGrid({
     [columns.join("|"), linkFor],
   );
 
+  // another page, order or query starts at its first row. Not a page read
+  // again with one more column: those are the same rows
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const allListings = onAllListings === undefined;
+  useLayoutEffect(() => {
+    if (wrapRef.current) wrapRef.current.scrollTop = 0;
+  }, [query, sort, page, allListings]);
+
   const table = useReactTable({
     data: rows,
     columns: tableColumns,
@@ -113,7 +122,7 @@ export const ResultsGrid = memo(function ResultsGrid({
   }
 
   return (
-    <div className="grid-wrap">
+    <div className="grid-wrap" ref={wrapRef}>
       <table className="results">
         <thead>
           {table.getHeaderGroups().map((headerGroup) => (
