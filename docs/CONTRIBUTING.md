@@ -57,6 +57,16 @@ default budget), refuses to publish under 50 covered symbols, uploads the
 `data-latest` release assets and triggers the Pages deploy. Re-running resumes
 instead of starting over.
 
+### Checking the dataset
+
+```bash
+uv run python scripts/check-largest.py --data-dir data
+```
+
+It lists, among the 1,000 largest companies, those whose market value, ratios,
+revenue or debt contradict the cap census or their own row, then counts, over
+every row, the ratios that are not those of the figures published next to them.
+
 ## Pull requests
 
 - Keep PRs focused; one concern per PR.

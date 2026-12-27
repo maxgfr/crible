@@ -1534,7 +1534,11 @@ BASE_REFERENCE_NAME = "base-reference.parquet"
 # 25: values only — no price-based figure on a Brazilian or Canadian receipt
 # 26: values only — no price in pesos on a dollar line of Santiago
 # 27: values only — an American receipt counted in receipts, or not priced
-ENGINE_SCHEMA_VERSION = 27
+# 28: values only — share counts checked against the cap census, statements in
+#     the currency and the unit they are in, no year without figures, the
+#     operating income as filed, ratios of the figures of their row and none
+#     over zero or less, no price on a line that is no share of its company
+ENGINE_SCHEMA_VERSION = 28
 
 
 def publish_incremental(

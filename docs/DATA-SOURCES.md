@@ -210,7 +210,8 @@ cross-listings; ~40 country slugs probed live, ~100k listings total).
   is not kept as a quote, and takes away the one an earlier scan stored. The scan
   of the US also takes the depositary receipts
   (`type` = `dr`): their cap over their close is the company counted in receipts,
-  the only trace of a receipt's ratio in the data (see INDICATORS.md). Its `subtype` (common / preferred) is
+  the only trace of a receipt's ratio in the data (see INDICATORS.md), and the
+  same count tells a share count in thousands or from before a split. Its `subtype` (common / preferred) is
   what tells a preferred share whose symbol says nothing (`METAM`, `LANDP`):
   such a line gets no price-based figure when it is listed on a US exchange or
   issued by a US or Canadian company. Elsewhere « preferred » is equity
