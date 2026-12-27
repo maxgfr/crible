@@ -100,11 +100,9 @@ CONCEPT_MAP: dict[str, tuple[str, str]] = {
     # common-shareholder figure first, the minorities-inclusive total last
     "NetIncomeLossAvailableToCommonStockholdersBasic": ("NetIncome", "income"),
     "ProfitLoss": ("NetIncome", "income"),
-    # an investment company (Main Street) gives the plain name to its interest less
-    # its costs, 3.95 dollars, and this one to all that it earned, 5.52
-    "InvestmentCompanyInvestmentIncomeLossFromOperationsPerShare": ("BasicEPS", "income"),
     "EarningsPerShareBasic": ("BasicEPS", "income"),
     "EarningsPerShareBasicAndDiluted": ("BasicEPS", "income"),
+    "InvestmentCompanyInvestmentIncomeLossFromOperationsPerShare": ("BasicEPS", "income"),
     "IncomeTaxExpenseBenefit": ("TaxProvision", "income"),
     "InterestExpense": ("InterestExpense", "income"),
     "WeightedAverageNumberOfSharesOutstandingBasic": ("BasicAverageShares", "income"),
@@ -260,13 +258,15 @@ SAME_DEBT = 0.02
 # what the common stock earns, and what the preferred takes before it
 COMMON_INCOME = "NetIncomeLossAvailableToCommonStockholdersBasic"
 PREFERRED_DIVIDENDS = "PreferredStockDividendsIncomeStatementImpact"
+# what an investment company earned on a share
+OF_OPERATIONS = "InvestmentCompanyInvestmentIncomeLossFromOperationsPerShare"
 PAID_TO_COMMON, PAID, PAID_TO_PREFERRED = (
     "PaymentsOfDividendsCommonStock",
     "PaymentsOfDividends",
     "PaymentsOfDividendsPreferredStockAndPreferenceStock",
 )
-SAME_DIVIDENDS = 0.02
-# what the preferred are paid in a year and what they take off its income
+# those of the year, as its statement of equity has them
+DIVIDENDS_OF_THE_YEAR = ("DividendsCommonStockCash", "DividendsCommonStock")
 SAME_YEAR = 0.25
 # what a bank earns: no tag of its own for the sum
 BANK_REVENUE = ("InterestIncomeExpenseNet", "NoninterestIncome")
@@ -279,7 +279,7 @@ CONCEPT_STATEMENTS: dict[str, str] = {
     **{concept: statement for concept, (_, statement) in CONCEPT_MAP.items()},
     **dict.fromkeys(DEBT_CONCEPTS, "balance"),
     **dict.fromkeys((*BANK_REVENUE, *OPERATING_EXPENSES, PREFERRED_DIVIDENDS), "income"),
-    PAID_TO_PREFERRED: "cashflow",
+    **dict.fromkeys((PAID_TO_PREFERRED, *DIVIDENDS_OF_THE_YEAR), "cashflow"),
 }
 
 
@@ -363,16 +363,27 @@ def _held(**columns: float | None) -> dict[str, float]:
     return {column: value for column, value in columns.items() if value is not None}
 
 
+def _earned_per_share(facts: dict[str, float], columns: dict[str, float]) -> float:
+    """An investment company may give the plain name to its interest less its costs, 3.95
+    dollars for Main Street, and the other to all that it earned, 5.52: the one that
+    makes its income."""
+    incomes = [columns[c] for c in ("NetIncome", "NetIncomeCommonStockholders") if c in columns]
+    shares, said = columns.get("BasicAverageShares"), columns["BasicEPS"]
+    if not shares or not incomes:
+        return said
+    return min((said, facts[OF_OPERATIONS]), key=lambda each: min(abs(each * shares - i) for i in incomes))
+
+
 def _dividends(facts: dict[str, float]) -> dict[str, float]:
     """The dividends of a year, those of the common stock where they are told apart
-    from the preferred's, and the preferred's. All of them when nothing says what the
-    total has more: Annaly has one amount under the name of the common stock, 495
-    million declared after the end of a year in which it paid 1,882."""
+    from the preferred's, and the preferred's. The total instead when those declared in
+    the year are near to it and not to what has the name of the common stock: Annaly
+    gives it to the 495 million of the next January, of a year in which it paid 1,882."""
     common, whole, preferred = (facts.get(c) for c in (PAID_TO_COMMON, PAID, PAID_TO_PREFERRED))
-    if common is not None and whole is not None:
-        more = abs(whole) - abs(common)
-        taken = [abs(p) for p in (preferred, facts.get(PREFERRED_DIVIDENDS)) if p]
-        if more > SAME_DIVIDENDS * abs(whole) and not any(abs(more - p) <= SAME_YEAR * p for p in taken):
+    declared = _first_of(facts, DIVIDENDS_OF_THE_YEAR)
+    if common is not None and whole is not None and declared:
+        apart, near = (abs(abs(paid) - declared) for paid in (common, whole))
+        if near <= SAME_YEAR * declared < apart:
             common = None
     return _held(
         CashDividendsPaid=whole if common is None else common,
@@ -422,6 +433,8 @@ def columns_of(facts: dict[str, float]) -> dict[str, float]:
         columns["NetIncomeCommonStockholders"] = facts[COMMON_INCOME]
     elif PREFERRED_DIVIDENDS in facts and "NetIncome" in columns:
         columns["NetIncomeCommonStockholders"] = columns["NetIncome"] - facts[PREFERRED_DIVIDENDS]
+    if OF_OPERATIONS in facts:
+        columns["BasicEPS"] = _earned_per_share(facts, columns)
     if (
         "CostOfRevenue" not in columns
         and "CostOfGoodsSold" in columns

@@ -409,7 +409,7 @@ def test_the_dividends_of_a_filing_are_those_of_the_year_and_of_a_kind_of_share(
         "PaymentsOfDividends",
         "PaymentsOfDividendsPreferredStockAndPreferenceStock",
     )
-    takes = "PreferredStockDividendsIncomeStatementImpact"
+    takes, of_the_year = "PreferredStockDividendsIncomeStatementImpact", "DividendsCommonStockCash"
 
     def dividends(**facts: float) -> tuple:
         held = columns_of({"NetIncomeLoss": 900.0, **facts})
@@ -422,7 +422,11 @@ def test_the_dividends_of_a_filing_are_those_of_the_year_and_of_a_kind_of_share(
     assert dividends(**{common: -90.0, whole: -100.0, preferred: -10.0}) == (-90.0, -90.0, -10.0)
     assert dividends(**{common: -90.0, whole: -100.0, takes: 11.0}) == (-90.0, -90.0, None)
     # Annaly: what it declared after the year has the name of the common stock
-    assert dividends(**{common: -494.9, whole: -1882.2, takes: 140.0}) == (-1882.2, None, None)
+    late = {common: -494.9, whole: -1882.2, takes: 140.0}
+    assert dividends(**late, **{of_the_year: 1853.5}) == (-1882.2, None, None)
+    # Primerica, AMERISAFE: the total has what the insurers of the group paid to it
+    assert dividends(**{common: -136.1, whole: -271.7}) == (-136.1, -136.1, None)
+    assert dividends(**{common: -48.6, whole: -62.7, of_the_year: 48.4}) == (-48.6, -48.6, None)
     assert dividends(**{whole: -100.0}) == (-100.0, None, None)
 
 
@@ -442,7 +446,13 @@ def test_the_earnings_per_share_of_an_investment_company() -> None:
     held = {"EarningsPerShareBasic": 3.95, "EarningsPerShareBasicAndDiluted": 3.95}
     assert columns_of(held)["BasicEPS"] == 3.95
     held["InvestmentCompanyInvestmentIncomeLossFromOperationsPerShare"] = 5.52
+    held |= {"NetIncomeLoss": 493.4 * M, "WeightedAverageNumberOfSharesOutstandingBasic": 89.36 * M}
     assert columns_of(held)["BasicEPS"] == 5.52
+    # Prospect has preferred shares: its plain name is what the others earned
+    held = {"EarningsPerShareBasic": 0.06, "WeightedAverageNumberOfSharesOutstandingBasic": 479.9 * M}
+    held |= {"InvestmentCompanyInvestmentIncomeLossFromOperationsPerShare": 0.28, "NetIncomeLoss": 153.7 * M}
+    held |= {"NetIncomeLossAvailableToCommonStockholdersBasic": 29.8 * M}
+    assert columns_of(held)["BasicEPS"] == 0.06
 
 
 def test_shares_issued_during_the_year_are_no_class() -> None:
