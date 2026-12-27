@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import os
 import re
+import uuid
 from collections import defaultdict
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -175,7 +176,8 @@ def write_raw_generation(
                     paths.append(existing)
                     continue
             final = directory / f"{statement_type}-{freq}-{stamp}.parquet"
-            tmp = directory / f".tmp-{final.name}"
+            # its own: another writer may have the same stamp
+            tmp = directory / f".tmp-{uuid.uuid4().hex}-{final.name}"
             staged.append((tmp, final))
             out = frame.copy()
             out["_symbol"] = symbol
@@ -204,15 +206,17 @@ def write_raw_generation(
 
 def _commit(staged: list[tuple[Path, Path]], marker: Path) -> None:
     """Put the files of a generation in place: all of them, or none."""
+    placed: list[Path] = []
     try:
         marker.touch()
         for tmp, final in staged:
             tmp.rename(final)
+            placed.append(final)
     except BaseException:
-        for tmp, final in staged:
+        for tmp, _ in staged:
             tmp.unlink(missing_ok=True)
-            if marker.exists():  # else not one of them was put in place
-                final.unlink(missing_ok=True)
+        for final in placed:
+            final.unlink(missing_ok=True)
         marker.unlink(missing_ok=True)
         raise
     marker.unlink(missing_ok=True)

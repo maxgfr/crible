@@ -259,3 +259,37 @@ def test_a_prune_that_cannot_lock_cleans_no_unfinished_write(tmp_path, monkeypat
     assert prune_raw(tmp_path) == 0 and mark.exists()
     _generation(tmp_path, 3.0, income=_frame(3.0), balance=_frame(3.0))  # a writer goes on
     assert len(iter_raw_files(mark.parent)) == 4
+
+
+def test_two_writers_of_one_millisecond_do_not_undo_each_other(tmp_path, monkeypatch) -> None:
+    """They staged under the same names: the second found its files taken, and
+    took back those the first had put in place."""
+    from pathlib import Path
+
+    to_parquet, second = pd.DataFrame.to_parquet, []
+
+    def write(self, path, **kwargs):
+        to_parquet(self, path, **kwargs)
+        if not second and "balance" in str(path):  # all of the first one is staged
+            second.append(True)
+            _generation(tmp_path, 1.0, income=_frame(2.0), balance=_frame(2.0))
+
+    monkeypatch.setattr(pd.DataFrame, "to_parquet", write)
+    _generation(tmp_path, 1.0, income=_frame(1.0), balance=_frame(1.0))
+    directory = tmp_path / "raw/provider=yfinance/symbol=A"
+    assert len(list(directory.iterdir())) == len(iter_raw_files(directory)) == 2
+
+    # one that fails before its first file is in place takes nothing back
+    monkeypatch.undo()
+    before = {file: file.read_bytes() for file in iter_raw_files(directory)}
+    rename = Path.rename
+
+    def fail(self, target):
+        if ".tmp-" in self.name and "income" in self.name:
+            raise OSError("disk error")
+        return rename(self, target)
+
+    monkeypatch.setattr(Path, "rename", fail)
+    with pytest.raises(OSError, match="disk error"):
+        _generation(tmp_path, 1.0, income=_frame(3.0), balance=_frame(3.0))
+    assert {file: file.read_bytes() for file in directory.iterdir()} == before
