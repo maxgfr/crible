@@ -234,7 +234,7 @@ def test_the_log_travels_with_the_raw_layer(tmp_path) -> None:
 # ---------------------------------------- the files of the former issuer, until then
 
 
-def _raw(data, provider: str, symbol: str = "ABC", revenue: float = 5.0) -> None:
+def _raw(data, provider: str, symbol: str = "ABC", revenue: float = 5.0, at: float = 0.0) -> None:
     write_raw_statement(
         data,
         symbol=symbol,
@@ -242,7 +242,7 @@ def _raw(data, provider: str, symbol: str = "ABC", revenue: float = 5.0) -> None
         statement_type="income",
         freq="annual",
         frame=pd.DataFrame({"period": ["2024"], "TotalRevenue": [revenue]}),
-        fetched_at=time.time() - DAY,
+        fetched_at=at or time.time() - DAY,
     )
 
 
@@ -409,3 +409,22 @@ def test_a_mapping_that_moves_everybody_is_not_believed(tmp_path, monkeypatch) -
 
     outcome, sec = night(MAX_MOVED_FLOOR)
     assert outcome["outage"] is None and len(sec.asked) == MAX_MOVED_FLOOR
+
+
+def test_the_two_sources_of_the_sec_know_one_company(tmp_path, monkeypatch) -> None:
+    """FSDS had the ticker as CIK 1 and EDGAR had never had it: EDGAR took
+    CIK 2 for a first sight, FSDS had no report of it to put in the place of
+    the old one, and the snapshot had a year of each company."""
+    from crible.compute.snapshot import build_snapshot
+    from crible.ingest.service import run_fsds
+
+    def fsds(cik: int, body: bytes) -> None:
+        run_fsds([(2024, 1)], ticker_map={"ABC": cik}, http=_QuarterHttp({"2024q1": body}))
+
+    _us_night(tmp_path, monkeypatch)
+    fsds(1, _fsds_zip(["20241231"], cik="1", revenue0=500.0))
+    _us_night(tmp_path, monkeypatch)
+    run_edgar_cycle(limit=5, client=_Sec(), ticker_map={"ABC": 2})
+    fsds(2, _fsds_zip(["20241231"], cik="1", revenue0=500.0))
+    assert _sources(tmp_path) == ["edgar"]
+    assert build_snapshot(tmp_path, symbols=["ABC"])["revenue"].tolist() == [2000.0]

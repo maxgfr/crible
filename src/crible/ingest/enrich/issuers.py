@@ -36,6 +36,9 @@ _COLUMNS = ["provider", "symbol", "issuer", "checked_at", "history_depth"]
 MAX_MOVED_SHARE = 0.01
 MAX_MOVED_FLOOR = 20
 
+# the two sources of the SEC know a company by the same number
+_SAME_NUMBER = {"edgar": "edgar-fsds", "edgar-fsds": "edgar"}
+
 
 class MappingRefused(RuntimeError):
     """Too many listings would change issuer at once to be believed."""
@@ -73,11 +76,14 @@ class IssuerLog:
         inventory = RawInventory.scan(self.data_dir, only=provider)
         held, moved = 0, {}
         for symbol, now in mapping.items():
-            row = self.rows.get((provider, symbol))
-            before = row["issuer"] if row else (known or {}).get(symbol)
-            held += before is not None
-            if before is not None and str(before) != str(now):
-                moved[symbol] = str(before)
+            rows = [self.rows.get((p, symbol)) for p in (provider, _SAME_NUMBER.get(provider))]
+            issuers = [str(row["issuer"]) for row in rows if row]
+            if not rows[0] and (known or {}).get(symbol) is not None:
+                issuers.append(str(known[symbol]))
+            held += bool(issuers)
+            before = next((issuer for issuer in issuers if issuer != str(now)), None)
+            if before is not None:
+                moved[symbol] = before
         if len(moved) > max(MAX_MOVED_FLOOR, MAX_MOVED_SHARE * held):
             raise MappingRefused(
                 f"the mapping gives {len(moved)} of {held} {provider} listings another issuer at once"
