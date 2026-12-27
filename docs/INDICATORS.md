@@ -732,6 +732,9 @@ recompute ships them):
   **Le bénéfice d'une action est celui des actions ordinaires** : ni la part des actions de
   préférence, ni celle d'une autre classe, quand le BPA publié par la source le confirme ; sinon
   `net_income` entier. ROE, marges et scores restent ceux de la société.
+- **The debt of a US filer is what it borrowed.** `total_debt` adds up the loans of its balance
+  sheet, without its operating leases (Amazon: 69 billion dollars). Where only the crawl gives it, it is
+  Yahoo's total, which has the leases in it (153 billion).
 - **Quotes in minor units.** London, Johannesburg and Tel Aviv listings in GBP/ZAR/ILS are priced in
   pence/cents/agorot by every price source and converted accordingly; the crawl records the
   currency Yahoo actually quotes in, which wins over the listed one (CCEP.L is listed in EUR, the

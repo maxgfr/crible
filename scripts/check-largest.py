@@ -13,7 +13,10 @@ compute. Lists those
 Then, over every year of every listing: how many ratios are not the one of the
 figures published in the same row, or are one over nothing or less.
 
-The census is a second source, not the truth: a line here is one to look at.
+The census is a second source, not the truth: a line here is one to look at. So is
+the P/E, the earnings yield or the payout of a company whose preferred shares take a
+part of its profit: they are on the rest, which is not in the row (docs/INDICATORS.md,
+section 21).
 Needs snapshot/snapshot.parquet and universe.parquet (``crible bootstrap``, or the
 two files of the ``data-latest`` release put side by side).
 """
