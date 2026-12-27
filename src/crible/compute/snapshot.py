@@ -40,9 +40,9 @@ from crible.compute.canonical import (
     settle_identities,
     yoy_growth,
 )
-from crible.compute.common_stock import DIVIDENDS as COMMON_DIVIDENDS
+from crible.compute.common_stock import COLUMNS as COMMON_STOCK
 from crible.compute.common_stock import INCOME as COMMON_INCOME
-from crible.compute.common_stock import income_gap, of_one_class, with_common_stock
+from crible.compute.common_stock import of_one_class, quarters_income, with_common_stock
 from crible.compute.extras import compute_extras
 from crible.compute.filing_errors import as_meant
 from crible.compute.momentum import FEATURE_COLUMNS as MOMENTUM_COLUMNS
@@ -156,7 +156,8 @@ def build_symbol_snapshot(
     if canonical.empty:
         return pd.DataFrame()
     canonical = _averages_from_ends(canonical, audited_fields, receipts != NOT_A_RECEIPT)
-    canonical = with_common_stock(canonical, audited_frames, frames)
+    rate = price_factor(*currency) if currency and currency[0] != currency[1] else None
+    canonical = with_common_stock(canonical, audited_frames, frames, rate=rate)
     price_asof: str | None = None
     if price is None:
         # _resolve_price derives the bars' features itself
@@ -564,13 +565,8 @@ def _period_blocks(canonical: pd.DataFrame, price: pd.Series | None) -> pd.DataF
     ratio_growth = yoy_growth(ratios.drop(columns=[c for c in ratios.columns if c in price_cols]))
     ratio_growth.columns = [f"{col}_growth" for col in ratio_growth.columns]
     filler = pd.DataFrame(float("nan"), index=canonical.index, columns=[*MOMENTUM_COLUMNS, *TTM_COLUMNS])
-    published = canonical.drop(columns=[END_COUNTS, COMMON_INCOME, COMMON_DIVIDENDS], errors="ignore")
+    published = canonical.drop(columns=[END_COUNTS, *COMMON_STOCK], errors="ignore")
     return pd.concat([published, ratios, growth, ratio_growth, scores, extras, filler], axis=1).copy()
-
-
-# quarters without the income of the common stock stand for it when the year says that
-# the preferred shares take less than this of the profit
-MAX_SILENT_GAP = 0.1
 
 
 def _overlay_latest(
@@ -603,9 +599,8 @@ def _overlay_latest(
     in_part = of_one_class(canonical)
     earning = average if one_class and not in_part else shares
     earned = ttm.pop(COMMON_INCOME, float("nan"))
-    # quarters may not say what the preferred take, when it is next to nothing
-    if in_part or (pd.isna(earned) and income_gap(canonical) <= MAX_SILENT_GAP):
-        earned = ttm.get("ttm_net_income", float("nan"))
+    if in_part or pd.isna(earned):
+        earned = quarters_income(canonical, ttm.get("ttm_net_income", float("nan")))
     ratios = ttm_ratios(ttm, latest_price * shares.iloc[-1], latest_price * earning.iloc[-1], earned)
     for col, value in {**ttm, **ratios}.items():
         out.iloc[last, out.columns.get_loc(col)] = value

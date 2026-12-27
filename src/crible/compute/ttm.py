@@ -53,7 +53,7 @@ def ttm_window(
     """The TTM flows (see ``ttm_from_quarterly``) and what the common stock had of
     the profit (``INCOME``, never published), plus the end date of the window's last
     quarter — ({}, None) when no clean window exists."""
-    from crible.compute.canonical import build_canonical
+    from crible.compute.canonical import build_canonical, price_shares
 
     if not frames:
         return {}, None
@@ -74,6 +74,11 @@ def ttm_window(
     if not pd.Series(dates).diff().dropna().dt.days.between(MIN_QUARTER_DAYS, MAX_QUARTER_DAYS).all():
         return {}, None
     fcf = last4["free_cash_flow"]
+    # without a balance sheet of its own, a quarter that counts one class of the shares
+    # is told by the number that the year has of them
+    year = price_shares(build_canonical(frames)).dropna()
+    counts = quarterly["shares_outstanding_end"].fillna(year.iloc[-1] if len(year) else float("nan"))
+    quarterly = quarterly.assign(shares_outstanding_end=counts)
     common = income_for_all_shares(with_common_stock(quarterly, frames, freq="quarterly"))
     flows = {
         "ttm_revenue": float(last4["revenue"].sum()),
@@ -130,8 +135,8 @@ def select_ttm(
     year, year_end = _last_year(annual)
     if year and (year_end - end).days > LATER_PERIOD_DAYS:
         flows, end = year, year_end
-    elif year and pd.isna(flows[INCOME]) and (end - year_end).days <= LATER_PERIOD_DAYS:
-        # the quarters of that year, which says what they do not
+    elif year and pd.notna(year[INCOME]) and (end - year_end).days <= LATER_PERIOD_DAYS:
+        # the quarters of that year: one income, that it says once and for all
         flows = flows | {INCOME: year[INCOME]}
     priced = pd.to_datetime(price_asof, errors="coerce") if price_asof else pd.NaT
     if pd.notna(priced) and (priced - end).days > MAX_STALENESS_DAYS:

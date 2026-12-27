@@ -36,6 +36,7 @@ from crible.compute.canonical import (
     SHARE_FIELDS,
     price_shares,
 )
+from crible.compute.common_stock import of_one_class
 from crible.compute.receipts import NOT_A_RECEIPT, receipt_ratios, whole_ratio
 
 # as far apart as two dates of one count: buybacks, an average over the year
@@ -346,6 +347,9 @@ def _counting(
         out = canonical.copy()
         out.iloc[-1, out.columns.get_loc("shares_outstanding_end")] = float("nan")
         return out
+    held = canonical.assign(**{END_COUNTS: True})
+    if of_one_class(held):
+        return held  # a third of the shares, with a third of the profit: no unit
     if not 1 / END_SHARES_MAX_FACTOR <= end / average <= END_SHARES_MAX_FACTOR:
         units = [class_ratio or 1.0, *readings, *(1 / reading for reading in readings)]
         if whole := _whole(end / average, EXACT):
