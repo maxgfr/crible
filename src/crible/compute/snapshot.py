@@ -899,6 +899,42 @@ def _currency_conflict(
     both declare theirs and they differ, or — raw written before currencies
     were recorded — the overlapping values sit wholesale apart (median
     ratio beyond 2× across at least three cells)."""
+def _of_one_currency(
+    per_provider: dict[str, dict[tuple[str, str], pd.DataFrame]],
+) -> dict[str, dict[tuple[str, str], pd.DataFrame]]:
+    """Without the sources that count in another currency than the first: a group
+    that reports in dollars to its market files pounds in its country's register,
+    and the merge has one currency."""
+    first = _audited_currency(per_provider)
+    others = {provider: _audited_currency({provider: frames}) for provider, frames in per_provider.items()}
+    return {
+        provider: {} if first and others[provider] not in (None, first) else frames
+        for provider, frames in per_provider.items()
+    }
+
+
+def _without_segment_totals(
+    per_provider: dict[str, dict[tuple[str, str], pd.DataFrame]],
+) -> dict[str, dict[tuple[str, str], pd.DataFrame]]:
+    """companyfacts holds every figure of a filing, and the « operating income »
+    of a company that publishes none is the sum of its segments, before what they
+    leave out (Ingevity: 418.7 million dollars, on a loss of 142). The other file
+    of the SEC holds the statements alone: an operating income none of its years
+    has is in no statement."""
+    income = ("income", "annual")
+    facts, stated = per_provider.get("edgar", {}), per_provider.get("edgar-fsds", {}).get(income)
+    held = facts.get(income)
+    if held is None or stated is None or "OperatingIncome" not in held or "NetIncome" not in stated:
+        return per_provider
+    if stated["NetIncome"].notna().sum() == 0 or stated.get("OperatingIncome", pd.Series()).notna().any():
+        return per_provider
+    trimmed = {
+        key: frame.drop(columns="OperatingIncome", errors="ignore") if key[0] == "income" else frame
+        for key, frame in facts.items()
+    }
+    return per_provider | {"edgar": trimmed}
+
+
     scraped_currency = _reporting_currency(scraped)
     if scraped_currency and audited_currency:
         return scraped_currency != audited_currency
@@ -1090,6 +1126,7 @@ def build_symbol_rows(
             )
             scraped = {key: frame for key, frame in scraped.items() if key[0] == "prices"}
         quote = quotes.get(symbol)
+        per_provider = _of_one_currency(_without_segment_totals(per_provider))
         quote_currency = _crawled_quote_currency(scraped) or quote_currencies.get(symbol)
         if ("prices", "daily") in scraped:
             bars = dollar_bars(scraped[("prices", "daily")], symbol, at_home)

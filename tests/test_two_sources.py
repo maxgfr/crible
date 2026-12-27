@@ -6,7 +6,8 @@ import pandas as pd
 import pytest
 
 from crible.compute.canonical import build_canonical
-from crible.compute.snapshot import build_symbol_snapshot
+from crible.compute.snapshot import build_symbol_rows, build_symbol_snapshot
+from crible.ingest.raw import write_raw_statement
 
 YEARS = ["2024-12-31", "2025-12-31"]
 
@@ -114,3 +115,43 @@ def test_the_operating_income_is_the_one_the_company_files() -> None:
     assert _latest(frames)["operating_margin"] == pytest.approx(-1467.4 / 709.9)
     del frames[("income", "annual")]["TotalOperatingIncomeAsReported"]
     assert _latest(frames)["operating_margin"] == pytest.approx(-679.6 / 709.9)
+
+
+def _written(data_dir, provider: str, frames: dict[str, pd.DataFrame]) -> None:
+    for statement, frame in frames.items():
+        write_raw_statement(
+            data_dir,
+            symbol="X",
+            provider=provider,
+            statement_type=statement,
+            freq="annual",
+            frame=frame,
+            fetched_at=1000.0,
+        )
+
+
+def test_two_registers_in_two_currencies_are_not_one_company(tmp_path) -> None:
+    """The group's report in dollars, and the pounds of its country's register."""
+    _written(tmp_path, "esef", {"income": _frame(TotalRevenue=[90.0, 100.0]).assign(_currency="USD")})
+    _written(tmp_path, "companies-house", {"balance": _frame(TotalAssets=[70.0, 80.0])})
+    row = build_symbol_rows(tmp_path, ["X"]).iloc[-1]
+    assert row["revenue"] == 100.0
+    assert row["reporting_currency"] == "USD"
+    assert pd.isna(row["total_assets"])
+    # one currency: each fills what the other lacks
+    _written(tmp_path, "esef", {"income": _frame(TotalRevenue=[90.0, 100.0]).assign(_currency="GBP")})
+    assert build_symbol_rows(tmp_path, ["X"]).iloc[-1]["total_assets"] == 80.0
+
+
+def test_the_sum_of_the_segments_is_no_operating_income(tmp_path) -> None:
+    """Ingevity in 2025, in millions of dollars: a margin of 36 % in New York and
+    of 22 % in Frankfurt, on a loss. Its statement of income has no such line."""
+    income = {"TotalRevenue": [1200.1, 1167.6], "NetIncome": [-430.3, -167.1]}
+    _written(tmp_path, "edgar", {"income": _frame(**income, OperatingIncome=[425.9, 418.7])})
+    _written(tmp_path, "edgar-fsds", {"income": _frame(**income)})
+    row = build_symbol_rows(tmp_path, ["X"]).iloc[-1]
+    assert row["net_income"] == -167.1
+    assert pd.isna(row["operating_income"])
+    # published in one year at least: the company has the line
+    _written(tmp_path, "edgar-fsds", {"income": _frame(**income, OperatingIncome=[425.9, None])})
+    assert build_symbol_rows(tmp_path, ["X"]).iloc[-1]["operating_income"] == 418.7
