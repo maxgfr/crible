@@ -255,6 +255,7 @@ def test_a_crawl_whose_every_request_failed_is_an_outage(service_env, monkeypatc
         ({"prices": {"stopped": "rate-limited"}}, "healthy", "rate-limited"),
         ({"prices": {"answered": 3, "outage": None}}, "outage", "outage"),
         ({"prices": {"answered": 3, "outage": None}}, None, "healthy"),
+        ({"prices": {"answered": 2, "outage": None, "stopped": "budget, 9 not asked"}}, None, "healthy"),
     ],
 )
 def test_a_stage_that_failed_is_never_healthy(service_env, result, crawl, status) -> None:
@@ -317,6 +318,7 @@ def test_a_price_refresh_without_a_request_left_learns_nothing(service_env, monk
         ({"enriched": 3, "outage": None, "stopped": "limit"}, "healthy"),
         ({"enriched": ["A"], "outage": "index page 2: timeout"}, "outage"),
         ("downloaded", "healthy"),
+        ({"last_good": "HTTP 503"}, "outage"),
     ],
 )
 def test_a_stage_that_asked_nothing_keeps_the_last_known_status(service_env, stage, status) -> None:

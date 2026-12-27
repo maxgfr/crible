@@ -8,6 +8,7 @@ coverage never regresses — and a run can be fully offline.
 
 from __future__ import annotations
 
+import json
 import pytest
 
 from crible.ingest.mirror import MirrorError, fetch_if_stale
@@ -293,3 +294,57 @@ def test_the_sources_say_what_they_expect(tmp_path, monkeypatch) -> None:
     with pytest.raises(MirrorError, match="not the data asked for"):
         service._heal_statement_currencies(tmp_path)
     assert not (tmp_path / "mirror" / "/".join(STATEMENT_CURRENCIES_FILE)).exists()
+
+
+# ------------------------------------------- the currencies of the statements
+
+
+def _directory(count: int, currencies: int) -> bytes:
+    entries = [{"ticker": f"T{n}", "cik_str": n, "financial_currency": "USD"} for n in range(count)]
+    for entry in entries[currencies:]:
+        entry["financial_currency"] = ""
+    return json.dumps(dict(enumerate(entries))).encode()
+
+
+def test_a_ticker_directory_that_lost_its_currencies_replaces_nothing(tmp_path, monkeypatch) -> None:
+    """The tickers were all there, so it was taken for the directory: every
+    American receipt went back to a dollar price on statements in yen."""
+    from crible.compute.snapshot import load_statement_currencies
+    from crible.ingest import service
+
+    served = {}
+    monkeypatch.setattr(
+        "httpx.Client", lambda **_: type("Client", (FakeHttp,), {"close": lambda self: None})(served["body"])
+    )
+    meta = tmp_path / "mirror/defeatbeta/company_tickers.json.meta.json"
+
+    def night(count: int, currencies: int):
+        meta.unlink(missing_ok=True)  # the published dataset has no date for it
+        served["body"] = _directory(count, currencies)
+        return service._heal_statement_currencies(tmp_path), len(load_statement_currencies(tmp_path))
+
+    with pytest.raises(MirrorError, match="not the data asked for"):
+        night(100, 0)  # nor does it make a first copy
+    assert night(100, 100) == ("downloaded", 100)
+    for lost in ((100, 0), (100, 79), (79, 79)):
+        told, held = night(*lost)
+        assert held == 100 and "not the data asked for" in told["last_good"]
+    assert night(100, 80) == ("downloaded", 80)
+
+
+def test_the_last_failure_stands_until_the_source_answers(tmp_path) -> None:
+    from crible.ingest.mirror import last_failure
+
+    def fetch(http, at: float):
+        return fetch_if_stale(tmp_path, "x", "a.bin", URL, http=http, max_age_seconds=10, now=lambda: at)
+
+    class Unchanged(FakeHttp):
+        def stream(self, method, url, headers=None):
+            return FakeResp(304, b"")
+
+    fetch(FakeHttp(etag="v1"), 0)
+    assert last_failure(tmp_path, "x", "a.bin") is None
+    assert fetch(FakeHttp(fail=True), 100).source == "last-good"
+    assert last_failure(tmp_path, "x", "a.bin")
+    assert fetch(Unchanged(), 200).source == "cached"
+    assert last_failure(tmp_path, "x", "a.bin") is None

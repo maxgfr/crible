@@ -320,9 +320,12 @@ def ingest(
         from crible.ingest.service import _self_heal_reference_data
 
         fetched = _self_heal_reference_data(config.data_dir(), gleif=False)
-        down = [f"{name}: {stage['outage']}" for name, stage in fetched.items() if isinstance(stage, dict)]
+        stages = {name: stage for name, stage in fetched.items() if isinstance(stage, dict)}
+        down = [f"{name}: {stage['outage']}" for name, stage in stages.items() if "outage" in stage]
         if down:
             _fail(f"reference data unavailable ({'; '.join(down)})")
+        for name, stage in stages.items():
+            typer.echo(f"warning: {name} is the copy of an earlier day ({stage['last_good']})", err=True)
         typer.echo("fx: the ECB rates and the statement currencies are in the mirror")
     if bootstrap:
         report = run_bootstrap()

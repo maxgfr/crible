@@ -585,7 +585,16 @@ def _stage(result: dict, key: str, fn, *args, **kwargs):
     return result[key]
 
 
-def _heal_gleif(data) -> str:
+def _served(data, source: str, name: str, told):
+    """``told``, or why the source did not answer: the copy of an earlier day
+    serves then, and the source is no less down for it."""
+    from crible.ingest.mirror import last_failure
+
+    failed = last_failure(data, source, name)
+    return {"last_good": failed} if failed else told
+
+
+def _heal_gleif(data):
     """Self-heal the audited-EU layer: pull the GLEIF ISIN→LEI file into the
     mirror unless the operator supplied their own; fetch_if_stale only
     re-downloads a stale (weekly) copy, so GLEIF stays fresh (F9)."""
@@ -593,32 +602,50 @@ def _heal_gleif(data) -> str:
 
     if (data / "isin-lei.csv").exists() or (data / "isin-lei.zip").exists():
         return "operator file"
-    return str(fetch_gleif(data))
+    return _served(data, "gleif", "isin-lei.zip", str(fetch_gleif(data)))
 
 
-def _heal_fx(data) -> int:
+def _heal_fx(data):
     """Mirror the ECB daily rates so the snapshot gets *_eur companions."""
     from crible.providers.fx import fetch_rates
 
-    return len(fetch_rates(data) or {})
+    return _served(data, "fx", "rates.json", len(fetch_rates(data) or {}))
 
 
-def _heal_statement_currencies(data) -> str:
+# the directory of 2026-12-27 has a currency for each of its 10,327 filers
+MIN_CURRENCIES_SHARE = 0.8
+
+
+def _heal_statement_currencies(data):
     """Mirror the SEC directory with each filer's financial currency (daily):
-    the snapshot prices ADRs in the currency of their statements."""
+    the snapshot prices ADRs in the currency of their statements. One without
+    the currencies, or with a fraction of those held, is no such directory."""
+    import json
+
     from crible.compute.snapshot import STATEMENT_CURRENCIES_FILE, STATEMENT_CURRENCIES_URL
-    from crible.ingest.mirror import fetch_if_stale
+    from crible.ingest.mirror import fetch_if_stale, mirror_path
     from crible.providers.edgar import is_ticker_directory
 
+    def currencies(directory) -> int:
+        if not is_ticker_directory(directory):
+            return 0
+        return sum(bool(str(entry.get("financial_currency") or "").strip()) for entry in directory.values())
+
     source, name = STATEMENT_CURRENCIES_FILE
-    return fetch_if_stale(
+    try:
+        held = currencies(json.loads(mirror_path(data, source, name).read_text(encoding="utf-8")))
+    except (OSError, ValueError):
+        held = 0
+    needed = max(1, MIN_CURRENCIES_SHARE * held)
+    mirrored = fetch_if_stale(
         data,
         source,
         name,
         STATEMENT_CURRENCIES_URL,
         max_age_seconds=20 * 3600,
-        expects=is_ticker_directory,
-    ).source
+        expects=lambda directory: currencies(directory) >= needed,
+    )
+    return _served(data, source, name, mirrored.source)
 
 
 def _self_heal_reference_data(data, *, gleif: bool = True, fx: bool = True) -> dict:
@@ -660,7 +687,9 @@ def _stage_outcomes(result: dict) -> dict[str, str]:
             continue
         stage = result[key] if isinstance(result[key], dict) else {}
         # the price refresh counts what it skipped: only a reason is one
-        word = next((w for w in ("outage", "skipped", "stopped") if isinstance(stage.get(w), str)), None)
+        word = next(
+            (w for w in ("outage", "last_good", "skipped", "stopped") if isinstance(stage.get(w), str)), None
+        )
         told = f"{word}: {stage[word][:200]}" if word else "ok"
         count = _enriched(stage)
         outcomes[key] = f"{told} ({count} enriched)" if count else told
@@ -701,7 +730,7 @@ def _provider_statuses(result: dict, crawl_provider: str | None = None, crawl: s
         if key not in result:
             continue
         stage = result[key] if isinstance(result[key], dict) else {}
-        if stage.get("outage"):
+        if stage.get("outage") or stage.get("last_good"):
             statuses[provider] = "outage"
         elif _enriched(stage) == 0 and (stage.get("skipped") or stage.get("stopped") or provider in known):
             continue
@@ -823,12 +852,15 @@ def run_price_refresh(budget: TokenBucket, provider=None, topup_limit: int = 500
     sampled = set(sample)
     gaps = [s for s in price_gap_symbols(config.data_dir(), limit=topup_limit) if s not in sampled]
     outcome = refresher.refresh(sample + gaps)
+    stopped = f"budget, {outcome.unaffordable} not asked" if outcome.unaffordable else None
+    if outcome.rate_limited:
+        stopped = "rate-limited"
     return {
         "refreshed": len(outcome.refreshed),
         "skipped": len(outcome.skipped),
         "aborted": outcome.aborted,
         "answered": outcome.answered,
-        "stopped": "rate-limited" if outcome.rate_limited else None,
+        "stopped": stopped,
         "outage": outcome.outage,
         "topup_candidates": len(gaps),
     }
@@ -1053,6 +1085,7 @@ def run_refresh(
                 "snapshot_rows",
                 "compute_error",
                 "universe_restored",
+                "crawl_stopped",
                 "took_seconds",
             )
             if k in result
