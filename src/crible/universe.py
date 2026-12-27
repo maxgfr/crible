@@ -200,6 +200,11 @@ class UniverseSourceError(RuntimeError):
     """The universe source (FinanceDatabase) failed or produced an unusable frame."""
 
 
+# FinanceDatabase grows and loses a few listings: 97,236 of the 97,236 rows
+# held came back on 2026-12-27
+MIN_UNIVERSE_SHARE = 0.8
+
+
 @dataclass(frozen=True)
 class BootstrapReport:
     loaded: int
@@ -215,8 +220,10 @@ def region_for(country: str | None) -> str:
     return "world"
 
 
-def bootstrap_universe(con: duckdb.DuckDBPyConnection, frame: pd.DataFrame) -> BootstrapReport:
+def bootstrap_universe(con: duckdb.DuckDBPyConnection, frame: pd.DataFrame, held: int = 0) -> BootstrapReport:
     """Idempotently upsert a FinanceDatabase-shaped frame into ``companies``.
+    ``held`` is the number of listings of the universe it takes the place of:
+    a frame that lost a fifth of them is a source that is down.
 
     Validates before touching the table: on bad input the existing universe is
     left exactly as it was (FR-001 failure path).
@@ -231,6 +238,11 @@ def bootstrap_universe(con: duckdb.DuckDBPyConnection, frame: pd.DataFrame) -> B
     dropped = before - len(rows)
     if rows.empty:
         raise UniverseSourceError(f"FinanceDatabase frame has no usable symbol ({before} rows)")
+    if rows["symbol"].nunique() < MIN_UNIVERSE_SHARE * held:
+        raise UniverseSourceError(
+            f"FinanceDatabase frame has {rows['symbol'].nunique()} listings, the universe held {held}"
+            f" (under {MIN_UNIVERSE_SHARE:.0%} of it)"
+        )
 
     rows["region"] = rows["country"].map(region_for)
     rows["country_name"] = rows["country"]
@@ -363,6 +375,7 @@ def fetch_financedatabase() -> pd.DataFrame:
 def refresh_universe(
     con: duckdb.DuckDBPyConnection,
     fetch: Callable[[], pd.DataFrame] = fetch_financedatabase,
+    held: int = 0,
 ) -> BootstrapReport:
     """Fetch + bootstrap; a fetch failure never touches the existing table."""
     try:
@@ -371,4 +384,20 @@ def refresh_universe(
         raise
     except Exception as exc:  # noqa: BLE001
         raise UniverseSourceError(f"FinanceDatabase source unreachable: {exc}") from exc
-    return bootstrap_universe(con, frame)
+    return bootstrap_universe(con, frame, held)
+
+
+def held_listings(con: duckdb.DuckDBPyConnection, data_dir) -> int:
+    """Listings of the universe this data directory has, 0 without one: the
+    published file, or the table of an install that never exported it."""
+    from pathlib import Path
+
+    import pyarrow.parquet as pq
+
+    file = Path(data_dir) / "universe.parquet"
+    if file.exists():
+        return pq.read_metadata(file).num_rows
+    tables = "SELECT count(*) FROM information_schema.tables WHERE table_name = 'companies'"
+    if not con.execute(tables).fetchone()[0]:
+        return 0
+    return con.execute("SELECT count(*) FROM companies").fetchone()[0]

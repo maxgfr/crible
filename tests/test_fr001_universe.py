@@ -245,3 +245,31 @@ def test_a_universe_without_a_single_usable_row_is_an_outage(con, tmp_path) -> N
         synced = sync_universe(fresh, tmp_path, fetch=lambda frame=frame: frame)
         assert synced["universe_restored"] and synced["universe_loaded"] == known
     assert len(pd.read_parquet(tmp_path / "universe.parquet")) == known
+
+
+def test_a_universe_that_collapsed_does_not_replace_the_one_held(tmp_path, monkeypatch) -> None:
+    """A partial download was a universe like another: the companies it lacked
+    left the search, the crawl and every import of the night."""
+    from crible.ingest.service import maybe_refresh_universe, run_bootstrap, sync_universe
+
+    def frame(count: int) -> pd.DataFrame:
+        row = fixture_frame().dropna(subset=["symbol"]).head(1)
+        return pd.concat([row.assign(symbol=f"S{n}.PA") for n in range(count)], ignore_index=True)
+
+    monkeypatch.setenv("CRIBLE_DATA_DIR", str(tmp_path))
+    held = tmp_path / "universe.parquet"
+    # CI starts every night with an empty database next to the restored file
+    sync_universe(duckdb.connect(), tmp_path, fetch=lambda: frame(100))
+    assert sync_universe(duckdb.connect(), tmp_path, fetch=lambda: frame(80))["universe_loaded"] == 80
+    synced = sync_universe(duckdb.connect(), tmp_path, fetch=lambda: frame(63))
+    assert synced["universe_restored"] and synced["universe_loaded"] == 80
+    assert len(pd.read_parquet(held)) == 80
+
+    # the loop keeps its database: nothing is touched
+    with pytest.raises(UniverseSourceError, match="63 listings, the universe held 80"):
+        run_bootstrap(fetch=lambda: frame(63))
+    held.unlink()
+    con = duckdb.connect()
+    bootstrap_universe(con, frame(80))
+    assert maybe_refresh_universe(con, 0.0, 9e9, fetch=lambda: frame(10)) == 9e9
+    assert con.execute("SELECT count(*) FROM companies").fetchone()[0] == 80 and not held.exists()

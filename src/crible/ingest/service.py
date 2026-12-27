@@ -505,22 +505,30 @@ def sync_universe(
 ) -> dict:
     """THE universe sync every entry point shares (bootstrap, nightly refresh,
     the loop's weekly refresh): FinanceDatabase upsert (falling back to the
-    last-good universe.parquet when the source is down) → cap census (BEFORE
+    last-good universe.parquet when the source is down, or came with a
+    fraction of it) → cap census (BEFORE
     the queue seeds: it writes crawl_priority, and BEFORE the export
     overwrites the carryover source) → queue seed → universe.parquet export,
     so every reader (snapshot metadata, search, imports, the cap carryover)
     sees the refreshed universe, not the first boot's."""
-    from crible.universe import export_universe_parquet, fetch_financedatabase, restore_universe_from_parquet
+    from crible.universe import (
+        export_universe_parquet,
+        fetch_financedatabase,
+        held_listings,
+        restore_universe_from_parquet,
+    )
     from crible.universe_caps import apply_cap_census
 
     out: dict = {"universe_restored": False}
     try:
-        out["report"] = refresh_universe(con, fetch=fetch or fetch_financedatabase)
+        out["report"] = refresh_universe(
+            con, fetch=fetch or fetch_financedatabase, held=held_listings(con, data)
+        )
         out["universe_loaded"] = out["report"].loaded
-    except UniverseSourceError:
+    except UniverseSourceError as exc:
         if not parquet_fallback or not (data / "universe.parquet").exists():
             raise
-        log.warning("universe source down — restoring last-good universe.parquet")
+        log.warning("universe source down (%s) — restoring last-good universe.parquet", exc)
         out["universe_loaded"] = restore_universe_from_parquet(con, data / "universe.parquet")
         out["universe_restored"] = True
     census = apply_cap_census(con, data)
