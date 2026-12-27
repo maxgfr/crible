@@ -117,6 +117,16 @@ function checkValue(
   );
 }
 
+/** True is not above false: DuckDB has no order for them. */
+function checkOperator(field: string, op: string, kind: string | undefined, position: number): void {
+  if (kind !== "boolean" || ["=", "<>"].includes(OPERATORS[op])) return;
+  throw new DslError(
+    `${pyRepr(op)} does not apply to ${pyRepr(field)}, a true/false field, at position ${position}`,
+    position,
+    KIND_HINTS.boolean[1].replace("{field}", field),
+  );
+}
+
 /** True and false are 1 and 0 to every reader of the dataset. */
 const param = (value: number | string | boolean): number | string =>
   typeof value === "boolean" ? Number(value) : value;
@@ -133,6 +143,7 @@ export function compileQuery(
     switch (node.type) {
       case "comparison": {
         const field = checkField(node.field, whitelist, node.position);
+        checkOperator(field, node.op, types[field], node.position);
         checkValue(field, node.value, types[field], node.position);
         params.push(param(node.value));
         return `"${field}" ${OPERATORS[node.op]} ?`;

@@ -85,6 +85,16 @@ def _check_value(field: str, value: float | str | bool, kind: str | None, positi
     )
 
 
+def _check_operator(field: str, op: str, kind: str | None, position: int) -> None:
+    """True is not above false: DuckDB has no order for them (BinderException)."""
+    if kind == "boolean" and OPERATORS[op] not in ("=", "<>"):
+        raise DslError(
+            f"{op!r} does not apply to {field!r}, a true/false field, at position {position}",
+            position=position,
+            hint=_KIND_HINTS["boolean"][1].format(field=field),
+        )
+
+
 def _param(value: float | str | bool) -> float | str:
     """True and false are 1 and 0 to every reader of the dataset."""
     return float(value) if isinstance(value, bool) else value
@@ -100,6 +110,7 @@ def compile_query(
     def emit(node: object) -> str:
         if isinstance(node, Comparison):
             field = _check_field(node.field, whitelist, node.position)
+            _check_operator(field, node.op, types.get(field), node.position)
             _check_value(field, node.value, types.get(field), node.position)
             params.append(_param(node.value))
             return f'"{field}" {OPERATORS[node.op]} ?'

@@ -115,6 +115,8 @@ ERRORS = [
     # true is not the number 1, nor is 2 a truth
     "piotroski_f = true",
     "top10k = 2",
+    "top10k > false",
+    "piotroski_f >= 7 AND primary_listing <= 1",
     "piotroski_f IN (7, false)",
     "country IN ('FR', 5)",
     # difflib tie-break: the LARGEST name wins an equal ratio
