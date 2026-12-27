@@ -11,6 +11,7 @@ from crible.ingest.enrich._base import (
     _connect,
     config,
     log,
+    settle,
     update_heartbeat,
 )
 
@@ -131,7 +132,7 @@ def run_cvm(
     outcome["years"] = fetched_years
 
     issuers = IssuerLog(data, run_started)
-    mapping = issuers.settle("cvm", mapping)
+    mapping = settle(issuers, "cvm", mapping)
     outcome["left_out"] = issuers.left_out.get("cvm")
 
     def unread(symbol: str) -> dict:
