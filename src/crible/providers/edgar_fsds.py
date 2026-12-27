@@ -221,6 +221,15 @@ def quarter_url(year: int, quarter: int) -> str:
     return f"{FSDS_INDEX}/{year}q{quarter}.zip"
 
 
+def and_before(quarters: list[tuple[int, int]], n: int) -> list[tuple[int, int]]:
+    """``quarters``, newest first, and the ones before them until there are ``n``."""
+    out = list(quarters)
+    while out and len(out) < n:
+        year, quarter = out[-1]
+        out.append((year, quarter - 1) if quarter > 1 else (year - 1, 4))
+    return out
+
+
 def recent_quarters(n: int, today=None) -> list[tuple[int, int]]:
     """The ``n`` most recently COMPLETED calendar quarters, newest first — the
     FSDS archive for the current quarter is not published until it closes."""

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import itertools
 import time
 import zipfile
 import zlib
@@ -24,6 +25,11 @@ from crible.ingest.enrich._base import (
 )
 
 
+# a company files one annual report a year; one quarter more, for the last one to
+# be published weeks after it closed
+REREAD_QUARTERS = 5
+
+
 def symbols_by_cik(resolved: dict[str, int]) -> dict[int, list[str]]:
     """CIK → every listed symbol it files for: share classes (GOOG/GOOGL,
     BRK-A/BRK-B, FOX/FOXA) share one CIK and must ALL get its figures. A
@@ -44,6 +50,59 @@ def _those_of(by_cik: dict[int, list[str]], resolved: dict) -> dict[int, list[st
     """The CIKs that still have a listing: the others would use up a limit."""
     left = {cik: [s for s in symbols if s in resolved] for cik, symbols in by_cik.items()}
     return {cik: symbols for cik, symbols in left.items() if symbols}
+
+
+def _outdated(data, provider: str, symbols) -> set[str]:
+    """The listings whose raw files a former version of the parser wrote."""
+    from crible.ingest.raw import RawInventory
+    from crible.providers.edgar import PARSER_REVISION, parser_revision
+
+    inventory = RawInventory.scan(data, only=provider)
+    held = {symbol: inventory.files(provider, symbol) for symbol in symbols}
+    return {
+        symbol
+        for symbol, files in held.items()
+        if files and parser_revision(next(iter(files.values()))) < PARSER_REVISION
+    }
+
+
+def _write(data, provider: str, symbol: str, frames: dict, fetched_at: float, **how) -> None:
+    from crible.providers.audited import write_audited_frames
+    from crible.providers.edgar import PARSER_REVISION, REVISION_COLUMN
+
+    write_audited_frames(
+        data,
+        symbol=symbol,
+        provider_id=provider,
+        frames=frames,
+        fetched_at=fetched_at,
+        revision=(REVISION_COLUMN, PARSER_REVISION),
+        **how,
+    )
+
+
+def _write_facts(data, symbol: str, frames: dict, fetched_at: float, former: bool) -> None:
+    """companyfacts has every figure of a filer: a statement that is not read from it
+    any more goes. The files there are of a ``former`` issuer, or not."""
+    _write(data, "edgar", symbol, frames, fetched_at, skip_identical=not former, complete=bool(frames))
+
+
+def _held(data, provider: str, symbol: str) -> dict:
+    """The raw frames of the listing, as far as a former parser can be trusted."""
+    from crible.compute.snapshot import latest_raw_frames
+    from crible.providers.edgar import as_read_now
+
+    return as_read_now(latest_raw_frames(data, symbol, provider=provider))
+
+
+def _keep_as_read_now(data, symbol: str) -> None:
+    """Of a listing that its source has nothing more to say about: what is still
+    good of its files, not to be asked about again."""
+    figures = {
+        key: frame[[c for c in frame.columns if not c.startswith("_")]]
+        for key, frame in _held(data, "edgar", symbol).items()
+    }
+    _write(data, "edgar", symbol, figures, time.time(), skip_identical=True)
 
 
 def _by_period(frame):
@@ -108,10 +167,11 @@ def run_edgar_cycle(
             con, issuers, provider="edgar", table="edgar_tasks", key_column="cik", keys=resolved
         )
         outcome["left_out"] = issuers.left_out.get("edgar")
+        outdated = _outdated(data, "edgar", resolved)
         due = con.execute(
-            "SELECT symbol, cik FROM edgar_tasks WHERE last_fetched_at IS NULL"
-            " OR last_fetched_at < ? ORDER BY last_fetched_at NULLS FIRST",
-            [time.time() - EDGAR_REFRESH_SECONDS],
+            "SELECT symbol, cik FROM edgar_tasks WHERE last_fetched_at IS NULL OR last_fetched_at < ?"
+            " OR list_contains(?, symbol) ORDER BY last_fetched_at NULLS FIRST",
+            [time.time() - EDGAR_REFRESH_SECONDS, sorted(outdated)],
         ).fetchall()
         # a listing that left the directory has no issuer to ask about
         due = [task for task in due if task[0] in resolved]
@@ -124,8 +184,6 @@ def run_edgar_cycle(
 
             client = EdgarClient(cache_dir=data)
             _created.append(client)
-        from crible.providers.audited import write_audited_frames
-
         # ONE document per issuer: share classes of one CIK (GOOG / GOOGL)
         # get the same frames — it used to refetch per listing
         frames_by_cik: dict[int, dict] = {}
@@ -135,14 +193,10 @@ def run_edgar_cycle(
                     frames_by_cik[int(cik)] = facts_to_frames(client.companyfacts(int(cik)))
                 frames = frames_by_cik[int(cik)]
                 fetched_at = time.time()
-                write_audited_frames(
-                    data,
-                    symbol=symbol,
-                    provider_id="edgar",
-                    frames=frames,
-                    fetched_at=fetched_at,
-                    skip_identical=not issuers.is_moved("edgar", symbol),
-                )
+                former = issuers.is_moved("edgar", symbol)
+                if symbol in outdated and not frames and not former:
+                    _keep_as_read_now(data, symbol)
+                _write_facts(data, symbol, frames, fetched_at, former)
                 con.execute(
                     "UPDATE edgar_tasks SET last_fetched_at = ? WHERE symbol = ?",
                     [fetched_at, symbol],
@@ -166,6 +220,8 @@ def run_edgar_cycle(
                     log.warning("edgar: skipping %s (CIK %s): %s", symbol, cik, exc)
                     if issuers.is_moved("edgar", symbol) and not about_nothing(exc):
                         continue  # no answer about its new issuer: asked again next run
+                    if symbol in outdated and about_nothing(exc) and not issuers.is_moved("edgar", symbol):
+                        _keep_as_read_now(data, symbol)
                     skipped_at = time.time()
                     con.execute(
                         "UPDATE edgar_tasks SET last_fetched_at = ? WHERE symbol = ?", [skipped_at, symbol]
@@ -205,7 +261,6 @@ def run_edgar_bulk(
     archive is an outage — recorded, resumed next run."""
     from pathlib import Path
 
-    from crible.providers.audited import write_audited_frames
     from crible.providers.edgar import bulk_ciks, facts_to_frames, iter_bulk_companyfacts, resolve_ciks
 
     data = config.data_dir()
@@ -289,8 +344,15 @@ def run_edgar_bulk(
             )
             issuers.check("edgar", symbol, cik, at)
 
+        # those that a former parser read come first: a night cut short goes on
+        # with the others on the next one
+        outdated = _outdated(data, "edgar", resolved)
+        first = {cik for cik, symbols in by_cik.items() if outdated.intersection(symbols)}
+        members = itertools.chain.from_iterable(
+            iter_bulk_companyfacts(archive, ciks) for ciks in (first, set(by_cik) - first) if ciks
+        )
         read: set[int] = set()
-        for cik, facts in iter_bulk_companyfacts(archive, set(by_cik)):
+        for cik, facts in members:
             if out_of_time():
                 outcome["stopped"] = "budget"
                 break
@@ -310,15 +372,9 @@ def run_edgar_bulk(
                 # skip_identical: the nightly bulk re-reads EVERY issuer — an
                 # unchanged one must not get a fresh stamp (it would mark all
                 # ~5k edgar symbols dirty and degrade compute to a full rebuild)
-                write_audited_frames(
-                    data,
-                    symbol=symbol,
-                    provider_id="edgar",
-                    frames=frames,
-                    fetched_at=fetched_at,
-                    skip_identical=not issuers.is_moved("edgar", symbol),
-                )
+                _write_facts(data, symbol, frames, fetched_at, issuers.is_moved("edgar", symbol))
                 stamp(symbol, cik, fetched_at)
+                outdated.discard(symbol)
                 outcome["enriched"] += 1
             if limit is not None and outcome["enriched"] >= limit:
                 break
@@ -327,7 +383,10 @@ def run_edgar_bulk(
             # has no figure in it, has none. A document that could not be read
             # says nothing
             moved = sorted(issuers.moved.get("edgar", ()))
-            unread = bulk_ciks(archive) - read if moved else set()
+            unread = bulk_ciks(archive) - read if moved or outdated else set()
+            for symbol in sorted(outdated.difference(moved)):
+                if int(resolved[symbol]) not in unread:
+                    _keep_as_read_now(data, symbol)
             for symbol in moved:
                 if int(resolved[symbol]) not in unread:
                     stamp(symbol, resolved[symbol], time.time())
@@ -353,11 +412,10 @@ def run_fsds(
     write provider='edgar-fsds' raw for resolved US issuers. companyfacts
     (provider='edgar') wins recent periods at reconcile; FSDS backfills the
     pre-8-year history companyfacts drops. Public domain — redistributable."""
-    from crible.compute.snapshot import latest_raw_frames
     from crible.ingest.mirror import fetch_if_stale
-    from crible.providers.audited import merge_filings, write_audited_frames
+    from crible.providers.audited import merge_filings
     from crible.providers.edgar import resolve_ciks
-    from crible.providers.edgar_fsds import FsdsError, iter_fsds, quarter_url
+    from crible.providers.edgar_fsds import FsdsError, and_before, iter_fsds, quarter_url
 
     data = config.data_dir()
     _created: list = []  # clients made here are closed here
@@ -409,6 +467,11 @@ def run_fsds(
         # symbol at the end; one write per quarter used to replace the deeper
         # history the previous quarter had just written
         accumulated: dict[int, dict] = {}
+        # what a former parser read is read again: the reports of a whole year
+        outdated = _outdated(data, "edgar-fsds", itertools.chain.from_iterable(by_cik.values()))
+        outdated = {symbol for symbol in outdated if not issuers.is_moved("edgar-fsds", symbol)}
+        quarters = and_before(quarters, REREAD_QUARTERS) if outdated else list(quarters)
+        missing: list[tuple[int, int]] = []
         # the quarters read after a newer one that did not come down: what an
         # earlier run read in that one may be in the raw layer, and is newer
         older: dict[int, dict] = {}
@@ -431,6 +494,7 @@ def run_fsds(
             except Exception as exc:  # noqa: BLE001 — one bad quarter never sinks the run
                 outcome["outage"] = f"{year}q{quarter}: {exc}"
                 log.warning("fsds: %s — skipping quarter", outcome["outage"])
+                missing.append((year, quarter))
                 continue
             try:
                 found = list(iter_fsds(result.path, set(by_cik)))
@@ -439,10 +503,12 @@ def run_fsds(
                 outcome["outage"] = f"{year}q{quarter}: {exc}"
                 log.warning("fsds: %s — not a whole quarter, asked again next run", outcome["outage"])
                 result.path.unlink(missing_ok=True)
+                missing.append((year, quarter))
                 continue
             except Exception as exc:  # noqa: BLE001 — not read, and the archive is not to blame
                 outcome["outage"] = f"{year}q{quarter}: {exc!r}"
                 log.warning("fsds: %s — skipping quarter", outcome["outage"])
+                missing.append((year, quarter))
                 continue
             count = 0
             for cik, frames in found:
@@ -457,24 +523,33 @@ def run_fsds(
                     break
             outcome["quarters"].append(f"{year}q{quarter} ({count})")
             if limit is not None and outcome["enriched"] >= limit:
+                outcome["stopped"] = "limit"
                 break
-        for cik in accumulated | older:
+        # the first quarter may not be out yet. Without another one, what a former
+        # parser read stays as it is until the next run
+        whole = not outcome["stopped"] and set(missing) <= set(quarters[:1])
+        answered = accumulated.keys() | older.keys()
+        if whole:
+            answered |= {int(resolved[symbol]) for symbol in outdated} - unread
+        for cik in sorted(answered):
             for symbol in by_cik[cik]:
+                if symbol in outdated and not whole:
+                    continue
                 # this run's quarters win the figures they have; the raw layer keeps
                 # the history earlier runs reached (deep pre-8-year backfill)
                 former = issuers.is_moved("edgar-fsds", symbol)
                 merged = merge_filings(
                     accumulated.get(cik, {}),
-                    {} if former else latest_raw_frames(data, symbol, provider="edgar-fsds"),
+                    {} if former else _held(data, "edgar-fsds", symbol),
                     older.get(cik, {}),
                 )
                 fetched_at = time.time()  # per listing: see run_edgar_bulk
-                write_audited_frames(
+                _write(
                     data,
-                    symbol=symbol,
-                    provider_id="edgar-fsds",
-                    frames={key: _by_period(frame) for key, frame in merged.items()},
-                    fetched_at=fetched_at,
+                    "edgar-fsds",
+                    symbol,
+                    {key: _by_period(frame) for key, frame in merged.items()},
+                    fetched_at,
                     skip_identical=not former,
                 )
                 issuers.check("edgar-fsds", symbol, cik, fetched_at)

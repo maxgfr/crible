@@ -115,6 +115,7 @@ def write_audited_frames(
     fetched_at: float,
     skip_identical: bool = False,
     complete: bool = False,
+    revision: tuple[str, int] | None = None,
 ) -> int:
     """Persist an audited provider's canonical frames as provider-tagged raw
     (the audited layer reconcile prefers over scraped). Returns the count of
@@ -122,15 +123,19 @@ def write_audited_frames(
     place does not count — the one place every audited cycle funnels its
     writes through. ``skip_identical`` passes through to the raw layer
     (re-fetch-everything providers must not re-stamp unchanged data), and so
-    does ``complete`` (a statement not in ``frames`` is withdrawn)."""
+    does ``complete`` (a statement not in ``frames`` is withdrawn). ``revision``:
+    the column that tells which parser read them, and its value; the same figures
+    of a former one are written again, once."""
     stamp = f"{int(fetched_at * 1000):015d}"
+    column, read_by = revision or ("", 0)
     paths = write_raw_generation(
         data_dir,
         symbol=symbol,
         provider=provider_id,
-        frames=frames,
+        frames={key: f.assign(**{column: read_by}) for key, f in frames.items()} if revision else frames,
         fetched_at=fetched_at,
         skip_identical=skip_identical,
+        compare_meta=(column,) if revision else (),
         complete=complete,
     )
     return sum(path.stem.endswith(stamp) for path in paths)

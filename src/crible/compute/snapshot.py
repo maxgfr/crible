@@ -59,6 +59,7 @@ from crible.compute.ratios import RATIO_DENYLIST, compute_ratios, price_dependen
 from crible.compute.scores import all_scores
 from crible.ingest.raw import RawInventory, iter_raw_files
 from crible.providers.audited import merge_audited
+from crible.providers.edgar import as_read_now
 from crible.providers.fx import (
     HOME_CURRENCIES,
     dollar_bars,
@@ -1319,6 +1320,8 @@ def build_symbol_rows(
             )
             for audited_provider in AUDITED_PRECEDENCE
         }
+        for of_sec in ("edgar", "edgar-fsds"):
+            per_provider[of_sec] = as_read_now(per_provider[of_sec])
         per_provider = as_meant(_without_segment_totals(per_provider), scraped, splits.get(symbol))
         per_provider = _of_one_currency(per_provider)
         audited = merge_audited(*per_provider.values())

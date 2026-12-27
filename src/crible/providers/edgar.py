@@ -59,6 +59,16 @@ QUARTER_DAYS = (70, 100)
 # quarterly sink reads annual forms too and does not filter on fp
 QUARTERLY_FORMS = ("10-Q", *ANNUAL_FORMS)
 
+# Which reading of the filings a raw file holds, in a column of its own. To raise
+# with every change of what a column is read from, together with the engine schema;
+# ``as_read_now`` then says what the figures of the former ones are still good for.
+# 1 (no column): the cost of the goods sold passed for the cost of revenue, and only
+#   the plain tags of the debt were read
+# 2: the cost that covers the revenue, the debt whatever its tags, the income and the
+#   earnings per share of the common stock
+PARSER_REVISION = 2
+REVISION_COLUMN = "_parser_revision"
+
 # us-gaap concept → (yfinance-vocabulary column, statement type), so
 # compute/canonical.py picks the values up unchanged. Ordered: for a column
 # fed by several concepts (revenue, cost of revenue), the FIRST concept that
@@ -88,6 +98,8 @@ CONCEPT_MAP: dict[str, tuple[str, str]] = {
     # common-shareholder figure first, the minorities-inclusive total last
     "NetIncomeLossAvailableToCommonStockholdersBasic": ("NetIncome", "income"),
     "ProfitLoss": ("NetIncome", "income"),
+    "EarningsPerShareBasic": ("BasicEPS", "income"),
+    "EarningsPerShareBasicAndDiluted": ("BasicEPS", "income"),
     "IncomeTaxExpenseBenefit": ("TaxProvision", "income"),
     "InterestExpense": ("InterestExpense", "income"),
     "WeightedAverageNumberOfSharesOutstandingBasic": ("BasicAverageShares", "income"),
@@ -238,6 +250,9 @@ DEBT_CONCEPTS = (
 )
 PART_OF_DEBT_FACTOR = 1.25
 SAME_DEBT = 0.02
+# what the common stock earns, and what the preferred takes before it
+COMMON_INCOME = "NetIncomeLossAvailableToCommonStockholdersBasic"
+PREFERRED_DIVIDENDS = "PreferredStockDividendsIncomeStatementImpact"
 # what a bank earns: no tag of its own for the sum
 BANK_REVENUE = ("InterestIncomeExpenseNet", "NoninterestIncome")
 # what stands between the gross profit and the operating income
@@ -248,7 +263,7 @@ COVERING_COST = 0.03
 CONCEPT_STATEMENTS: dict[str, str] = {
     **{concept: statement for concept, (_, statement) in CONCEPT_MAP.items()},
     **dict.fromkeys(DEBT_CONCEPTS, "balance"),
-    **dict.fromkeys((*BANK_REVENUE, *OPERATING_EXPENSES), "income"),
+    **dict.fromkeys((*BANK_REVENUE, *OPERATING_EXPENSES, PREFERRED_DIVIDENDS), "income"),
 }
 
 
@@ -338,7 +353,7 @@ def _covers_the_revenue(facts: dict[str, float], columns: dict[str, float]) -> b
     operating expenses are off. Costco's is; UnitedHealth's is the drugs it sells
     and no medical cost, which made a gross margin of 89 %."""
     revenue = columns.get("TotalRevenue")
-    if not revenue or revenue < 0:
+    if not revenue or revenue < 0 or "CostOfGoodsSold" not in columns:
         return False
     margin = revenue - columns["CostOfGoodsSold"]
     if "GrossProfit" in columns:
@@ -364,6 +379,10 @@ def columns_of(facts: dict[str, float]) -> dict[str, float]:
     partial = read_from.get("TotalRevenue", "RevenueFromContract").startswith("RevenueFromContract")
     if partial and all(concept in facts for concept in BANK_REVENUE):
         columns["TotalRevenue"] = sum(facts[concept] for concept in BANK_REVENUE)
+    if COMMON_INCOME in facts:
+        columns["NetIncomeCommonStockholders"] = facts[COMMON_INCOME]
+    elif PREFERRED_DIVIDENDS in facts and "NetIncome" in columns:
+        columns["NetIncomeCommonStockholders"] = columns["NetIncome"] - facts[PREFERRED_DIVIDENDS]
     if (
         "CostOfRevenue" not in columns
         and "CostOfGoodsSold" in columns
@@ -375,11 +394,49 @@ def columns_of(facts: dict[str, float]) -> dict[str, float]:
 
 # canonical (yfinance-vocabulary) column → statement type, for frame assembly
 STATEMENT_OF = {column: stmt for column, stmt in CONCEPT_MAP.values()} | {
+    "NetIncomeCommonStockholders": "income",
     "TotalDebt": "balance",
     "DebtUnsettled": "balance",
 }
 
+
+def parser_revision(path) -> int:
+    """The revision of the parser that a raw file was written with."""
+    import pyarrow.parquet as pq
+
+    if REVISION_COLUMN not in pq.read_schema(path).names:
+        return 1
+    return int(pq.read_table(path, columns=[REVISION_COLUMN])[REVISION_COLUMN][0].as_py())
+
+
+def as_read_now(frames: dict[tuple[str, str], pd.DataFrame]) -> dict[tuple[str, str], pd.DataFrame]:
+    """The raw frames without the figures of a former parser that this one might
+    not have read: a cost that is not that of all the revenue on what the statement
+    itself says, and the sum of the two sides of a debt that may leave some out."""
+    return {key: _read_again(frame) for key, frame in frames.items()}
+
+
+def _known(row: dict) -> dict:
+    return {column: value for column, value in row.items() if pd.notna(value)}
+
+
+def _read_again(frame: pd.DataFrame) -> pd.DataFrame:
+    if REVISION_COLUMN in frame or frame.empty:
+        return frame
+    out = frame.copy()
+    if "CostOfRevenue" in out:
+        out["CostOfRevenue"] = [
+            row["CostOfRevenue"] if _covers_the_revenue({}, row) else float("nan")
+            for row in map(_known, out.assign(CostOfGoodsSold=out["CostOfRevenue"]).to_dict("records"))
+        ]
+    if {"LongTermDebt", "CurrentDebt"} & set(out.columns):
+        out = out.assign(DebtUnsettled=1.0)
+    return out
+
+
 SHARE_COLUMNS = {"BasicAverageShares", "OrdinarySharesNumber"}
+# in dollars per share, whose unit the two files of the SEC do not write alike
+PER_SHARE_COLUMNS = {"BasicEPS"}
 # no listed company has fewer shares: such a value is a filer's scale error
 # (MCD and SR tag MILLIONS as units from 2021 — 713.4 shares, a $168 k market
 # cap and a P/E of 0.00002 that passed classic-value); dropped at the source
@@ -431,7 +488,9 @@ def facts_to_frames(companyfacts: dict[str, Any]) -> dict[tuple[str, str], pd.Da
     for concept, statement_type in CONCEPT_STATEMENTS.items():
         column = CONCEPT_MAP.get(concept, ("",))[0]
         units = gaap.get(concept, {}).get("units", {})
-        unit_key = "shares" if column in SHARE_COLUMNS else "USD"
+        unit_key = (
+            "shares" if column in SHARE_COLUMNS else "USD/shares" if column in PER_SHARE_COLUMNS else "USD"
+        )
         for entry in units.get(unit_key, []):
             period = entry.get("end")
             if not period:
