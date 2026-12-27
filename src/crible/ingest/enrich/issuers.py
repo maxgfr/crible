@@ -9,6 +9,10 @@ due again every night.
 An archive published before the file existed says neither. Its raw files are
 taken for those of today's issuer and for as fresh as their stamp, which is how
 they were read until then: nothing is fetched or written again for it.
+
+A ticker that changes hands keeps the files of its former issuer until its
+source has answered for the next one (``check``). Then all of them go, those of
+the other providers too: they are figures of the same former company.
 """
 
 from __future__ import annotations
@@ -25,11 +29,26 @@ log = logging.getLogger("crible.ingest.enrichment")
 ISSUERS_NAME = "issuers.parquet"
 _COLUMNS = ["provider", "symbol", "issuer", "checked_at", "history_depth"]
 
+# Tickers change hands a few at a time (a night of the 5,000 US listings moves
+# a handful). A mapping that gives more than this share of a provider's
+# listings another issuer at once is broken, not news; below the floor a
+# share says nothing (the 346 Brazilian listings).
+MAX_MOVED_SHARE = 0.01
+MAX_MOVED_FLOOR = 20
+
+
+class MappingRefused(RuntimeError):
+    """Too many listings would change issuer at once to be believed."""
+
 
 class IssuerLog:
     def __init__(self, data_dir: Path | str) -> None:
         self.data_dir = Path(data_dir)
         self.rows: dict[tuple[str, str], dict] = {}
+        # provider → the listings whose files are still those of another issuer
+        # than the mapping's, until their source answers for the new one
+        self.moved: dict[str, set[str]] = {}
+        self._crawl_again: list[str] = []
         try:
             table = pd.read_parquet(self.data_dir / ISSUERS_NAME, columns=_COLUMNS)
         except FileNotFoundError:
@@ -44,42 +63,82 @@ class IssuerLog:
                 "history_depth": None if pd.isna(depth) else int(depth),
             }
 
-    def settle(self, provider: str, mapping: dict, known: dict | None = None) -> list[str]:
-        """Bring the provider's files in line with today's ``mapping`` (symbol →
-        issuer). The files of a listing whose issuer is another one than
-        before go: the figures of one company are never the history of
-        another, nor its freshness. ``known`` has the issuers of an operational
-        database older than the log. Returns the listings that changed hands."""
+    def settle(self, provider: str, mapping: dict, known: dict | None = None) -> set[str]:
+        """Compare the provider's files with today's ``mapping`` (symbol →
+        issuer). Returns the listings that changed hands, ``moved``: they are
+        due, their files are no history of the new issuer's, and they stay
+        until ``check``. ``known`` has the issuers of an operational database
+        older than the log. A mapping that moves too many of them raises
+        ``MappingRefused``, and nothing has changed."""
         inventory = RawInventory.scan(self.data_dir, only=provider)
-        moved = []
+        held, moved = 0, {}
         for symbol, now in mapping.items():
-            now, files = str(now), inventory.entries.get((provider, symbol.replace("/", "_")))
             row = self.rows.get((provider, symbol))
             before = row["issuer"] if row else (known or {}).get(symbol)
-            if before is not None and str(before) != now:
-                for _, newest in list((files or {}).values())[:1]:
-                    for file in iter_raw_files(newest.parent):
-                        file.unlink()
-                self.rows.pop((provider, symbol), None)
-                moved.append(symbol)
+            held += before is not None
+            if before is not None and str(before) != str(now):
+                moved[symbol] = str(before)
+        if len(moved) > max(MAX_MOVED_FLOOR, MAX_MOVED_SHARE * held):
+            raise MappingRefused(
+                f"the mapping gives {len(moved)} of {held} {provider} listings another issuer at once"
+            )
+        for symbol, now in mapping.items():
+            files = inventory.entries.get((provider, symbol.replace("/", "_")))
+            row = self.rows.get((provider, symbol))
+            if symbol in moved:
+                # in the log even when only the database knew: the next run
+                # may start from another one
+                self.rows.setdefault(
+                    (provider, symbol), {"issuer": moved[symbol], "checked_at": 0.0, "history_depth": None}
+                )
             elif row is None and files:
                 stamp, newest = max(files.values(), key=lambda pair: pair[0])
-                self.check(
+                self._write_down(
                     provider, symbol, now, stamp, _history_depth(newest) if provider == "esef" else None
                 )
             elif row and files:
                 # written by a run that was killed before it saved the log
                 row["checked_at"] = max(row["checked_at"], *(stamp for stamp, _ in files.values()))
         if moved:
-            log.info("%s: %d listing(s) changed issuer, among them %s", provider, len(moved), moved[:5])
-        return moved
+            log.info("%s: %d listing(s) changed issuer, among them %s", provider, len(moved), [*moved][:5])
+        self.moved[provider] = set(moved)
+        return self.moved[provider]
+
+    def is_moved(self, provider: str, symbol: str) -> bool:
+        """Whether the files there are of another company than today's."""
+        return symbol in self.moved.get(provider, ())
 
     def check(self, provider: str, symbol: str, issuer, at: float, depth: int | None = None) -> None:
         """The source answered for this listing at ``at``, with new figures or
-        without."""
+        without, and they are written. The files of a former issuer go."""
+        if self.is_moved(provider, symbol):
+            self._retire(provider, symbol, str(issuer), f"{int(at * 1000):015d}")
+        self._write_down(provider, symbol, issuer, at, depth)
+
+    def _write_down(self, provider: str, symbol: str, issuer, at: float, depth: int | None) -> None:
         self.rows[(provider, symbol)] = {"issuer": str(issuer), "checked_at": at, "history_depth": depth}
 
+    def _retire(self, provider: str, symbol: str, issuer: str, written: str) -> None:
+        """Every raw file of the listing but those just written, whoever it
+        came from, and what was known of its freshness."""
+        for source in (self.data_dir / "raw").glob("provider=*"):
+            other, directory = (
+                source.name.removeprefix("provider="),
+                source / f"symbol={symbol.replace('/', '_')}",
+            )
+            if other != provider and (self.rows.get((other, symbol)) or {}).get("issuer") == issuer:
+                continue  # the other half of the SEC has the new issuer already
+            for file in iter_raw_files(directory):
+                if other != provider or not file.stem.endswith(f"-{written}"):
+                    file.unlink()
+            if other != provider:
+                self.rows.pop((other, symbol), None)
+        self.moved[provider].discard(symbol)
+        self._crawl_again.append(symbol)
+
     def save(self) -> None:
+        if self._crawl_again:
+            self._forget_crawls()
         if not self.rows and not (self.data_dir / ISSUERS_NAME).exists():
             return
         table = pd.DataFrame(
@@ -89,6 +148,24 @@ class IssuerLog:
         tmp = self.data_dir / f".tmp-{ISSUERS_NAME}"
         table.to_parquet(tmp, index=False)
         tmp.rename(self.data_dir / ISSUERS_NAME)
+
+    def _forget_crawls(self) -> None:
+        """A database that stays (the ingest loop) remembers the crawl of the
+        former issuer; a fresh one reads the raw files, which are gone."""
+        from crible.ingest.queue import SCHEMA
+        from crible.ingest.state import connect
+
+        con = connect()
+        try:
+            con.execute(SCHEMA)
+            con.executemany(
+                "UPDATE crawl_tasks SET last_crawled_at = NULL, next_due = 0, consecutive_failures = 0,"
+                " status = 'pending' WHERE symbol = ?",
+                [[symbol] for symbol in self._crawl_again],
+            )
+        finally:
+            con.close()
+        self._crawl_again.clear()
 
 
 def _history_depth(file: Path) -> int | None:

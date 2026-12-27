@@ -10,7 +10,9 @@ from crible.ingest.enrich._base import (
     ESEF_DEFAULT_HISTORY,
     ESEF_REFRESH_SECONDS,
     IssuerLog,
+    MappingRefused,
     _connect,
+    about_nothing,
     config,
     ensure_esef_schema,
     entry_error,
@@ -107,18 +109,21 @@ def _existing_esef_frames(data, symbol: str) -> tuple[dict, int]:
     return frames, depth
 
 
-def _write_history_frames(data, symbol: str, frames: dict, fetched_at: float, history: int) -> int:
+def _write_history_frames(
+    data, symbol: str, frames: dict, fetched_at: float, history: int, former: bool = False
+) -> int:
     """Persist multi-filing frames as provider='esef' raw and return the
     recorded depth. The fetched frames merge cell-wise OVER the newest
     committed raw (fetched wins), so previously-backfilled audited years
     survive a shallower or routine refresh; the stamped depth is monotone
     ("backfilled to N or exhausted", never regressing) and participates in
     the identity check so a deeper request re-stamps once and filers with
-    fewer filings than N never re-queue forever."""
+    fewer filings than N never re-queue forever. The files there are left out
+    of it when they are of a ``former`` issuer."""
     from crible.ingest.raw import write_raw_generation
     from crible.providers.esef import merge_filing_frames
 
-    existing, existing_depth = _existing_esef_frames(data, symbol)
+    existing, existing_depth = ({}, 1) if former else _existing_esef_frames(data, symbol)
     depth = max(history, existing_depth)
     merged = merge_filing_frames([frames, existing]) if existing else frames
     write_raw_generation(
@@ -127,7 +132,7 @@ def _write_history_frames(data, symbol: str, frames: dict, fetched_at: float, hi
         provider="esef",
         frames={key: frame.assign(_history_depth=depth) for key, frame in merged.items()},
         fetched_at=fetched_at,
-        skip_identical=True,
+        skip_identical=not former,
         # a newly recorded reporting currency re-stamps an unchanged filing once
         compare_meta=("_history_depth", "_currency"),
     )
@@ -178,15 +183,20 @@ def run_esef_cycle(
         update_heartbeat(esef_unmatched=len(unmatched), esef_resolved=len(resolved))
         # a fresh operational DB (after `crible bootstrap`, every CI run) must
         # not re-download every filing the published raw layer already holds
-        settle_tasks(
-            con,
-            issuers,
-            provider="esef",
-            table="esef_tasks",
-            key_column="lei",
-            keys=resolved,
-            history=True,
-        )
+        try:
+            settle_tasks(
+                con,
+                issuers,
+                provider="esef",
+                table="esef_tasks",
+                key_column="lei",
+                keys=resolved,
+                history=True,
+            )
+        except MappingRefused as exc:
+            outcome["outage"] = str(exc)
+            log.warning("esef: %s — nothing was changed", exc)
+            return outcome
         # a filer is due on staleness OR when a deeper backfill is requested
         due = con.execute(
             "SELECT symbol, lei FROM esef_tasks WHERE last_fetched_at IS NULL"
@@ -227,7 +237,8 @@ def run_esef_cycle(
                 frames = fetch_history_frames(client, filings, history)
                 fetched_at = time.time()
                 for symbol in symbols:
-                    depth = _write_history_frames(data, symbol, frames, fetched_at, history)
+                    former = issuers.is_moved("esef", symbol)
+                    depth = _write_history_frames(data, symbol, frames, fetched_at, history, former)
                     stamp(lei, [symbol], fetched_at, depth)
                 if frames:
                     outcome["enriched"].extend(symbols)
@@ -240,6 +251,8 @@ def run_esef_cycle(
                     # the depth too: a filer left « due for a deeper backfill »
                     # had its broken filing requested again on every run
                     log.warning("esef: skipping %s (LEI %s): %s", symbols, lei, exc)
+                    if not about_nothing(exc):  # no answer about a new issuer: ask again
+                        symbols = [s for s in symbols if not issuers.is_moved("esef", s)]
                     stamp(lei, symbols, time.time(), history)
                     continue
                 outcome["outage"] = f"{symbols[0]}: {exc}"
@@ -338,33 +351,73 @@ def run_esef_sweep(
         )
         # a fresh operational DB (every CI run) must not forget what previous
         # runs fetched
-        settle_tasks(
-            con,
-            issuers,
-            provider="esef",
-            table="esef_tasks",
-            key_column="lei",
-            keys={s: lei for lei, symbols in by_lei.items() for s in symbols},
-            history=True,
-        )
+        try:
+            settle_tasks(
+                con,
+                issuers,
+                provider="esef",
+                table="esef_tasks",
+                key_column="lei",
+                keys={s: lei for lei, symbols in by_lei.items() for s in symbols},
+                history=True,
+            )
+        except MappingRefused as exc:
+            outcome["outage"] = str(exc)
+            log.warning("esef sweep: %s — nothing was changed", exc)
+            return outcome
 
         # refresh_seconds=0 is the BACKFILL mode: every matched filing is due
         # again — how a widened concept map reaches already-fetched filings
         cutoff = time.time() - refresh_seconds
         seen_leis: set[str] = set()
-        page = 1
+
+        def stamp(symbol: str, lei: str, at: float, depth: int) -> None:
+            con.execute(
+                "INSERT INTO esef_tasks (symbol, lei, last_fetched_at, history_depth)"
+                " VALUES (?, ?, ?, ?) ON CONFLICT (symbol) DO UPDATE SET"
+                " last_fetched_at = excluded.last_fetched_at, history_depth = excluded.history_depth",
+                [symbol, lei, at, depth],
+            )
+            issuers.check("esef", symbol, lei, at, depth)
+
+        # a listing that changed hands shows another company until its new
+        # issuer has answered: asked by name, before the index and wherever
+        # that has it. A few requests, on the nights there is one
+        named: dict[str, list[dict]] = {}
+        moved = [lei for lei, symbols in by_lei.items() if any(issuers.is_moved("esef", s) for s in symbols)]
+        for lei in moved if hasattr(client, "filings_for_lei") else ():
+            if out_of_time():
+                break
+            try:
+                named[lei] = client.filings_for_lei(lei)
+            except Exception as exc:  # noqa: BLE001
+                if not entry_error(exc):
+                    outcome["outage"] = f"{lei}: {exc}"
+                    log.warning("esef sweep: outage on %s: %s — resuming next run", lei, exc)
+                    return outcome
+                log.warning("esef sweep: skipping %s: %s", lei, exc)
+                if not about_nothing(exc):
+                    continue
+                named[lei] = []
+            if not named[lei]:
+                for symbol in filter(lambda s: issuers.is_moved("esef", s), by_lei[lei]):
+                    stamp(symbol, lei, time.time(), history)
+        page = 0
         while len(outcome["enriched"]) < limit and page <= max_pages:
             if out_of_time():
                 outcome["stopped"] = "budget"
                 break
-            try:
-                filings, _total = client.filings_index(page_size=page_size, page_number=page)
-            except Exception as exc:  # noqa: BLE001 — outage: record, resume next run
-                outcome["outage"] = f"index page {page}: {exc}"
-                log.warning("esef sweep: %s — resuming next run", outcome["outage"])
-                return outcome
-            if not filings:
-                break
+            if page == 0:
+                filings = [found[0] for found in named.values() if found]
+            else:
+                try:
+                    filings, _total = client.filings_index(page_size=page_size, page_number=page)
+                except Exception as exc:  # noqa: BLE001 — outage: record, resume next run
+                    outcome["outage"] = f"index page {page}: {exc}"
+                    log.warning("esef sweep: %s — resuming next run", outcome["outage"])
+                    return outcome
+                if not filings:
+                    break
             page += 1
             for filing in filings:
                 if out_of_time():
@@ -387,7 +440,7 @@ def run_esef_sweep(
                         # the N most recent (one filings_for_lei + ≤N fetches)
                         # its own name: rebinding `filings` here shadowed the
                         # index page this loop iterates
-                        filer_filings = client.filings_for_lei(lei) or [filing]
+                        filer_filings = named.get(lei) or client.filings_for_lei(lei) or [filing]
                         frames = fetch_history_frames(client, filer_filings, history)
                     else:
                         xbrl = client.fetch_xbrl_json(filing)
@@ -397,35 +450,22 @@ def run_esef_sweep(
                         # a dead or broken filing: stamp its listings so the
                         # next run walks past it instead of stalling on it
                         log.warning("esef sweep: skipping %s: %s", lei, exc)
-                        stamp = time.time()
                         # the requested depth is stamped too: a filer left
                         # « due for a deeper backfill » had its broken filing
                         # requested again on every run
                         for symbol in due:
-                            con.execute(
-                                "INSERT INTO esef_tasks (symbol, lei, last_fetched_at, history_depth)"
-                                " VALUES (?, ?, ?, ?) ON CONFLICT (symbol) DO UPDATE SET"
-                                " last_fetched_at = excluded.last_fetched_at,"
-                                " history_depth = greatest(coalesce(esef_tasks.history_depth, 1),"
-                                " excluded.history_depth)",
-                                [symbol, lei, stamp, history],
-                            )
-                            issuers.check("esef", symbol, lei, stamp, history)
+                            if about_nothing(exc) or not issuers.is_moved("esef", symbol):
+                                known = issuers.rows.get(("esef", symbol)) or {}
+                                stamp(symbol, lei, time.time(), max(history, known.get("history_depth") or 1))
                         continue
                     outcome["outage"] = f"{lei}: {exc}"
                     log.warning("esef sweep: outage on %s: %s — resuming next run", lei, exc)
                     return outcome
                 fetched_at = time.time()
                 for symbol in due:
-                    depth = _write_history_frames(data, symbol, frames, fetched_at, history)
-                    con.execute(
-                        "INSERT INTO esef_tasks (symbol, lei, last_fetched_at, history_depth)"
-                        " VALUES (?, ?, ?, ?) ON CONFLICT (symbol) DO UPDATE SET"
-                        " last_fetched_at = excluded.last_fetched_at,"
-                        " history_depth = excluded.history_depth",
-                        [symbol, lei, fetched_at, depth],
-                    )
-                    issuers.check("esef", symbol, lei, fetched_at, depth)
+                    former = issuers.is_moved("esef", symbol)
+                    depth = _write_history_frames(data, symbol, frames, fetched_at, history, former)
+                    stamp(symbol, lei, fetched_at, depth)
                     if frames:
                         outcome["enriched"].append(symbol)
                 if len(outcome["enriched"]) >= limit:

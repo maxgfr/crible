@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 
 from crible import config
-from crible.ingest.enrich.issuers import IssuerLog
+from crible.ingest.enrich.issuers import IssuerLog, MappingRefused
 from crible.ingest.state import connect as _connect
 from crible.ingest.state import register_frame, update_heartbeat
 
@@ -15,6 +15,8 @@ __all__ = [
     "update_heartbeat",
     "log",
     "IssuerLog",
+    "MappingRefused",
+    "about_nothing",
     "settle_tasks",
     "ESEF_REFRESH_SECONDS",
     "ESEF_SCHEMA",
@@ -93,6 +95,12 @@ def entry_error(exc: BaseException, refusals: tuple[int, ...] = ()) -> bool:
     return isinstance(exc, json.JSONDecodeError)
 
 
+def about_nothing(exc: BaseException) -> bool:
+    """The source has no such filing or company (404, 410): an answer. A body
+    that cannot be read is none, and says nothing of who the listing is."""
+    return getattr(getattr(exc, "response", None), "status_code", None) in (404, 410)
+
+
 def settle_tasks(
     con, issuers: IssuerLog, *, provider: str, table: str, key_column: str, keys: dict, history: bool = False
 ) -> None:
@@ -104,18 +112,19 @@ def settle_tasks(
     had fetched and re-downloaded the same newest ~100 filings every night (the
     observed ~115-symbol coverage plateau). The issuer log says when each
     listing was last checked; a ticker that changed hands takes its new
-    issuer, and starts from nothing."""
+    issuer, and is due. Raises ``MappingRefused`` before anything changed."""
     import pandas as pd
 
     if not keys:
         return
     known = dict(con.execute(f"SELECT symbol, {key_column} FROM {table}").fetchall())
-    issuers.settle(provider, keys, known)
-    rows = [issuers.rows.get((provider, symbol)) or {} for symbol in keys]
+    moved = issuers.settle(provider, keys, known)
+    rows = [{} if symbol in moved else issuers.rows.get((provider, symbol)) or {} for symbol in keys]
     frame = pd.DataFrame(
         {
             "symbol": list(keys),
             "issuer": list(keys.values()),
+            "moved": [symbol in moved for symbol in keys],
             "checked_at": pd.array([row.get("checked_at") for row in rows], dtype="Float64"),
             "depth": pd.array([row.get("history_depth") for row in rows], dtype="Int64"),
         }
@@ -133,6 +142,12 @@ def settle_tasks(
             f"INSERT INTO {table} (symbol, {key_column}, {', '.join(names)})"
             f" SELECT symbol, issuer, {', '.join(names.values())} FROM settled_tasks"
             f" ON CONFLICT (symbol) DO UPDATE SET {', '.join(updates)}, {key_column} = excluded.{key_column}"
+        )
+        # due until their source has answered for the new issuer, however
+        # often this database has asked since
+        con.execute(
+            f"UPDATE {table} SET {', '.join(f'{name} = NULL' for name in names)}"
+            " WHERE symbol IN (SELECT symbol FROM settled_tasks WHERE moved)"
         )
     finally:
         con.unregister("settled_tasks")

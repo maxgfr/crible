@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import time
 
-from crible.ingest.enrich._base import CH_MAX_AGE, IssuerLog, config, log
+from crible.ingest.enrich._base import CH_MAX_AGE, IssuerLog, MappingRefused, config, log
 
 
 def load_uk_company_numbers(data_dir) -> dict[str, str]:
@@ -68,11 +68,18 @@ def run_companies_house(
     for number, frames in iter_accounts(result.path, set(by_number)):
         accumulated[number] = merge_filings(accumulated[number], frames) if number in accumulated else frames
     issuers = IssuerLog(data)
-    issuers.settle("companies-house", {symbol: number for number, symbol in by_number.items()})
+    try:
+        issuers.settle("companies-house", {symbol: number for number, symbol in by_number.items()})
+    except MappingRefused as exc:
+        outcome["outage"] = str(exc)
+        log.warning("companies-house: %s — nothing was changed", exc)
+        return outcome
     for number, frames in accumulated.items():
         symbol = by_number[number]
         # the product is monthly: filings that left it stay in the raw layer
-        merged = merge_filings(frames, latest_raw_frames(data, symbol, provider="companies-house"))
+        former = issuers.is_moved("companies-house", symbol)
+        held = {} if former else latest_raw_frames(data, symbol, provider="companies-house")
+        merged = merge_filings(frames, held)
         fetched_at = time.time()  # per listing: see run_edgar_bulk
         write_audited_frames(
             data,
@@ -82,7 +89,7 @@ def run_companies_house(
                 k: f.sort_values("period", kind="stable").reset_index(drop=True) for k, f in merged.items()
             },
             fetched_at=fetched_at,
-            skip_identical=True,
+            skip_identical=not former,
         )
         issuers.check("companies-house", symbol, number, fetched_at)
         outcome["enriched"] += 1
