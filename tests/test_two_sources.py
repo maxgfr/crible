@@ -8,6 +8,7 @@ import pytest
 from crible.compute.canonical import build_canonical
 from crible.compute.snapshot import build_symbol_rows, build_symbol_snapshot
 from crible.ingest.raw import write_raw_statement
+from tests.test_reference_rebuild import _rates
 
 YEARS = ["2024-12-31", "2025-12-31"]
 
@@ -155,3 +156,83 @@ def test_the_sum_of_the_segments_is_no_operating_income(tmp_path) -> None:
     # published in one year at least: the company has the line
     _written(tmp_path, "edgar-fsds", {"income": _frame(**income, OperatingIncome=[425.9, None])})
     assert build_symbol_rows(tmp_path, ["X"]).iloc[-1]["operating_income"] == 418.7
+
+
+def test_a_register_in_reais_and_a_crawl_in_dollars_that_says_reais(tmp_path) -> None:
+    """Petrobras: the revenue of a year was in reais and its trailing twelve
+    months in dollars."""
+    figures = {"TotalRevenue": [91.4, 89.2], "NetIncome": [7.5, 19.6]}
+    _written(tmp_path, "yfinance", {"income": _frame(**figures, EBITDA=[30.0, 40.0]).assign(_currency="BRL")})
+    in_reais = {name: [value * 5.5 for value in values] for name, values in figures.items()}
+    _written(tmp_path, "cvm", {"income": _frame(**in_reais)})
+    row = build_symbol_rows(tmp_path, ["X"]).iloc[-1]
+    assert row["revenue"] == pytest.approx(89.2 * 5.5)
+    assert pd.isna(row["ebitda"])
+
+
+def test_a_filing_in_another_unit_is_not_taken(tmp_path) -> None:
+    """LU-VE tagged the thousands of 2023 as euros; Hostelworld every year ten
+    times too large."""
+    figures = {
+        "TotalRevenue": [617e6, 616e6, 587e6],
+        "NetIncome": [47e6, 30e6, 35e6],
+        "EBIT": [1.0, 1.0, 1.0],
+    }
+    years = ["2022-12-31", "2023-12-31", "2024-12-31"]
+    assets = {"balance": _frame(years, TotalAssets=[831e6, 785e6, 847e6]).assign(_currency="EUR")}
+    _written(tmp_path, "yfinance", {"income": _frame(years, **figures).assign(_currency="EUR"), **assets})
+
+    def filed(*units: float) -> pd.DataFrame:
+        income = {name: [v * u for v, u in zip(values, units)] for name, values in figures.items()}
+        income["NetIncome"] = [value + 1e3 * unit for value, unit in zip(income["NetIncome"], units)]
+        held = _frame(years, TotalAssets=[v * u for v, u in zip([831e6, 785e6, 847e6], units)])
+        _written(
+            tmp_path, "esef", {"income": _frame(years, **income).assign(_currency="EUR"), "balance": held}
+        )
+        return build_symbol_rows(tmp_path, ["X"])["net_income"].tolist()
+
+    assert filed(1, 1e-3, 1) == [47e6 + 1e3, 30e6, 35e6 + 1e3]
+    assert filed(10, 10, 10) == [47e6, 30e6, 35e6]
+
+
+def _priced(data_dir, country: str, quote: str, declared: str, equity: float) -> pd.Series:
+    """HCL Technologies in billions: a market value of 3,770 rupees."""
+    income = _frame(TotalRevenue=[1170.0, 1301.0], NetIncome=[174.0, 166.0], BasicAverageShares=[2.7, 2.7])
+    _written(
+        data_dir,
+        "yfinance",
+        {
+            "income": income.assign(_currency=declared),
+            "balance": _frame(StockholdersEquity=[equity, equity]).assign(_currency=declared),
+        },
+    )
+    _rates(data_dir, {"USD": 1.0, "INR": 93.0, "CNY": 7.1})
+    listed = {"symbol": ["X"], "currency": [quote], "country": [country]}
+    pd.DataFrame(listed).to_parquet(data_dir / "universe.parquet")
+    write_raw_statement(
+        data_dir,
+        symbol="X",
+        provider="yfinance",
+        statement_type="prices",
+        freq="daily",
+        frame=pd.DataFrame({"Date": ["2026-03-02"], "Close": [1396.0 if quote == "INR" else 15.0]}),
+        fetched_at=1000.0,
+    )
+    return build_symbol_rows(data_dir, ["X"]).iloc[-1]
+
+
+def test_statements_in_the_currency_of_the_country_under_another_name(tmp_path) -> None:
+    row = _priced(tmp_path, "IN", "INR", "USD", equity=750.0)
+    assert row["reporting_currency"] == "INR"
+    assert row["price_to_book_ratio"] == pytest.approx(1396 * 2.7 / 750)
+    # its receipt in New York holds the same figures
+    row = _priced(tmp_path, "IN", "USD", "USD", equity=750.0)
+    assert row["reporting_currency"] == "INR"
+    assert row["price_to_book_ratio"] == pytest.approx(15 * 93 * 2.7 / 750)
+
+
+def test_a_company_that_does_report_in_dollars_keeps_them(tmp_path) -> None:
+    # Infosys: 5 times its book in the dollars it declares
+    assert _priced(tmp_path, "IN", "INR", "USD", equity=8.0)["reporting_currency"] == "USD"
+    # a rate of seven does not tell a misread currency from a cheap company
+    assert _priced(tmp_path, "CN", "USD", "USD", equity=750.0)["reporting_currency"] == "USD"

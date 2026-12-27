@@ -9,6 +9,7 @@ half-written snapshot.
 from __future__ import annotations
 
 import contextlib
+import functools
 import logging
 import re
 import time
@@ -42,6 +43,7 @@ from crible.compute.scores import all_scores
 from crible.ingest.raw import RawInventory, iter_raw_files
 from crible.providers.audited import merge_audited
 from crible.providers.fx import (
+    HOME_CURRENCIES,
     dollar_bars,
     foreign_quote,
     home_closes,
@@ -217,7 +219,10 @@ def _merge_audited(
         return _averages_from_ends(audited, fields), fields
     if audited.empty:
         return _averages_from_ends(canonical, {}), {}
-    result = reconcile(canonical, align_periods(audited, canonical.index), symbol=symbol)
+    audited = _on_scale(align_periods(audited, canonical.index), canonical)
+    if audited.empty:
+        return _averages_from_ends(canonical, {}), {}
+    result = reconcile(canonical, audited, symbol=symbol)
     # again on the union: a source with no flow of its own kept all its dates
     merged = drop_partial_periods(settle_identities(result.merged, canonical, result.audited_fields))
     fields = {p: f for p, f in result.audited_fields.items() if p in merged.index}
@@ -890,13 +895,15 @@ def _holds_amounts(frame: pd.DataFrame) -> bool:
 def _audited_currency(per_provider: dict[str, dict[tuple[str, str], pd.DataFrame]]) -> str | None:
     """The reporting currency of the audited layer: its first source (in
     precedence order) that holds an amount — a share count has no currency."""
-    for provider, frames in per_provider.items():
-        if not any(_holds_amounts(frame) for frame in frames.values()):
-            continue
-        if provider in AUDITED_CURRENCIES:
-            return AUDITED_CURRENCIES[provider]
-        return _reporting_currency(frames)
-    return None
+    source = _audited_source(per_provider)
+    if source is None or source in AUDITED_CURRENCIES:
+        return AUDITED_CURRENCIES.get(source or "")
+    return _reporting_currency(per_provider[source])
+
+
+def _audited_source(per_provider: dict[str, dict[tuple[str, str], pd.DataFrame]]) -> str | None:
+    amounts = (p for p, frames in per_provider.items() if any(_holds_amounts(f) for f in frames.values()))
+    return next(amounts, None)
 
 
 def _of_one_currency(
@@ -944,14 +951,19 @@ def _currency_conflict(
     scraped: dict[tuple[str, str], pd.DataFrame],
     audited: dict[tuple[str, str], pd.DataFrame],
     audited_currency: str | None,
+    of_register: bool = False,
 ) -> bool:
     """True when the scraped and audited statements are not in one currency:
-    both declare theirs and they differ, or — raw written before currencies
-    were recorded — the overlapping values sit wholesale apart (median
-    ratio beyond 2× across at least three cells)."""
+    both declare theirs and they differ, or the overlapping values sit
+    wholesale apart (median ratio beyond 2× across at least three cells): raw
+    written before currencies were recorded, or a register that has only one
+    (``of_register``) — Yahoo gives Petrobras in dollars and says reais."""
     scraped_currency = _reporting_currency(scraped)
     if scraped_currency and audited_currency:
-        return scraped_currency != audited_currency
+        if scraped_currency != audited_currency:
+            return True
+        if not of_register:
+            return False
     a, s = build_canonical(audited), build_canonical(scraped)
     if a.empty or s.empty:
         return False
@@ -968,6 +980,58 @@ def _currency_conflict(
         return False
     median = float(ratios.median())
     return not (1 / CURRENCY_CONFLICT_FACTOR <= median <= CURRENCY_CONFLICT_FACTOR)
+
+
+# a company worth less than this share of its equity AND of its revenue, in a
+# currency at least MISREAD_RATE times larger than its country's, and worth
+# this many times both in its country's: the statements are in the latter
+MISREAD_MULTIPLE = 0.15
+MISREAD_RATE = 20.0
+PLAUSIBLE_MULTIPLES = (0.05, 40.0)
+
+
+def _misread_currency(
+    rows: pd.DataFrame, country: str | None, reporting: str | None, rates: dict[str, float] | None
+) -> str | None:
+    """The currency of the company's country when Yahoo gives its statements in it
+    under another name: HCL Technologies in 1,301 billion « dollars » of revenue
+    had a P/B of 0.05. None when the declared one stands, or nothing says."""
+    home = HOME_CURRENCIES.get(country or "")
+    if rows.empty or not home or not reporting or home == reporting:
+        return None
+    rate = price_factor(reporting, home, rates)
+    if rate is None or rate < MISREAD_RATE:
+        return None
+    latest = rows.iloc[-1]
+    multiples = [latest.get("market_cap", float("nan")) / latest[f] for f in ("total_equity", "revenue")]
+    low, high = PLAUSIBLE_MULTIPLES
+    misread = all(
+        0 < multiple < MISREAD_MULTIPLE and low <= multiple * rate <= high for multiple in multiples
+    )
+    return home if misread else None
+
+
+# figures a filing and Yahoo share, and how far apart most of them are when one
+# of the two is off by a unit: 10, 1000 or another company's
+SCALE_COLUMNS = ("revenue", "total_assets", "total_equity", "net_income", "operating_cashflow")
+OFF_SCALE_FACTOR = 5.0
+
+
+def _on_scale(audited: pd.DataFrame, scraped: pd.DataFrame) -> pd.DataFrame:
+    """``audited`` without the years whose figures are a unit away from Yahoo's
+    in the same currency: tagged in thousands (LU-VE 2023, NetCompany 2024) or
+    ten times too large (Hostelworld). Without any when that is most of them:
+    the other years are no better, or it is another company's filing."""
+    years = audited.index.intersection(scraped.index)
+    columns = [c for c in SCALE_COLUMNS if c in audited and c in scraped]
+    ratios = (audited.loc[years, columns] / scraped.loc[years, columns]).abs()
+    ratios = ratios.where(np.isfinite(ratios) & (ratios > 0))
+    told = ratios.count(axis=1) >= 3
+    median = ratios[told].median(axis=1)
+    off = median[(median > OFF_SCALE_FACTOR) | (median < 1 / OFF_SCALE_FACTOR)].index
+    if len(off) and len(off) >= told.sum() / 2:
+        return audited.iloc[:0]
+    return audited.drop(index=off)
 
 
 def _price_quotes(data_dir: Path | str) -> dict[str, dict]:
@@ -1131,7 +1195,8 @@ def build_symbol_rows(
         if not scraped and not audited:
             continue
         audited_currency = _audited_currency(per_provider)
-        if scraped and audited and _currency_conflict(scraped, audited, audited_currency):
+        of_register = _audited_source(per_provider) in AUDITED_CURRENCIES
+        if scraped and audited and _currency_conflict(scraped, audited, audited_currency, of_register):
             # VALE3.SA: CVM files in BRL, Yahoo reports in USD — a cell-by-cell
             # merge put BRL debt next to USD capex in one row. The audited
             # filing stands alone; the crawl keeps only its price bars
@@ -1149,25 +1214,14 @@ def build_symbol_rows(
         lent = None if reporting else (borrowed or {}).get(symbol)
         reporting = reporting or lent
         unpriced = _unpriceable(symbol, names, quote_currency, reporting, countries)
-        record.update(
-            unpriced=unpriced,
-            quote_currency=quote_currency,
-            reporting_currency=reporting,
-            borrowed_currency=lent,
-            factor=None if unpriced else price_factor(quote_currency, reporting, rates),
-        )
-        # pass the audited frames ALWAYS (not only when scraped exists): an
-        # audited-only listing has empty scraped canonical, so build_symbol_snapshot
-        # takes the audited frames as the base AND marks their field-level
-        # provenance — otherwise audited-only symbols ship blank audited_fields (F2/c3).
-        part = build_symbol_snapshot(
+        build = functools.partial(
+            build_symbol_snapshot,
             symbol,
             scraped,
             provider=scraped_provider if scraped else _frames_provider(audited, "esef"),
             audited_frames=audited or None,
             price_quote=(quote["close"], quote["price_asof"]) if quote else None,
             quote_features=quote,
-            currency=(quote_currency, reporting, rates),
             splits=splits.get(symbol),
             preferred=preferred,
             unpriced=unpriced,
@@ -1176,6 +1230,23 @@ def build_symbol_rows(
             share_census=counted,
             class_ratio=share_census.class_ratios.get(symbol),
             splits_until=splits_until,
+        )
+        # pass the audited frames ALWAYS (not only when scraped exists): an
+        # audited-only listing has empty scraped canonical, so build_symbol_snapshot
+        # takes the audited frames as the base AND marks their field-level
+        # provenance — otherwise audited-only symbols ship blank audited_fields (F2/c3).
+        part = build(currency=(quote_currency, reporting, rates))
+        home = None if audited_currency else _misread_currency(part, countries.get(symbol), reporting, rates)
+        if home:
+            log.warning("snapshot %s: the statements are in %s, not in %s", symbol, home, reporting)
+            reporting = home
+            part = build(currency=(quote_currency, reporting, rates))
+        record.update(
+            unpriced=unpriced,
+            quote_currency=quote_currency,
+            reporting_currency=reporting,
+            borrowed_currency=lent,
+            factor=None if unpriced else price_factor(quote_currency, reporting, rates),
         )
         if not part.empty:
             parts.append(part)
