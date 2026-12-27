@@ -218,6 +218,7 @@ def run_esef_cycle(
                 issuers.check("esef", symbol, lei, fetched_at, depth)
 
         for lei, symbols in list(by_lei.items())[:limit]:
+            settled = [s for s in symbols if not issuers.is_moved("esef", s)]
             try:
                 filings = client.filings_for_lei(lei)
                 if not filings:
@@ -225,7 +226,7 @@ def run_esef_cycle(
                     continue
                 frames = fetch_history_frames(client, filings, history)
                 fetched_at = time.time()
-                for symbol in symbols:
+                for symbol in symbols if frames else settled:
                     former = issuers.is_moved("esef", symbol)
                     depth = _write_history_frames(data, symbol, frames, fetched_at, history, former)
                     stamp(lei, [symbol], fetched_at, depth)
@@ -240,9 +241,8 @@ def run_esef_cycle(
                     # the depth too: a filer left « due for a deeper backfill »
                     # had its broken filing requested again on every run
                     log.warning("esef: skipping %s (LEI %s): %s", symbols, lei, exc)
-                    if not about_nothing(exc):  # no answer about a new issuer: ask again
-                        symbols = [s for s in symbols if not issuers.is_moved("esef", s)]
-                    stamp(lei, symbols, time.time(), history)
+                    # a filing that cannot be read says nothing of a new issuer
+                    stamp(lei, settled, time.time(), history)
                     continue
                 outcome["outage"] = f"{symbols[0]}: {exc}"
                 log.warning("esef: outage on %s: %s — resuming next cycle", symbols, exc)
@@ -440,7 +440,7 @@ def run_esef_sweep(
                         # « due for a deeper backfill » had its broken filing
                         # requested again on every run
                         for symbol in due:
-                            if about_nothing(exc) or not issuers.is_moved("esef", symbol):
+                            if not issuers.is_moved("esef", symbol):
                                 known = issuers.rows.get(("esef", symbol)) or {}
                                 stamp(symbol, lei, time.time(), max(history, known.get("history_depth") or 1))
                         continue
@@ -450,6 +450,8 @@ def run_esef_sweep(
                 fetched_at = time.time()
                 for symbol in due:
                     former = issuers.is_moved("esef", symbol)
+                    if former and not frames:
+                        continue  # it has filings, and not one figure of them was read
                     depth = _write_history_frames(data, symbol, frames, fetched_at, history, former)
                     stamp(symbol, lei, fetched_at, depth)
                     if frames:

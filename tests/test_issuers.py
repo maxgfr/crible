@@ -463,3 +463,38 @@ def test_what_this_run_crawled_is_of_the_new_company(tmp_path, monkeypatch) -> N
         con = duckdb.connect(str(data / "crible.duckdb"))
         assert CrawlQueue(con).next_batch(time.time(), 5) == []  # not to be crawled again
         con.close()
+
+
+class _DeadDocument(_Filers):
+    """The filings of the next issuer are listed, their document is not served."""
+
+    def __init__(self, status: int) -> None:
+        super().__init__()
+        self.status, self.pages = status, 0
+
+    def filings_index(self, page_size: int = 100, page_number: int = 1):
+        self.pages += 1
+        return super().filings_index(page_size, page_number)
+
+    def fetch_xbrl_json(self, filing):
+        if NEXT in filing["attributes"]["json_url"]:
+            if not self.status:
+                return None
+            raise _Refusal(self.status)
+        return super().fetch_xbrl_json(filing)
+
+
+def test_a_missing_document_says_nothing_of_a_new_issuer(tmp_path, monkeypatch) -> None:
+    for run in (run_esef_cycle, run_esef_sweep):
+        for status in (404, 500, 0):
+            data = tmp_path / f"{run.__name__}-{status}"
+            data.mkdir()
+            _seed_sweep_universe(data, monkeypatch)
+            run(limit=10, client=_Filers(), mapping={ISIN: FORMER}, history=2)
+            _raw(data, "yfinance", "ABN.AS")
+            for _ in range(2):  # and it is asked again the next night
+                _fresh_database(data, monkeypatch)
+                client = _DeadDocument(status)
+                run(limit=10, client=client, mapping={ISIN: NEXT}, history=2)
+                assert client.asked == [NEXT], (run.__name__, status)
+                assert _sources(data, "ABN.AS") == ["esef", "yfinance"], (run.__name__, status)
