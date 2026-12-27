@@ -257,3 +257,11 @@ def test_a_maintenance_message_does_not_replace_the_reports(tmp_path, monkeypatc
         meta.write_text("{}")  # stale
     outcome = run_twse(limit=10, http=down)
     assert outcome["enriched"] == 1 and outcome["outage"] is None
+
+
+def test_a_numeric_zero_is_a_figure() -> None:
+    row = _income_row(net=50)
+    row["淨利（淨損）歸屬於母公司業主"] = 0
+    assert frames_from_reports([row], [], "2330")[("income", "annual")].iloc[-1]["NetIncome"] == 0.0
+    row["淨利（淨損）歸屬於母公司業主"] = None
+    assert frames_from_reports([row], [], "2330")[("income", "annual")].iloc[-1]["NetIncome"] == 50_000.0

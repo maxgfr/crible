@@ -73,7 +73,8 @@ def roc_period(year: str, quarter: str) -> str | None:
 def _values(row: dict, fields: dict[str, tuple[str, int]]) -> dict[str, float]:
     picked: dict[str, tuple[int, float]] = {}
     for name, (column, rank) in fields.items():
-        raw = str(row.get(name, "") or "").replace(",", "").strip()
+        raw = row.get(name)
+        raw = "" if raw is None else str(raw).replace(",", "").strip()
         if not raw:
             continue
         try:
