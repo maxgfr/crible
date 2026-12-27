@@ -28,6 +28,7 @@ from crible.compute.canonical import (
     build_canonical,
     drop_partial_periods,
     price_shares,
+    same_fiscal_year,
     settle_identities,
     yoy_growth,
 )
@@ -892,6 +893,26 @@ def _holds_amounts(frame: pd.DataFrame) -> bool:
     return bool(frame[amounts].notna().any(axis=None))
 
 
+def _without_amounts(
+    scraped: dict[tuple[str, str], pd.DataFrame], audited: dict[tuple[str, str], pd.DataFrame]
+) -> dict[tuple[str, str], pd.DataFrame]:
+    """What has no currency in ``scraped``: the price bars, and the share counts
+    of the years ``audited`` has (another one would be a year of no figure)."""
+    filed: dict[str, set[str]] = {}
+    for (_, freq), frame in audited.items():
+        filed.setdefault(freq, set()).update(frame["period"].astype(str) if "period" in frame else ())
+    kept = {}
+    for key, frame in scraped.items():
+        counts = [c for c in frame.columns if c in SHARE_COUNT_COLUMNS]
+        if key[0] == "prices":
+            kept[key] = frame
+        elif counts and "period" in frame:
+            years = filed.get(key[1], set())
+            of_filing = [any(same_fiscal_year(str(p), year) for year in years) for p in frame["period"]]
+            kept[key] = frame.loc[of_filing, ["period", *counts]]
+    return kept
+
+
 def _audited_currency(per_provider: dict[str, dict[tuple[str, str], pd.DataFrame]]) -> str | None:
     """The reporting currency of the audited layer: its first source (in
     precedence order) that holds an amount — a share count has no currency."""
@@ -1199,12 +1220,13 @@ def build_symbol_rows(
         if scraped and audited and _currency_conflict(scraped, audited, audited_currency, of_register):
             # VALE3.SA: CVM files in BRL, Yahoo reports in USD — a cell-by-cell
             # merge put BRL debt next to USD capex in one row. The audited
-            # filing stands alone; the crawl keeps only its price bars
+            # filing stands alone; the crawl keeps only its price bars and its
+            # share counts, which the filings of Brazil do not hold
             log.warning(
                 "snapshot %s: scraped and audited statements are in different currencies — audited only",
                 symbol,
             )
-            scraped = {key: frame for key, frame in scraped.items() if key[0] == "prices"}
+            scraped = _without_amounts(scraped, audited)
         quote = quotes.get(symbol)
         quote_currency = _crawled_quote_currency(scraped) or quote_currencies.get(symbol)
         if ("prices", "daily") in scraped:

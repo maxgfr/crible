@@ -173,6 +173,21 @@ def test_a_register_in_reais_and_a_crawl_in_dollars_that_says_reais(tmp_path) ->
     assert pd.isna(row["ebitda"])
 
 
+def test_the_shares_of_a_crawl_in_another_currency_are_kept(tmp_path) -> None:
+    """Petrobras and Vale lost their market value with Yahoo's dollars: the
+    Brazilian filings hold no share count, and a count has no currency."""
+    figures = {"TotalRevenue": [90e9, 80e9], "NetIncome": [20e9, 18e9], "PretaxIncome": [30e9, 27e9]}
+    in_reais = {name: [value * 5.5 for value in values] for name, values in figures.items()}
+    _written(tmp_path, "cvm", {"income": _frame(["2023-12-31", "2024-12-31"], **in_reais)})
+    crawl = _frame(["2024-12-31", "2025-12-31"], **figures, BasicAverageShares=[12.9e9, 12.8e9])
+    _written(tmp_path, "yfinance", {"income": crawl.assign(_currency="USD")})
+    row = build_symbol_rows(tmp_path, ["X"]).iloc[-1]
+    assert row["period"] == "2024-12-31"  # and no year of a share count alone
+    assert row["shares_outstanding"] == 12.9e9
+    assert row["revenue"] == pytest.approx(80e9 * 5.5)
+    assert row["reporting_currency"] == "BRL"
+
+
 def test_a_filing_in_another_unit_is_not_taken(tmp_path) -> None:
     """LU-VE tagged the thousands of 2023 as euros; Hostelworld every year ten
     times too large."""
