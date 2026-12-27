@@ -45,6 +45,7 @@ _DATASET_FILE = re.compile(
     | status\.json
     | budget-state\.json
     | \.restored-manifest\.json
+    | issuers\.parquet
     | snapshot/(snapshot|base|base-quotes|base-reference)\.parquet
     | snapshot/base-schema\.json
     | prices/(yfinance|defeatbeta|huggingface|stooq(-{_MARKET})*)\.parquet
@@ -55,7 +56,16 @@ _DATASET_FILE = re.compile(
 )
 # where the user's crawl or imports are: status.json and the request window
 # exist before there is any data
-_DATA = ("raw", "snapshot", "universe.parquet", "prices-latest.parquet", "prices", "events", "caps")
+_DATA = (
+    "raw",
+    "snapshot",
+    "universe.parquet",
+    "prices-latest.parquet",
+    "prices",
+    "events",
+    "caps",
+    "issuers.parquet",
+)
 
 # what a new dataset replaces, whether it has one or not: prices of the old
 # one next to the statements of the new would be computed together. The

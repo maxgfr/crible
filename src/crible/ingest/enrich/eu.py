@@ -9,12 +9,13 @@ import duckdb
 from crible.ingest.enrich._base import (
     ESEF_DEFAULT_HISTORY,
     ESEF_REFRESH_SECONDS,
+    IssuerLog,
     _connect,
     config,
     ensure_esef_schema,
     entry_error,
     log,
-    seed_tasks_from_raw,
+    settle_tasks,
     update_heartbeat,
 )
 
@@ -162,6 +163,7 @@ def run_esef_cycle(
             return outcome
 
     con = _connect()
+    issuers = IssuerLog(data)
     try:
         ensure_esef_schema(con)
         companies = [
@@ -174,21 +176,16 @@ def run_esef_cycle(
         outcome["unmatched"] = len(unmatched)
         # FR-010 AC-4: the unmatched-EU-listings metric is visible in status
         update_heartbeat(esef_unmatched=len(unmatched), esef_resolved=len(resolved))
-        for symbol, lei in resolved.items():
-            con.execute(
-                "INSERT INTO esef_tasks (symbol, lei) VALUES (?, ?) ON CONFLICT (symbol) DO NOTHING",
-                [symbol, lei],
-            )
         # a fresh operational DB (after `crible bootstrap`, every CI run) must
         # not re-download every filing the published raw layer already holds
-        seed_tasks_from_raw(
+        settle_tasks(
             con,
-            data,
+            issuers,
             provider="esef",
             table="esef_tasks",
             key_column="lei",
             keys=resolved,
-            history_column="history_depth",
+            history=True,
         )
         # a filer is due on staleness OR when a deeper backfill is requested
         due = con.execute(
@@ -201,7 +198,8 @@ def run_esef_cycle(
         # certificates) gets the same frames — it used to refetch per listing
         by_lei: dict[str, list[str]] = {}
         for symbol, lei in due:
-            by_lei.setdefault(lei, []).append(symbol)
+            if symbol in resolved:  # a listing that left the mapping has no issuer to ask about
+                by_lei.setdefault(lei, []).append(symbol)
         if not by_lei:
             return outcome
 
@@ -212,25 +210,25 @@ def run_esef_cycle(
             _created.append(client)
         from crible.providers.esef import fetch_history_frames
 
-        def stamp(symbols: list[str], fetched_at: float, depth: int | None = None) -> None:
+        def stamp(lei: str, symbols: list[str], fetched_at: float, depth: int) -> None:
             for symbol in symbols:
                 con.execute(
-                    "UPDATE esef_tasks SET last_fetched_at = ?, history_depth = coalesce(?, history_depth)"
-                    " WHERE symbol = ?",
+                    "UPDATE esef_tasks SET last_fetched_at = ?, history_depth = ? WHERE symbol = ?",
                     [fetched_at, depth, symbol],
                 )
+                issuers.check("esef", symbol, lei, fetched_at, depth)
 
         for lei, symbols in list(by_lei.items())[:limit]:
             try:
                 filings = client.filings_for_lei(lei)
                 if not filings:
-                    stamp(symbols, time.time(), history)
+                    stamp(lei, symbols, time.time(), history)
                     continue
                 frames = fetch_history_frames(client, filings, history)
                 fetched_at = time.time()
                 for symbol in symbols:
                     depth = _write_history_frames(data, symbol, frames, fetched_at, history)
-                    stamp([symbol], fetched_at, depth)
+                    stamp(lei, [symbol], fetched_at, depth)
                 if frames:
                     outcome["enriched"].extend(symbols)
                     log.info(
@@ -242,13 +240,14 @@ def run_esef_cycle(
                     # the depth too: a filer left « due for a deeper backfill »
                     # had its broken filing requested again on every run
                     log.warning("esef: skipping %s (LEI %s): %s", symbols, lei, exc)
-                    stamp(symbols, time.time(), history)
+                    stamp(lei, symbols, time.time(), history)
                     continue
                 outcome["outage"] = f"{symbols[0]}: {exc}"
                 log.warning("esef: outage on %s: %s — resuming next cycle", symbols, exc)
                 break
         return outcome
     finally:
+        issuers.save()
         con.close()
         for owned in _created:
             owned.close()
@@ -321,6 +320,7 @@ def run_esef_sweep(
         _created.append(client)
 
     con = _connect()
+    issuers = IssuerLog(data)
     try:
         ensure_esef_schema(con)
         outcome["backfilled"] = _backfill_nameless_isins(con, client, mapping)
@@ -337,15 +337,15 @@ def run_esef_sweep(
             esef_unmatched=len(rows) - sum(len(v) for v in by_lei.values()),
         )
         # a fresh operational DB (every CI run) must not forget what previous
-        # runs fetched — re-derive freshness from the restored raw layer
-        seed_tasks_from_raw(
+        # runs fetched
+        settle_tasks(
             con,
-            data,
+            issuers,
             provider="esef",
             table="esef_tasks",
             key_column="lei",
             keys={s: lei for lei, symbols in by_lei.items() for s in symbols},
-            history_column="history_depth",
+            history=True,
         )
 
         # refresh_seconds=0 is the BACKFILL mode: every matched filing is due
@@ -410,6 +410,7 @@ def run_esef_sweep(
                                 " excluded.history_depth)",
                                 [symbol, lei, stamp, history],
                             )
+                            issuers.check("esef", symbol, lei, stamp, history)
                         continue
                     outcome["outage"] = f"{lei}: {exc}"
                     log.warning("esef sweep: outage on %s: %s — resuming next run", lei, exc)
@@ -424,6 +425,7 @@ def run_esef_sweep(
                         " history_depth = excluded.history_depth",
                         [symbol, lei, fetched_at, depth],
                     )
+                    issuers.check("esef", symbol, lei, fetched_at, depth)
                     if frames:
                         outcome["enriched"].append(symbol)
                 if len(outcome["enriched"]) >= limit:
@@ -439,6 +441,7 @@ def run_esef_sweep(
             )
         return outcome
     finally:
+        issuers.save()
         con.close()
         for owned in _created:
             owned.close()

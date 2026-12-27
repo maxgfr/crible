@@ -89,6 +89,14 @@ from the mirror. This is the "self-hosted at the call level" contract.
 | [CVM open data](https://dados.cvm.gov.br/dataset/cia_aberta-doc-dfp) (Brazil) | **Audited** BR fundamentals — DFP annual statements 2010→, fixed charts of accounts (`CD_CONTA` + `DS_CONTA`: banks and insurers have their own), consolidated preferred, audit opinion included | Keyless yearly ZIPs at stable URLs, mirrored; `.SA` tickers resolved via the FCA `Codigo_Negociacao` register (`src/crible/providers/cvm.py`) | **ODbL** — attribution + share-alike: *Contém dados públicos da CVM* | **fully-free** |
 | [TWSE OpenAPI](https://openapi.twse.com.tw) (Taiwan) | **Audited** TW fundamentals — whole-market quarterly statements (~1k listed cos), snapshot-only: history ACCUMULATES forward in the raw layer from adoption (no back-history; income is cumulative YTD → Q4-only annual, Q1-Q3 balances quarterly). TWD has no ECB rate → `*_eur` NULL. TPEx (`.TWO`) = follow-up | Keyless JSON, mirrored daily (`src/crible/providers/twse.py`) | Taiwan OGDL v1 (CC-BY-4.0-compatible); the TWSE ToS explicitly carves these open-data feeds out of its anti-scraping clause. Attribution: *data from TWSE OpenAPI, Taiwan Stock Exchange* | **fully-free** |
 
+`data/issuers.parquet`, published with the raw layer, says for every audited
+listing which issuer (LEI, CIK, CNPJ, company number) its raw files are of, and
+when its source was last asked. A ticker that changes hands starts again from
+nothing: neither the figures nor the freshness of the former company pass to the
+next one. An unchanged filing keeps its raw file, and is asked for again after 90
+days, not every night. An archive published before the file existed is read as it
+was: its files are those of today's issuer, as fresh as their stamp.
+
 All audited sources write through the same helpers (`src/crible/providers/audited.py`)
 and keep only full-year figures with deterministic concept
 precedence. `merge_audited` lets companyfacts win recent US periods while FSDS

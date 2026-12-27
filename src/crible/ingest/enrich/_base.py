@@ -5,15 +5,17 @@ from __future__ import annotations
 import logging
 
 from crible import config
+from crible.ingest.enrich.issuers import IssuerLog
 from crible.ingest.state import connect as _connect
-from crible.ingest.state import update_heartbeat
+from crible.ingest.state import register_frame, update_heartbeat
 
 __all__ = [
     "config",
     "_connect",
     "update_heartbeat",
     "log",
-    "seed_tasks_from_raw",
+    "IssuerLog",
+    "settle_tasks",
     "ESEF_REFRESH_SECONDS",
     "ESEF_SCHEMA",
     "ESEF_DEFAULT_HISTORY",
@@ -91,68 +93,46 @@ def entry_error(exc: BaseException, refusals: tuple[int, ...] = ()) -> bool:
     return isinstance(exc, json.JSONDecodeError)
 
 
-def seed_tasks_from_raw(
-    con,
-    data_dir,
-    *,
-    provider: str,
-    table: str,
-    key_column: str,
-    keys: dict,
-    history_column: str | None = None,
-    inventory=None,
-) -> int:
-    """Rebuild an enrichment table's freshness from the raw layer's stamps.
+def settle_tasks(
+    con, issuers: IssuerLog, *, provider: str, table: str, key_column: str, keys: dict, history: bool = False
+) -> None:
+    """Bring an enrichment table, and the raw files it is about, in line with
+    today's mapping (``keys``: symbol → lei / cik).
 
     A CI run starts from a fresh operational DB — crible.duckdb never travels
-    in the published dataset, only data/raw does. Without this re-seed the
-    ESEF sweep forgot everything it had fetched and re-downloaded the same
-    newest ~100 filings every night (the observed ~115-symbol coverage
-    plateau). Mirrors restore_queue_from_raw for the crawl queue. ``keys``
-    maps symbol → lei/cik; raw dirs whose symbol dropped out of the mapping
-    are skipped, harmlessly. Returns the number of symbols seeded.
-
-    ``history_column`` re-seeds the ESEF backfill depth from the newest raw
-    file's ``_history_depth`` column (files written before the backfill have
-    no such column and seed as legacy depth 1).
-    """
-    from crible.ingest.raw import RawInventory
-
-    inventory = inventory if inventory is not None else RawInventory.scan(data_dir)
-    by_safe = {str(symbol).replace("/", "_"): symbol for symbol in keys}
-    seeded = 0
-    for (raw_provider, safe), found in inventory.entries.items():
-        symbol = by_safe.get(safe)
-        if raw_provider != provider or symbol is None or not found:
-            continue
-        newest_stamp, newest_file = max(found.values(), key=lambda pair: pair[0])
-        if history_column is None:
-            con.execute(
-                f"INSERT INTO {table} (symbol, {key_column}, last_fetched_at) VALUES (?, ?, ?)"
-                f" ON CONFLICT (symbol) DO UPDATE SET last_fetched_at ="
-                f" greatest(coalesce({table}.last_fetched_at, 0), excluded.last_fetched_at)",
-                [symbol, keys[symbol], newest_stamp],
-            )
-        else:
-            depth = _raw_history_depth(newest_file)
-            con.execute(
-                f"INSERT INTO {table} (symbol, {key_column}, last_fetched_at, {history_column})"
-                f" VALUES (?, ?, ?, ?)"
-                f" ON CONFLICT (symbol) DO UPDATE SET last_fetched_at ="
-                f" greatest(coalesce({table}.last_fetched_at, 0), excluded.last_fetched_at),"
-                f" {history_column} = greatest(coalesce({table}.{history_column}, 1),"
-                f" coalesce(excluded.{history_column}, 1))",
-                [symbol, keys[symbol], newest_stamp, depth],
-            )
-        seeded += 1
-    return seeded
-
-
-def _raw_history_depth(file) -> int | None:
+    in the published dataset. Without this the ESEF sweep forgot everything it
+    had fetched and re-downloaded the same newest ~100 filings every night (the
+    observed ~115-symbol coverage plateau). The issuer log says when each
+    listing was last checked; a ticker that changed hands takes its new
+    issuer, and starts from nothing."""
     import pandas as pd
 
+    if not keys:
+        return
+    known = dict(con.execute(f"SELECT symbol, {key_column} FROM {table}").fetchall())
+    issuers.settle(provider, keys, known)
+    rows = [issuers.rows.get((provider, symbol)) or {} for symbol in keys]
+    frame = pd.DataFrame(
+        {
+            "symbol": list(keys),
+            "issuer": list(keys.values()),
+            "checked_at": pd.array([row.get("checked_at") for row in rows], dtype="Float64"),
+            "depth": pd.array([row.get("history_depth") for row in rows], dtype="Int64"),
+        }
+    )
+    names = {"last_fetched_at": "checked_at", **({"history_depth": "depth"} if history else {})}
+    updates = [
+        # greatest() skips a NULL: what this database knows and the log does not stays
+        f"{column} = CASE WHEN {table}.{key_column} <> excluded.{key_column} THEN excluded.{column}"
+        f" ELSE greatest({table}.{column}, excluded.{column}) END"
+        for column in names
+    ]
+    register_frame(con, "settled_tasks", frame)
     try:
-        column = pd.read_parquet(file, columns=["_history_depth"])
-    except Exception:  # noqa: BLE001 — pre-backfill file without the column
-        return None
-    return int(column["_history_depth"].iloc[0]) if len(column) else None
+        con.execute(
+            f"INSERT INTO {table} (symbol, {key_column}, {', '.join(names)})"
+            f" SELECT symbol, issuer, {', '.join(names.values())} FROM settled_tasks"
+            f" ON CONFLICT (symbol) DO UPDATE SET {', '.join(updates)}, {key_column} = excluded.{key_column}"
+        )
+    finally:
+        con.unregister("settled_tasks")
