@@ -82,6 +82,9 @@ def latest_close(frames: dict[tuple[str, str], pd.DataFrame]) -> tuple[float, st
 # supply return_6m next to a fresh dump close)
 FEATURE_FILL_DAYS = 7
 
+# the bars are crawled four times a year, the quotes every day: their momentum
+# stands until the next crawl, not after a missed one
+MAX_MOMENTUM_AGE_DAYS = 120
 
 def build_symbol_snapshot(
     symbol: str,
@@ -221,7 +224,13 @@ def _resolve_price(
         return None, None, _fill_features(bar_features, quote_features)
     bars_asof = str(crawled[1]) if crawled is not None else None
     dated = quote_features.get("momentum_asof")
-    quote_asof = str(dated if pd.notna(dated) else price_quote[1]) if price_quote is not None else None
+    # a quote alone says nothing of the momentum, whatever its date
+    held = price_quote is not None and any(
+        pd.notna(quote_features.get(col, float("nan"))) for col in MOMENTUM_COLUMNS
+    )
+    quote_asof = str(dated if pd.notna(dated) else price_quote[1]) if held else None
+    if not held and bars_asof and _days_between(bars_asof, str(close[1])) > MAX_MOMENTUM_AGE_DAYS:
+        bar_features = {}
     from_quote = quote_asof is not None and (bars_asof is None or quote_asof > bars_asof)
     primary, secondary = (quote_features, bar_features) if from_quote else (bar_features, quote_features)
     if (

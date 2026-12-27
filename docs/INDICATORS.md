@@ -518,6 +518,8 @@ call it (a parity test locks the three paths together). **`momentum_rank` delibe
 with 6–12.5 months of price history while coverage is scaling 10×, and would churn
 `composite_rank` at the same time as the default sort. The pillar swap is a separate, explicit
 decision once 12-1 coverage catches up.
+A daily quote brings no momentum: the features stay those of the crawled bars, as of the last
+one, for up to 120 days (the crawl passes four times a year), then they are empty.
 
 **FR** — Facteurs de prix cross-sectionnels, dernière ligne fiscale uniquement (les prix ne
 sont jamais rétro-datés). `return_12_1` est le classique académique (Jegadeesh & Titman, 1993) :
