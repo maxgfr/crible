@@ -5,6 +5,7 @@ only (audited precedence and crawled-bars priority are asserted here)."""
 from __future__ import annotations
 
 import pandas as pd
+import pytest
 from typer.testing import CliRunner
 
 from crible.cli import app
@@ -513,3 +514,64 @@ def test_a_dump_that_died_no_longer_holds_its_symbols_back(tmp_path) -> None:
     # five markets of Stooq take turns: five weeks old is its normal age, and
     # the deferral ends when the bars would be too old
     assert due["ROTATION"] == datetime(2026, 11, 20, tzinfo=UTC).timestamp() + 45 * day
+
+
+def _split_rows(count: int, symbol: str = "AAPL") -> pd.DataFrame:
+    dates = [f"{1980 + n}-01-01" for n in range(count)]
+    return pd.DataFrame({"symbol": symbol, "report_date": dates, "split_factor": "2:1"})
+
+
+@pytest.mark.parametrize(
+    ("splits", "imported"),
+    [
+        (_split_rows(0), False),
+        (_split_rows(20, "ZZUNKNOWN"), False),
+        (_split_rows(7), False),
+        (_split_rows(8), True),
+    ],
+)
+def test_bars_do_not_come_without_the_splits_they_are_rebased_on(tmp_path, splits, imported) -> None:
+    """The table came down empty, was passed over, and the bars of after a
+    split were stored next to the share counts of before it."""
+    from crible.ingest.price_import import DumpSourceError
+
+    _universe(tmp_path)
+    tables = _tables_with_events(tmp_path)
+    _split_rows(10).to_parquet(tables["splits"], index=False)
+    import_defeatbeta(tmp_path, tables=tables)
+    stores = [*tmp_path.glob("prices*.parquet"), *tmp_path.glob("prices/*"), *tmp_path.glob("events/*")]
+    before = {file: file.read_bytes() for file in stores}
+
+    prices = pd.read_parquet(tables["prices"])
+    prices.assign(close=prices["close"] / 2).to_parquet(tables["prices"], index=False)
+    splits.to_parquet(tables["splits"], index=False)
+    if imported:
+        import_defeatbeta(tmp_path, tables=tables)
+        return
+    with pytest.raises(DumpSourceError, match="10 are held"):
+        import_defeatbeta(tmp_path, tables=tables)
+    assert {file: file.read_bytes() for file in before} == before
+
+
+def test_the_statements_of_a_listing_are_one_generation(tmp_path, monkeypatch) -> None:
+    """Killed between two files, an import left the income statement of the
+    new year next to the balance sheet of the year before."""
+    _universe(tmp_path)
+    write, written = pd.DataFrame.to_parquet, []
+
+    def full_disk(self, path, **kwargs):
+        if "provider=defeatbeta" in str(path):
+            written.append(path)
+            if len(written) == 2:
+                raise OSError("No space left on device")
+        return write(self, path, **kwargs)
+
+    table = _statements_table(tmp_path)
+    monkeypatch.setattr(pd.DataFrame, "to_parquet", full_disk)
+    with pytest.raises(OSError, match="No space"):
+        import_defeatbeta_fundamentals(tmp_path, table=table)
+    assert len(written) == 2 and not list(tmp_path.glob("raw/*/*/*.parquet"))
+    import_defeatbeta_fundamentals(tmp_path, table=table)
+    files = [f.stem.split("-") for f in tmp_path.glob("raw/provider=defeatbeta/symbol=AAPL/*.parquet")]
+    assert {kind for kind, *_ in files} == {"income", "balance", "cashflow"}
+    assert len({stamp for *_, stamp in files}) == 1

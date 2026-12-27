@@ -24,8 +24,8 @@ import pandas as pd
 
 from crible.compute.canonical import FIELD_CANDIDATES
 from crible.compute.momentum import momentum_features
-from crible.ingest.price_import import ImportReport, _merge_and_publish, universe_symbols
-from crible.ingest.raw import write_raw_statement
+from crible.ingest.price_import import DumpSourceError, ImportReport, _merge_and_publish, universe_symbols
+from crible.ingest.raw import write_raw_generation
 from crible.price_series import SERIES_WINDOW_DAYS, write_series
 
 log = logging.getLogger("crible.ingest.defeatbeta")
@@ -42,6 +42,9 @@ DB_TABLES = {
 }
 
 EVENTS_DIR = "events"
+# a split does not go away: the table only grows. Bars rebased on a split the
+# table lost are read against the share count from before it
+MIN_SPLITS_SHARE = 0.8
 
 # capital events keep their FULL history (tiny tables — MBs, not GBs);
 # split_factor stays the raw "1398:1000" string, never a lossy float
@@ -108,7 +111,8 @@ def import_defeatbeta(data_dir: Path | str, tables: dict[str, str] | None = None
     the share count from before it halve a company. Every table is read before
     anything is written, and the distillate, whose ``imported_at`` tells the
     nightly job that this import is fresh, is written last. A table that does
-    not come down leaves everything as it was, and is retried the next night.
+    not come down, or splits that come down empty or cut, leave everything as
+    it was, and are retried the next night.
     """
     tables = tables if tables is not None else DB_TABLES
     known = universe_symbols(data_dir)
@@ -137,6 +141,8 @@ def import_defeatbeta(data_dir: Path | str, tables: dict[str, str] | None = None
     finally:
         con.close()
     events = _read_events(tables, known)
+    if "splits" in tables:
+        _check_splits(data_dir, events.get("splits"), known)
 
     now = time.time()
     records: list[dict] = []
@@ -220,27 +226,26 @@ def import_defeatbeta_fundamentals(
         keep = set(sorted(long["symbol"].unique())[:limit])
         long = long[long["symbol"].isin(keep)]
 
+    long = long.assign(statement=long["finance_type"].astype(str).map(_STATEMENT_TYPES))
     written: set[str] = set()
-    for (symbol, finance_type, period_type), part in long.groupby(
-        ["symbol", "finance_type", "period_type"], sort=False
-    ):
-        statement_type = _STATEMENT_TYPES.get(str(finance_type))
-        if statement_type is None:
-            continue
-        wide = (
-            part.pivot_table(index="report_date", columns="item_name", values="item_value", aggfunc="last")
-            .rename(columns=ITEM_TO_YF)
-            .sort_index()
-        )
-        frame = wide.reset_index().rename(columns={"report_date": "period"})
-        frame.columns.name = None
-        write_raw_statement(
+    for symbol, listing in long.dropna(subset=["statement"]).groupby("symbol", sort=False):
+        frames = {}
+        for (statement_type, period_type), part in listing.groupby(["statement", "period_type"], sort=False):
+            wide = (
+                part.pivot_table(
+                    index="report_date", columns="item_name", values="item_value", aggfunc="last"
+                )
+                .rename(columns=ITEM_TO_YF)
+                .sort_index()
+            )
+            frame = wide.reset_index().rename(columns={"report_date": "period"})
+            frame.columns.name = None
+            frames[(str(statement_type), str(period_type))] = frame
+        write_raw_generation(
             data_dir,
             symbol=str(symbol),
             provider="defeatbeta",
-            statement_type=statement_type,
-            freq=str(period_type),
-            frame=frame,
+            frames=frames,
             fetched_at=time.time(),  # per listing: see run_edgar_bulk
             skip_identical=True,
         )
@@ -269,6 +274,17 @@ def _read_events(tables: dict[str, str], known: set[str]) -> dict[str, pd.DataFr
         if len(frame):  # an empty table never replaces the last good one
             events[name] = frame.assign(date=pd.to_datetime(frame["date"]).dt.date, source="defeatbeta")
     return events
+
+
+def _check_splits(data_dir: Path | str, splits: pd.DataFrame | None, known: set[str]) -> None:
+    """Raises when the splits cannot be all of them."""
+    held = 0
+    file = Path(data_dir) / EVENTS_DIR / "defeatbeta-splits.parquet"
+    if file.exists():
+        held = int(pd.read_parquet(file, columns=["symbol"])["symbol"].isin(known).sum())
+    count = 0 if splits is None else len(splits)
+    if not count or count < MIN_SPLITS_SHARE * held:
+        raise DumpSourceError(f"the split table has {count} splits of the universe, {held} are held")
 
 
 def _write_events(data_dir: Path | str, events: dict[str, pd.DataFrame]) -> None:
