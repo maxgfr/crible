@@ -122,6 +122,8 @@ export default function App() {
   const [statusData, setStatusData] = useState<StatusResponse | null>(null);
   const [statusLine, setStatusLine] = useState("");
   const [fieldInfos, setFieldInfos] = useState<FieldInfo[]>([]);
+  // a retry starts over what each part read on its own: remounted, it reads again
+  const [reloads, setReloads] = useState(0);
   const [exporting, setExporting] = useState(false);
   // a truncated export says so next to the button (never a silent partial file)
   const [exportNote, setExportNote] = useState<string | null>(null);
@@ -218,6 +220,8 @@ export default function App() {
     setRunning(true);
     await restart().catch(() => {}); // the screen itself reports what fails
     loadFields();
+    loadStatus();
+    setReloads((n) => n + 1);
     await runScreen(...lastScreen.current);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [runScreen]);
@@ -250,6 +254,17 @@ export default function App() {
     [ranQuery, sort, mainOnly],
   );
 
+  const loadStatus = () => {
+    status()
+      .then((s) => {
+        setStatusData(s);
+        const universe = s.universe ?? "?";
+        const snapshot = s.snapshot ? "snapshot ✓" : "no snapshot yet";
+        setStatusLine(`universe ${universe} · ${snapshot}`);
+      })
+      .catch(() => setStatusLine(STATIC_MODE ? "status unavailable" : "api unreachable"));
+  };
+
   const loadFields = () => {
     fields()
       .then((fs) => setFieldInfos(fs.filter((f) => !isHiddenField(f.name))))
@@ -259,14 +274,7 @@ export default function App() {
   useEffect(() => {
     runScreen(route.q ?? DEFAULT_QUERY, route.sort ?? DEFAULT_SORT, 1);
     loadFields();
-    status()
-      .then((s) => {
-        setStatusData(s);
-        const universe = s.universe ?? "?";
-        const snapshot = s.snapshot ? "snapshot ✓" : "no snapshot yet";
-        setStatusLine(`universe ${universe} · ${snapshot}`);
-      })
-      .catch(() => setStatusLine("api unreachable"));
+    loadStatus();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -390,7 +398,7 @@ export default function App() {
         <ThemeToggle pref={themePref} onPref={setThemePref} />
       </header>
 
-      {STATIC_MODE && <CoverageBanner />}
+      {STATIC_MODE && <CoverageBanner key={reloads} />}
 
       {route.view === "screener" && (
         <>
@@ -412,6 +420,7 @@ export default function App() {
           />
           <div className="toolbar">
             <PresetsMenu
+              key={reloads}
               currentQuery={query}
               activeDsl={ranQuery}
               mainOnly={mainOnly}

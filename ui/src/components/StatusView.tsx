@@ -7,7 +7,7 @@
 // NOT in the UI: sources are an operator concern, docs/DATA-SOURCES.md.)
 
 import { useEffect, useState } from "react";
-import { status, type StatusResponse } from "../data";
+import { STATIC_MODE, status, type StatusResponse } from "../data";
 import type { ThemePref } from "../theme";
 import { AppearanceSection } from "./AppearanceSection";
 
@@ -90,7 +90,9 @@ export function StatusView({ pref, onPref }: Props) {
       <h2>Status</h2>
       {failed ? (
         <div className="error-banner" role="alert">
-          API unreachable — is the api service running on :8000?
+          {STATIC_MODE
+            ? "The status file could not be downloaded — it is tried again every 30 seconds."
+            : "API unreachable — is the api service running on :8000?"}
         </div>
       ) : !data ? (
         <Skeleton />
