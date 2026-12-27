@@ -34,7 +34,7 @@ from crible.compute.extras import compute_extras
 from crible.compute.momentum import FEATURE_COLUMNS as MOMENTUM_COLUMNS
 from crible.compute.momentum import bars_features
 from crible.compute.ranks import attach_ranks
-from crible.compute.receipts import NOT_A_RECEIPT, in_receipts, load_receipts
+from crible.compute.receipts import NOT_A_RECEIPT, SAME, in_receipts, load_receipts
 from crible.compute.share_counts import is_split, load_share_census, settle_share_counts
 from crible.compute.ttm import TTM_COLUMNS, select_ttm, ttm_ratios
 from crible.compute.ratios import RATIO_DENYLIST, compute_ratios, price_dependent_ratio_columns
@@ -818,6 +818,20 @@ def is_fractional_receipt(symbol: str, name: str | None = None) -> bool:
     return _BDR.fullmatch(symbol) is not None or bool(name and re.search(r"\bCDR\b", name))
 
 
+def _unpriceable(
+    symbol: str,
+    names: dict[str, str],
+    quote_currency: str | None,
+    reporting: str | None,
+    countries: dict[str, str],
+) -> bool:
+    """No price of this line can be set against its statements: a fraction of a
+    share, or a quote abroad with the statements' currency unknown."""
+    return is_fractional_receipt(symbol, names.get(symbol)) or (
+        not reporting and foreign_quote(quote_currency, countries.get(symbol))
+    )
+
+
 US_EXCHANGES = ("NYSE", "NASDAQ", "AMEX")
 
 
@@ -885,20 +899,6 @@ def _audited_currency(per_provider: dict[str, dict[tuple[str, str], pd.DataFrame
     return None
 
 
-# overlapping audited/scraped cells further apart than this, consistently,
-# are two currencies (or units), not a restatement
-CURRENCY_CONFLICT_FACTOR = 2.0
-
-
-def _currency_conflict(
-    scraped: dict[tuple[str, str], pd.DataFrame],
-    audited: dict[tuple[str, str], pd.DataFrame],
-    audited_currency: str | None,
-) -> bool:
-    """True when the scraped and audited statements are not in one currency:
-    both declare theirs and they differ, or — raw written before currencies
-    were recorded — the overlapping values sit wholesale apart (median
-    ratio beyond 2× across at least three cells)."""
 def _of_one_currency(
     per_provider: dict[str, dict[tuple[str, str], pd.DataFrame]],
 ) -> dict[str, dict[tuple[str, str], pd.DataFrame]]:
@@ -935,6 +935,20 @@ def _without_segment_totals(
     return per_provider | {"edgar": trimmed}
 
 
+# overlapping audited/scraped cells further apart than this, consistently,
+# are two currencies (or units), not a restatement
+CURRENCY_CONFLICT_FACTOR = 2.0
+
+
+def _currency_conflict(
+    scraped: dict[tuple[str, str], pd.DataFrame],
+    audited: dict[tuple[str, str], pd.DataFrame],
+    audited_currency: str | None,
+) -> bool:
+    """True when the scraped and audited statements are not in one currency:
+    both declare theirs and they differ, or — raw written before currencies
+    were recorded — the overlapping values sit wholesale apart (median
+    ratio beyond 2× across at least three cells)."""
     scraped_currency = _reporting_currency(scraped)
     if scraped_currency and audited_currency:
         return scraped_currency != audited_currency
@@ -1112,6 +1126,7 @@ def build_symbol_rows(
             )
             for audited_provider in AUDITED_PRECEDENCE
         }
+        per_provider = _of_one_currency(_without_segment_totals(per_provider))
         audited = merge_audited(*per_provider.values())
         if not scraped and not audited:
             continue
@@ -1126,7 +1141,6 @@ def build_symbol_rows(
             )
             scraped = {key: frame for key, frame in scraped.items() if key[0] == "prices"}
         quote = quotes.get(symbol)
-        per_provider = _of_one_currency(_without_segment_totals(per_provider))
         quote_currency = _crawled_quote_currency(scraped) or quote_currencies.get(symbol)
         if ("prices", "daily") in scraped:
             bars = dollar_bars(scraped[("prices", "daily")], symbol, at_home)
@@ -1134,8 +1148,9 @@ def build_symbol_rows(
         reporting = audited_currency or _reporting_currency(scraped) or statement_currencies.get(symbol)
         lent = None if reporting else (borrowed or {}).get(symbol)
         reporting = reporting or lent
-        unpriced = not reporting and foreign_quote(quote_currency, countries.get(symbol))
+        unpriced = _unpriceable(symbol, names, quote_currency, reporting, countries)
         record.update(
+            unpriced=unpriced,
             quote_currency=quote_currency,
             reporting_currency=reporting,
             borrowed_currency=lent,
@@ -1155,7 +1170,7 @@ def build_symbol_rows(
             currency=(quote_currency, reporting, rates),
             splits=splits.get(symbol),
             preferred=preferred,
-            unpriced=unpriced or is_fractional_receipt(symbol, names.get(symbol)),
+            unpriced=unpriced,
             receipts=per_company,
             receipt_close=receipt_close,
             share_census=counted,
@@ -1191,6 +1206,7 @@ REFERENCE_COLUMNS = [
     "home_close",
     "census_count",
     "census_close",
+    "unpriced",
 ]
 # absent from the bases written before they existed: read as « not preferred »,
 # « its own currency », « no receipt » and « no American price », so that only the
@@ -1203,6 +1219,7 @@ OPTIONAL_REFERENCE_COLUMNS = {
     "home_close",
     "census_count",
     "census_close",
+    "unpriced",
 }
 # rates move every day: a row is rebuilt once the price factor it was built
 # with is this far from today's (rebuilding every cross-currency row nightly
@@ -1240,8 +1257,8 @@ def _reference_record(
         "factor": None,
         "preferred": bool(preferred),
         "borrowed_currency": None,
+        "unpriced": None,
         "receipts": receipts,
-        # what an incomplete census is read with: no reason to build again alone
         "receipt_close": receipt_close,
         "home_close": home_close,
         "census_count": share_census[0] if share_census else None,
@@ -1301,6 +1318,7 @@ def _stale_reference(
     receipts = load_receipts(data_dir)
     share_census = load_share_census(data_dir, rates)
     at_home = home_closes(data_dir)
+    countries, names = _issuers(data_dir, "country"), _issuers(data_dir, "name")
     stale: set[str] = set()
     for symbol in symbols:
         was = stored.get(symbol)
@@ -1322,6 +1340,15 @@ def _stale_reference(
                 was.get("census_count") or 0.0,
                 (share_census.of(symbol, was) or (0.0, 0.0))[0],
                 CENSUS_REBUILD_TOLERANCE,
+            )
+            # past what the line's own price is compared with it at: with a fresh
+            # price of its own, the row is built again anyway
+            or _moved(was.get("receipt_close") or 0.0, receipts.of(symbol, was)[1] or 0.0, SAME[1] - 1)
+            or (
+                symbol in countries
+                and was.get("unpriced") is not None
+                and bool(was["unpriced"])
+                != _unpriceable(symbol, names, was["quote_currency"], was["reporting_currency"], countries)
             )
             # a missing price (NaN) moves nothing
             or _moved(was.get("home_close") or 0.0, at_home.get(symbol, float("nan")))
