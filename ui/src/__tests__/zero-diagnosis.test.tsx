@@ -31,6 +31,7 @@ test("toDsl round-trips comparisons, IN lists, NOT and nesting", () => {
     "piotroski_f >= 7",
     "country IN ('FR', 'DE')",
     "NOT (region = 'us')",
+    "top10k = false AND primary_listing != true",
     "piotroski_f >= 7 AND (altman_z > 2.99 OR beneish_m < -1.78)",
   ]) {
     expect(toDsl(parse(q))).toBe(q);

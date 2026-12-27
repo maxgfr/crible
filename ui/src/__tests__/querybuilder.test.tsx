@@ -104,6 +104,15 @@ describe("query-dsl serializer", () => {
     }
   });
 
+  it("asks a true/false field for true or false", () => {
+    const types: FieldTypes = new Map([["top10k", "boolean"]]);
+    const cond = (value: string) =>
+      buildDsl({ kind: "group", op: "AND", items: [{ kind: "cond", field: "top10k", op: "=", value }] }, types);
+    expect(cond("true")).toBe("top10k = true");
+    expect(cond("1")).toBe("");
+    expect(operatorsFor("boolean")).toEqual(["=", "!="]);
+  });
+
   it("constrains operators by field type", () => {
     expect(operatorsFor("number")).toContain(">=");
     expect(operatorsFor("string")).toEqual(["=", "!=", "IN"]);

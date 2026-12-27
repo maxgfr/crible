@@ -55,14 +55,14 @@ export interface Comparison {
   type: "comparison";
   field: string;
   op: string;
-  value: number | string;
+  value: number | string | boolean;
   position: number;
 }
 
 export interface InList {
   type: "in";
   field: string;
-  values: (number | string)[];
+  values: (number | string | boolean)[];
   position: number;
 }
 
@@ -222,12 +222,11 @@ class Parser {
     return this.parseComparison();
   }
 
-  parseValue(): number | string {
+  parseValue(): number | string | boolean {
     const token = this.take();
     if (token.kind === "NUMBER") return Number(token.value);
     if (token.kind === "FIELD" && ["true", "false"].includes(token.value.toLowerCase())) {
-      // boolean columns (top10k, primary_listing) compare against 1/0
-      return token.value.toLowerCase() === "true" ? 1 : 0;
+      return token.value.toLowerCase() === "true";
     }
     if (token.kind === "STRING") {
       const raw = token.value.slice(1, -1);

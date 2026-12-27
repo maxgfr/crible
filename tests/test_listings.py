@@ -219,6 +219,8 @@ def test_every_reader_has_all_listings_unless_asked(screened) -> None:
         return len(answer.text.splitlines()) - 1
 
     assert (api(), api(listings="all"), api(listings="main")) == (3, 3, 1)
+    kinds = {f["name"]: f["type"] for f in client.get("/api/fields").json()}
+    assert (kinds["main_listing"], kinds["piotroski_f"], kinds["name"]) == ("boolean", "number", "string")
     assert (csv(), csv(listings="main")) == (3, 1)
     assert client.post("/api/screen", json={"query": query, "listings": "main"}).json()["listings"] == "main"
     assert client.post("/api/screen", json={"query": query, "listings": "x"}).status_code == 422

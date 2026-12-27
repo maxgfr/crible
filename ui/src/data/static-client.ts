@@ -150,7 +150,7 @@ export function createStaticClient(options: StaticClientOptions = {}): DataClien
   const describe = async () =>
     (await schema()).map((f) => ({
       name: f.name,
-      type: f.kind === "string" ? ("string" as const) : ("number" as const),
+      type: f.kind === "string" || f.kind === "boolean" ? f.kind : ("number" as const),
     }));
 
   const whitelist = async (): Promise<Set<string>> => new Set((await schema()).map((f) => f.name));

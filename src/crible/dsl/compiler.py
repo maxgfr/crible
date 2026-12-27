@@ -65,18 +65,29 @@ _KIND_HINTS = {
 }
 
 
-def _check_value(field: str, value: float | str, kind: str | None, position: int) -> None:
+def _check_value(field: str, value: float | str | bool, kind: str | None, position: int) -> None:
     """A literal of the wrong type is a DslError (422) — DuckDB would raise a
-    ConversionException (500) or silently cast."""
+    ConversionException (500) or silently cast. A true/false field also takes
+    1 and 0."""
     if kind not in _KIND_HINTS:
         return
-    expects_text = kind == "string"
-    if isinstance(value, str) == expects_text:
+    if isinstance(value, bool):
+        fits = kind == "boolean"
+    elif isinstance(value, str):
+        fits = kind == "string"
+    else:
+        fits = kind == "number" or (kind == "boolean" and value in (0, 1))
+    if fits:
         return
     noun, example = _KIND_HINTS[kind]
     raise DslError(
         f"{field!r} is {noun} at position {position}", position=position, hint=example.format(field=field)
     )
+
+
+def _param(value: float | str | bool) -> float | str:
+    """True and false are 1 and 0 to every reader of the dataset."""
+    return float(value) if isinstance(value, bool) else value
 
 
 def compile_query(
@@ -90,13 +101,13 @@ def compile_query(
         if isinstance(node, Comparison):
             field = _check_field(node.field, whitelist, node.position)
             _check_value(field, node.value, types.get(field), node.position)
-            params.append(node.value)
+            params.append(_param(node.value))
             return f'"{field}" {OPERATORS[node.op]} ?'
         if isinstance(node, InList):
             field = _check_field(node.field, whitelist, node.position)
             for value in node.values:
                 _check_value(field, value, types.get(field), node.position)
-            params.extend(node.values)
+            params.extend(_param(value) for value in node.values)
             placeholders = ", ".join("?" for _ in node.values)
             return f'"{field}" IN ({placeholders})'
         if isinstance(node, Not):

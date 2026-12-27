@@ -100,10 +100,15 @@ const KIND_HINTS: Record<string, [string, string]> = {
 };
 
 /** A literal of the wrong type is a DslError — DuckDB would raise a
- * ConversionException or silently cast. */
-function checkValue(field: string, value: number | string, kind: string | undefined, position: number): void {
+ * ConversionException or silently cast. A true/false field also takes 1 and 0. */
+function checkValue(
+  field: string,
+  value: number | string | boolean,
+  kind: string | undefined,
+  position: number,
+): void {
   if (kind === undefined || !(kind in KIND_HINTS)) return;
-  if ((typeof value === "string") === (kind === "string")) return;
+  if (typeof value === kind || (kind === "boolean" && (value === 0 || value === 1))) return;
   const [noun, example] = KIND_HINTS[kind];
   throw new DslError(
     `${pyRepr(field)} is ${noun} at position ${position}`,
@@ -111,6 +116,10 @@ function checkValue(field: string, value: number | string, kind: string | undefi
     example.replace("{field}", field),
   );
 }
+
+/** True and false are 1 and 0 to every reader of the dataset. */
+const param = (value: number | string | boolean): number | string =>
+  typeof value === "boolean" ? Number(value) : value;
 
 /** `types` (field → kind) turns on literal type checking. */
 export function compileQuery(
@@ -125,13 +134,13 @@ export function compileQuery(
       case "comparison": {
         const field = checkField(node.field, whitelist, node.position);
         checkValue(field, node.value, types[field], node.position);
-        params.push(node.value);
+        params.push(param(node.value));
         return `"${field}" ${OPERATORS[node.op]} ?`;
       }
       case "in": {
         const field = checkField(node.field, whitelist, node.position);
         for (const value of node.values) checkValue(field, value, types[field], node.position);
-        params.push(...node.values);
+        params.push(...node.values.map(param));
         const placeholders = node.values.map(() => "?").join(", ");
         return `"${field}" IN (${placeholders})`;
       }

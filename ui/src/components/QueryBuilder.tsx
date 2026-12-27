@@ -74,7 +74,8 @@ function ConditionRow({
   onRemove: () => void;
 }) {
   const type = types.get(cond.field) ?? "number";
-  const enumValues = cond.op !== "IN" ? ENUM_VALUES[cond.field] : undefined;
+  const enumValues =
+    type === "boolean" ? ["true", "false"] : cond.op !== "IN" ? ENUM_VALUES[cond.field] : undefined;
 
   const pickField = (field: string) => {
     const nextType = types.get(field) ?? "number";

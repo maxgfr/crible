@@ -16,6 +16,7 @@ import pandas as pd
 
 from crible import config
 from crible.compute.snapshot import SNAPSHOT_NAME
+from crible.dsl.compiler import field_kind
 from crible.dsl.parser import DslError
 from crible import store
 from crible.store import field_types_from_relation, screen_with_total
@@ -148,7 +149,7 @@ class Runtime:
         return [
             {
                 "name": name,
-                "type": "string" if "VARCHAR" in str(col_type).upper() else "number",
+                "type": kind if (kind := field_kind(col_type)) in ("string", "boolean") else "number",
             }
             for name, col_type, *_ in described
         ]

@@ -4,8 +4,9 @@
 
 import { type AstNode, MAX_DEPTH, parse, quote } from "./parser";
 
-function literal(value: number | string): string {
+function literal(value: number | string | boolean): string {
   if (typeof value === "string") return quote(value);
+  if (typeof value === "boolean") return String(value);
   // ±Infinity (a literal past the double range, 1e400) has no spelling in the
   // grammar: any exponent that overflows parses back to it
   if (!Number.isFinite(value)) return value > 0 ? "1e999" : "-1e999";

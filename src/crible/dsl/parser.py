@@ -168,13 +168,12 @@ class _Parser:
             return node
         return self.parse_comparison()
 
-    def parse_value(self) -> float | str:
+    def parse_value(self) -> float | str | bool:
         token = self.take()
         if token.kind == "NUMBER":
             return float(token.value)
         if token.kind == "FIELD" and token.value.lower() in ("true", "false"):
-            # boolean columns (top10k, primary_listing) compare against 1/0
-            return 1.0 if token.value.lower() == "true" else 0.0
+            return token.value.lower() == "true"
         if token.kind == "STRING":
             raw = token.value[1:-1]
             return raw.replace("\\'", "'").replace('\\"', '"').replace("\\\\", "\\")
