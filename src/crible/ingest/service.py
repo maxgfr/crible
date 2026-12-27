@@ -294,7 +294,8 @@ def _top10k_stats(con: duckdb.DuckDBPyConnection, data_dir, inventory=None) -> d
     fresh: set[str] = set()
     latest = Path(data_dir) / "prices-latest.parquet"
     if latest.exists():
-        quotes = pd.read_parquet(latest, columns=["symbol", "price_asof"])
+        quotes = pd.read_parquet(latest, columns=["symbol", "close", "price_asof"])
+        quotes = quotes[quotes["close"].notna()]
         dumped = set(quotes["symbol"])
         cutoff = (date.today() - timedelta(days=7)).isoformat()
         fresh = set(quotes.loc[quotes["price_asof"].astype(str) >= cutoff, "symbol"])

@@ -266,3 +266,76 @@ def test_a_census_from_before_the_cap_currency_still_loads(tmp_path) -> None:
     path = tmp_path / "caps" / "tradingview.parquet"
     pd.read_parquet(path).drop(columns="cap_currency").to_parquet(path, index=False)
     assert load_census(tmp_path)["currency"].tolist() == ["EUR"]
+
+
+def test_a_stored_quote_in_another_currency_goes_with_the_next_scan(tmp_path) -> None:
+    """The Toronto close of SRVTF was stored as dollars before the currencies
+    were compared: refusing the next one is not enough."""
+    from crible.ingest.price_import import _merge_and_publish
+
+    symbols = ["SRVTF", "OTCF", "DUMP", "BACK"]
+    pd.DataFrame(
+        {"symbol": symbols, "isin": [f"CA{i}" for i in range(4)], "country": "CA", "currency": "USD"}
+    ).to_parquet(tmp_path / "universe.parquet", index=False)
+    stored = pd.DataFrame(
+        {
+            "symbol": symbols,
+            "close": 1.9,
+            "price_asof": "2026-01-02",
+            "source": ["tradingview", "tradingview", "stooq", "tradingview"],
+            "imported_at": 1.0,
+        }
+    )
+    momentum = pd.DataFrame(
+        {
+            "symbol": ["OTCF"],
+            "close": 1.3,
+            "price_asof": "2025-12-30",
+            "return_6m": 0.4,
+            "source": "defeatbeta",
+            "imported_at": 1.0,
+        }
+    )
+    _merge_and_publish(tmp_path, stored)
+    _merge_and_publish(tmp_path, momentum)
+
+    def scan(country):
+        return [
+            _row(country, "TSXV", s, close=1.9, currency="CAD", cap=1e7, isin=f"CA{i}")
+            for i, s in enumerate(symbols)
+        ]
+
+    # every quote of the scan is refused
+    import_tradingview(tmp_path, countries=("canada",), fetch=scan, jitter=(0, 0))
+    left = load_prices_latest(tmp_path).set_index("symbol")
+    assert sorted(left.index) == ["DUMP", "OTCF"]
+    assert left.loc["DUMP", "close"] == 1.9  # another provider's
+    assert pd.isna(left.loc["OTCF", "close"]) and left.loc["OTCF", "return_6m"] == 0.4
+
+    # a line that also has a quote in its own currency keeps that one
+    def both(country):
+        dollars = _row("america", "OTC", "BACK", close=1.4, currency="USD", cap=1e7, isin="CA3")
+        return [dollars] if country == "america" else scan(country)
+
+    import_tradingview(tmp_path, countries=("america", "canada"), fetch=both, jitter=(0, 0))
+    assert load_prices_latest(tmp_path).set_index("symbol").loc["BACK", "close"] == 1.4
+
+
+def test_a_line_left_without_a_quote_is_one_to_price(tmp_path) -> None:
+    """Its momentum alone kept it out of the price top-up."""
+    from crible.ingest.prices import price_gap_symbols
+    from crible.ingest.raw import write_raw_statement
+
+    write_raw_statement(
+        tmp_path,
+        symbol="OTCF",
+        provider="yfinance",
+        statement_type="income",
+        freq="annual",
+        frame=pd.DataFrame({"period": ["2025-12-31"], "TotalRevenue": [1.0]}),
+        fetched_at=1.0,
+    )
+    pd.DataFrame({"symbol": ["OTCF"], "close": [None], "return_6m": [0.4]}).astype(
+        {"close": "float64"}
+    ).to_parquet(tmp_path / "prices-latest.parquet")
+    assert price_gap_symbols(tmp_path) == ["OTCF"]

@@ -91,6 +91,56 @@ def test_a_receipt_split_since_its_price_is_left_alone() -> None:
     price the row has."""
     hermes = _shares(1048.0, float("nan"))
     assert in_receipts(hermes, 5206.0, parity=5.1) is hermes
+    # its count is one of after the split, its price still one of before: five
+    # times the company's value
+    assert in_receipts(_shares(5206.0, 5206.0), 5206.0, parity=5.1) is None
+
+
+def test_a_receipt_the_census_does_not_size_is_not_priced(tmp_path) -> None:
+    """Shell's universe line has a British ISIN and no « ADR » in its name:
+    only the census says it is a receipt, and it must be heard without a cap."""
+    _company(tmp_path, "SHEL")
+    _listings(tmp_path, [SHELL])
+    _census(
+        tmp_path,
+        [("SHEL", "dr", "US7802593050", 50.0, None), ("BP", "dr", "US0556221044", 40.0, 100_000.0)],
+    )
+    assert load_receipts(tmp_path).counts == {"SHEL": UNKNOWN}
+    assert pd.isna(_latest(snap.publish_incremental(tmp_path), "SHEL")["market_cap"])
+
+
+def test_a_share_under_the_isin_of_its_receipt_survives_a_failed_scan(tmp_path) -> None:
+    """Built again on a night without the US, the share lost the receipt's
+    price that tells it apart, and was divided by the ratio."""
+    _rates(tmp_path, {"USD": 1.25})
+    _company(tmp_path, "SHARE.F", close=20.0)
+    _listings(tmp_path, [("SHARE.F", "Shell plc", "US7802593050", "GB", "EUR")])
+    _census(tmp_path, [("SHEL", "dr", "US7802593050", 50.0, 250.0)])
+    assert _latest(snap.publish_incremental(tmp_path), "SHARE.F")["market_cap"] == pytest.approx(250.0)
+    _census(tmp_path, [("KO", "stock", "US1912161007", 70.0, 300_000.0)])
+    write_raw_statement(
+        tmp_path,
+        symbol="SHARE.F",
+        provider="yfinance",
+        statement_type="prices",
+        freq="daily",
+        frame=pd.DataFrame({"Date": ["2026-03-04"], "Close": [20.8]}),
+        fetched_at=time.time(),
+    )
+    again = _latest(snap.publish_incremental(tmp_path), "SHARE.F")
+    assert again["market_cap"] == pytest.approx(260.0)
+
+
+def test_a_census_from_before_the_types_only_has_shares(tmp_path) -> None:
+    """MercadoLibre, a US ISIN run from Uruguay, is in it: it is no receipt."""
+    _company(tmp_path, "MELI")
+    _listings(tmp_path, [("MELI", "MercadoLibre, Inc.", "US58733R1023", "UY", "USD")])
+    _census(tmp_path, [("MELI", "stock", "US58733R1023", 50.0, 500.0)])
+    path = tmp_path / "caps" / "tradingview.parquet"
+    pd.read_parquet(path).drop(columns="type").to_parquet(path)
+    receipts = load_receipts(tmp_path)
+    assert receipts.counts == {} and not receipts.complete
+    assert _latest(snap.publish_incremental(tmp_path), "MELI")["market_cap"] == pytest.approx(500.0)
 
 
 def test_the_census_tells_receipts_from_shares(tmp_path) -> None:
@@ -120,7 +170,7 @@ def test_the_census_tells_receipts_from_shares(tmp_path) -> None:
     _census(tmp_path, census[1:])
     without = load_receipts(tmp_path)
     assert not without.complete
-    assert without.count("SHEL", stored=2800.0) == 2800.0
+    assert without.of("SHEL", {"receipts": 2800.0, "receipt_close": 100.0}) == (2800.0, 100.0)
 
 
 def test_a_receipt_prices_the_company_in_receipts(tmp_path, rebuilt) -> None:  # noqa: F811

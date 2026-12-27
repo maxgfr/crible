@@ -628,3 +628,70 @@ def test_the_cap_of_a_receipt_the_census_does_not_have_is_not_carried_over() -> 
     # the scan of the US failed: its absence says nothing
     kept = build_cap_table(universe, None, None, previous, RATES, NOW).set_index("symbol")
     assert kept.loc["TELDY", "cap_eur"] == 3.2e10
+
+
+def _refresh_inputs(data_dir, *, engine: int, cap_currency: bool) -> None:
+    """What a night starts from: yesterday's snapshot and today's census."""
+    import json
+
+    symbols = ["VZ.SN", "AIR.PA", "TELDY"]
+    (data_dir / "snapshot").mkdir(exist_ok=True)
+    (data_dir / "caps").mkdir(exist_ok=True)
+    pd.DataFrame(
+        {
+            "symbol": symbols,
+            "period": "2025-12-31",
+            "market_cap": [2e14, 1e11, 7e10],
+            "currency": ["USD", "EUR", "USD"],
+            "price_asof": "2026-12-24",
+        }
+    ).to_parquet(data_dir / "snapshot" / "snapshot.parquet")
+    (data_dir / "snapshot" / "base-schema.json").write_text(json.dumps({"engine_schema_version": engine}))
+    census = pd.DataFrame(
+        {
+            "symbol": ["VZ.SN", "VZ"],
+            "isin": "US92343V1044",
+            "market_cap": [2e14, None],
+            "currency": "USD",
+            "volume": 1.0,
+            "country": ["chile", "america"],
+            "asof": pd.Timestamp(NOW, unit="s").date().isoformat(),
+        }
+    )
+    if cap_currency:
+        census["cap_currency"] = ["CLP", "USD"]
+    census.to_parquet(data_dir / "caps" / "tradingview.parquet")
+
+
+def _caps_of_the_night(data_dir) -> pd.Series:
+    from crible.universe_caps import build_cap_table, load_census, snapshot_caps
+
+    universe = _uni(
+        [
+            {"symbol": "VZ"},
+            {"symbol": "VZ.SN", "isin": "US92343V1044"},
+            {"symbol": "AIR.PA", "country": "FR"},
+            {"symbol": "TELDY", "isin": "US87939N1028", "country": "DE"},
+        ]
+    )
+    table = build_cap_table(universe, load_census(data_dir), snapshot_caps(data_dir), None, RATES, NOW)
+    return table.set_index("symbol")["cap_eur"]
+
+
+def test_a_cap_in_pesos_is_gone_from_the_first_corrected_night(tmp_path) -> None:
+    """The universe is written before the snapshot is computed again: the
+    snapshot of the night before sized Verizon at 174 trillion, and the census
+    of before had no currency for the cap."""
+    for cap_currency in (True, False):
+        _refresh_inputs(tmp_path, engine=25, cap_currency=cap_currency)
+        caps = _caps_of_the_night(tmp_path)
+        assert pd.isna(caps["VZ.SN"]), cap_currency
+        # and so is the receipt the census does not have, counted in shares
+        assert pd.isna(caps["TELDY"]), cap_currency
+        assert caps["AIR.PA"] == 1e11
+
+
+def test_a_cap_the_corrected_engine_computed_is_kept(tmp_path) -> None:
+    _refresh_inputs(tmp_path, engine=27, cap_currency=True)
+    caps = _caps_of_the_night(tmp_path)
+    assert caps["VZ.SN"] > 0 and caps["TELDY"] > 0

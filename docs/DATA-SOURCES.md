@@ -207,7 +207,8 @@ cross-listings; ~40 country slugs probed live, ~100k listings total).
   sized in (`cap_currency`), which is not the one of the close in Santiago, Buenos
   Aires (pesos over dollars) or London (pounds over pence); the ECB rates neither
   peso, so those caps stay empty. A close in another currency than its listing's
-  is not kept as a quote. The scan of the US also takes the depositary receipts
+  is not kept as a quote, and takes away the one an earlier scan stored. The scan
+  of the US also takes the depositary receipts
   (`type` = `dr`): their cap over their close is the company counted in receipts,
   the only trace of a receipt's ratio in the data (see INDICATORS.md). Its `subtype` (common / preferred) is
   what tells a preferred share whose symbol says nothing (`METAM`, `LANDP`):

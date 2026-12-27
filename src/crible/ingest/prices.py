@@ -162,7 +162,8 @@ def price_gap_symbols(data_dir: Path | str, limit: int | None = None, inventory=
     dumped: set[str] = set()
     latest = Path(data_dir) / "prices-latest.parquet"
     if latest.exists():
-        dumped = set(pd.read_parquet(latest, columns=["symbol"])["symbol"])
+        quotes = pd.read_parquet(latest, columns=["symbol", "close"])
+        dumped = set(quotes.loc[quotes["close"].notna(), "symbol"])
 
     gaps = sorted(with_fundamentals - with_raw_prices - dumped)
 

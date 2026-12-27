@@ -932,9 +932,9 @@ def build_symbol_rows(
             raise ComputeStopped(symbol)
         # a country whose scan failed is missing from the census: what the rows
         # were built with still holds
-        known = (reference or {}).get(symbol, {}).get("preferred")
-        preferred = is_preferred(symbol) or bool(typed_preferred.get(symbol, known))
-        per_company = receipts.count(symbol, (reference or {}).get(symbol, {}).get("receipts"))
+        was = (reference or {}).get(symbol) or {}
+        preferred = is_preferred(symbol) or bool(typed_preferred.get(symbol, was.get("preferred")))
+        per_company, receipt_close = receipts.of(symbol, was)
         record = _reference_record(
             listing_currency=quote_currencies.get(symbol),
             statement_currency=statement_currencies.get(symbol),
@@ -942,6 +942,8 @@ def build_symbol_rows(
             derivative=symbol in derivatives,
             preferred=preferred,
             receipts=per_company,
+            receipt_close=receipt_close,
+            home_close=at_home.get(symbol),
         )
         if reference is not None:
             reference[symbol] = record
@@ -1008,7 +1010,7 @@ def build_symbol_rows(
             preferred=preferred,
             unpriced=unpriced or is_fractional_receipt(symbol, names.get(symbol)),
             receipts=per_company,
-            receipt_close=receipts.closes.get(symbol),
+            receipt_close=receipt_close,
         )
         if not part.empty:
             parts.append(part)
@@ -1035,11 +1037,13 @@ REFERENCE_COLUMNS = [
     "preferred",
     "borrowed_currency",
     "receipts",
+    "receipt_close",
+    "home_close",
 ]
 # absent from the bases written before they existed: read as « not preferred »,
-# « its own currency » and « no receipt », so that only the shares they concern
-# are rebuilt
-OPTIONAL_REFERENCE_COLUMNS = {"preferred", "borrowed_currency", "receipts"}
+# « its own currency », « no receipt » and « no American price », so that only the
+# shares they concern are rebuilt
+OPTIONAL_REFERENCE_COLUMNS = {"preferred", "borrowed_currency", "receipts", "receipt_close", "home_close"}
 # rates move every day: a row is rebuilt once the price factor it was built
 # with is this far from today's (rebuilding every cross-currency row nightly
 # would cost a tenth of a full build for a fraction of a percent)
@@ -1058,6 +1062,8 @@ def _reference_record(
     derivative: bool,
     preferred: bool,
     receipts: float,
+    receipt_close: float | None,
+    home_close: float | None,
 ) -> dict:
     """The reference inputs of one symbol; the currencies actually used and
     the resulting price factor are filled in once its frames are read."""
@@ -1072,12 +1078,15 @@ def _reference_record(
         "preferred": bool(preferred),
         "borrowed_currency": None,
         "receipts": receipts,
+        # what an incomplete census is read with: no reason to build again alone
+        "receipt_close": receipt_close,
+        "home_close": home_close,
     }
 
 
-def _receipts_moved(before: float, now: float) -> bool:
-    """A buyback moves the count a little every day: past the tolerance of the
-    rates only, or when a receipt becomes one, or known."""
+def _moved(before: float, now: float) -> bool:
+    """A count moves a little every day with the buybacks, a price more: past
+    the tolerance of the rates only, or from or to nothing."""
     return abs(now - before) > FX_REBUILD_TOLERANCE * abs(before)
 
 
@@ -1125,6 +1134,7 @@ def _stale_reference(
     derivatives = derivative_listings(_universe_symbols(data_dir) | census)
     typed_preferred = _census_preferred(data_dir)
     receipts = load_receipts(data_dir)
+    at_home = home_closes(data_dir)
     stale: set[str] = set()
     for symbol in symbols:
         was = stored.get(symbol)
@@ -1141,9 +1151,9 @@ def _stale_reference(
                 symbol in typed_preferred
                 and bool(was.get("preferred")) != (typed_preferred[symbol] or is_preferred(symbol))
             )
-            or _receipts_moved(
-                was.get("receipts") or NOT_A_RECEIPT, receipts.count(symbol, was.get("receipts"))
-            )
+            or _moved(was.get("receipts") or NOT_A_RECEIPT, receipts.of(symbol, was)[0])
+            # a missing price (NaN) moves nothing
+            or _moved(was.get("home_close") or 0.0, at_home.get(symbol, float("nan")))
         ):
             stale.add(symbol)
             continue

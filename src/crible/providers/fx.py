@@ -123,11 +123,11 @@ def home_closes(data_dir: Path | str) -> dict[str, float]:
     from crible.ingest.price_import import load_prices_latest
 
     try:
-        listings = pd.read_parquet(
-            Path(data_dir) / "universe.parquet", columns=["symbol", "isin", "currency"]
-        )
-    except (OSError, ValueError, KeyError):
+        listings = pd.read_parquet(Path(data_dir) / "universe.parquet")
+    except (OSError, ValueError):
         return {}
+    # without the ISINs no American listing is known, and no bar is kept
+    listings = listings.reindex(columns=["symbol", "isin", "currency"])
     listings = listings[listings["currency"] == "USD"]
     symbols = listings["symbol"].astype(str)
     abroad = listings[symbols.str.endswith(SANTIAGO)]

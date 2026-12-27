@@ -185,7 +185,7 @@ def latest_import_age_days(data_dir: Path | str, source: str | None = None) -> f
         if not stamps:
             return None
         return (time.time() - max(stamps)) / 86400.0
-    rows = table[~table["source"].isin(QUOTE_ONLY_SOURCES)]
+    rows = table[table["source"].notna() & ~table["source"].isin(QUOTE_ONLY_SOURCES)]
     if rows.empty:
         return None
     return (time.time() - float(rows["imported_at"].max())) / 86400.0
@@ -198,16 +198,21 @@ def universe_symbols(data_dir: Path | str) -> set[str]:
     return set(pd.read_parquet(path, columns=["symbol"])["symbol"])
 
 
-def _merge_and_publish(data_dir: Path | str, fresh: pd.DataFrame) -> None:
+def _merge_and_publish(data_dir: Path | str, fresh: pd.DataFrame, misquoted: set[str] | None = None) -> None:
     """Column-aware merge per symbol, atomic temp-then-rename.
 
     Quote part: newest ``price_asof`` wins (any source). Momentum part:
     newest ``momentum_asof`` wins among rows that CARRY features — a
     quote-only row (all-NaN features) can never win it, so a tradingview
     close never erases a dump's return_6m; the provenance columns keep the
-    features honestly dated instead of imputed."""
+    features honestly dated instead of imputed. ``misquoted``: the symbols
+    TradingView only quotes in another currency than their listing's; the quote
+    kept from it before that was checked goes, another source's stays."""
     fresh = _stamp_momentum_provenance(fresh.copy())
     current = load_prices_latest(data_dir)
+    wrong = current["symbol"].isin(misquoted or set()) & (current["source"] == "tradingview")
+    current = current.assign(**{column: current[column].mask(wrong) for column in QUOTE_COLUMNS})
+    current = current[~wrong | current[FEATURE_COLUMNS].notna().any(axis=1)]
     combined = pd.concat([current, fresh], ignore_index=True)
     # a same-date tie goes to the higher-priority source (a dump's end-of-day
     # bar over a TradingView snapshot), then to the newer import — stable sort

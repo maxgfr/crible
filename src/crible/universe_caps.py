@@ -83,6 +83,9 @@ def load_census(data_dir: Path | str) -> pd.DataFrame | None:
         # the currency of the close is another one in Santiago, Buenos Aires
         # and London; a census older than the column only has that one
         table["currency"] = table["cap_currency"].fillna(table["currency"])
+    else:
+        in_pesos = table["symbol"].astype(str).str.endswith(tuple(UNRATED_VENUES))
+        table["market_cap"] = table["market_cap"].mask(in_pesos)
     table = table[["symbol", "isin", "market_cap", "currency", "volume", "country", "asof"]]
     return (
         table.sort_values("market_cap", na_position="first")
@@ -132,25 +135,42 @@ def snapshot_caps(data_dir: Path | str) -> pd.DataFrame | None:
     table = table[table["market_cap"].notna()]
     if not len(table):
         return None
+    table["snap_corrected"] = _engine_version(data_dir) >= CORRECTED_ENGINE
     latest = (
         table.sort_values("period")
         .drop_duplicates("symbol", keep="last")
         .rename(columns={"market_cap": "snap_cap", "currency": "snap_currency", "price_asof": "snap_asof"})
     )
-    return latest[["symbol", "snap_cap", "snap_currency", "snap_asof"]].reset_index(drop=True)
+    return latest[["symbol", "snap_cap", "snap_currency", "snap_asof", "snap_corrected"]].reset_index(
+        drop=True
+    )
+
+
+# the engine that reads Santiago in dollars and counts receipts in receipts
+CORRECTED_ENGINE = 27
+
+
+def _engine_version(data_dir: Path | str) -> int:
+    """The engine that computed the published snapshot, 0 when nothing says:
+    the universe is written before the night's compute, from the snapshot of
+    the one before."""
+    from crible.compute.snapshot import _cached_schema_version
+
+    version = _cached_schema_version(data_dir)
+    return version if isinstance(version, int) else 0
 
 
 # venues sized in a currency the ECB publishes no rate for
 UNRATED_VENUES = {".SN": "CLP", ".BA": "ARS"}
 
 
-def _misread_carryover(caps: pd.DataFrame, rates: dict[str, float]) -> pd.Series:
-    """Previous caps that were never right, so that the last known figure is
-    not one to keep: pesos read as dollars, since no rate ever converted them
-    (IBM in Santiago ranked fifth in the world at 256 trillion euros), and an
-    American receipt the census does not have, sized by the snapshot at the
-    price of a receipt times a count of shares. Without rates (offline) or
-    without the US in the census, nothing is said."""
+def _misread(caps: pd.DataFrame, rates: dict[str, float]) -> pd.Series:
+    """The listings whose previous caps were never right, carried over or from
+    a snapshot older than ``CORRECTED_ENGINE``: pesos read as dollars, since no
+    rate ever converted them (IBM in Santiago ranked fifth in the world at 256
+    trillion euros), and an American receipt the census does not have, sized by
+    the snapshot at the price of a receipt times a count of shares. Without
+    rates (offline) or without the US in the census, nothing is said."""
     venue = caps["symbol"].astype(str).str.extract(r"(\.[A-Z]+)$", expand=False).map(UNRATED_VENUES)
     pesos = venue.notna() & ~venue.isin(set(rates)) & bool(rates)
     receipt = caps["isin"].astype("string").str.startswith("US").fillna(False) & (
@@ -195,6 +215,8 @@ def build_cap_table(
         caps = caps.merge(snapcaps, on="symbol", how="left")
     else:
         caps = caps.assign(snap_cap=float("nan"), snap_currency=None, snap_asof=None)
+    if "snap_corrected" not in caps.columns:
+        caps["snap_corrected"] = True
     if previous is not None:
         prev = previous.rename(
             columns={
@@ -207,7 +229,9 @@ def build_cap_table(
         caps = caps.merge(prev, on="symbol", how="left")
     else:
         caps = caps.assign(prev_cap_eur=float("nan"), prev_asof=None, prev_source=None, prev_top10k=None)
-    caps["prev_cap_eur"] = caps["prev_cap_eur"].mask(_misread_carryover(caps, rates))
+    misread = _misread(caps, rates)
+    caps["prev_cap_eur"] = caps["prev_cap_eur"].mask(misread)
+    caps["snap_cap"] = caps["snap_cap"].mask(misread & caps["snap_corrected"].eq(False))
 
     cap_eur, cap_asof, cap_source = [], [], []
     for row in caps.itertuples():

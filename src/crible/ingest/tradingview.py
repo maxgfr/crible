@@ -453,7 +453,9 @@ def import_tradingview(
 
     quotes = table[table["symbol"].notna() & table["close"].notna()]
     quotes = quotes[pd.to_numeric(quotes["close"], errors="coerce") > 0]
-    quotes = quotes[_in_listing_currency(quotes, data_dir)]
+    readable = _in_listing_currency(quotes, data_dir)
+    misquoted = set(quotes.loc[~readable, "symbol"]) - set(quotes.loc[readable, "symbol"])
+    quotes = quotes[readable]
     # several venues can map onto one universe symbol (BMV+BIVA → .MX):
     # keep the largest-cap row, deterministically
     quotes = quotes.sort_values(["market_cap_basic", "tv_symbol"], na_position="first").drop_duplicates(
@@ -468,8 +470,8 @@ def import_tradingview(
             "imported_at": now,
         }
     )
-    if len(fresh):
-        _merge_and_publish(data_dir, fresh.reset_index(drop=True))
+    if len(fresh) or misquoted:
+        _merge_and_publish(data_dir, fresh.reset_index(drop=True), misquoted)
 
     matched = int(table["symbol"].notna().sum())
     report = TradingViewReport(

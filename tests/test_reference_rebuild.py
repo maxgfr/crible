@@ -514,3 +514,29 @@ def test_a_santiago_line_in_dollars_is_not_priced_in_pesos(tmp_path) -> None:
     assert pd.isna(_latest(snapshot, "XOM.SN")["market_cap"])
     assert load_symbol_series(tmp_path, "VZ.SN")["close"].tolist() == [47.0, 48.0]
     assert load_symbol_series(tmp_path, "CHILE.SN")["close"].tolist() == [47.0, 48.0, 46394.0]
+
+
+def test_a_santiago_line_is_priced_once_its_american_price_is_known(tmp_path, rebuilt) -> None:
+    for symbol in ("VZ", "VZ.SN"):
+        _company(tmp_path, symbol)
+    pd.DataFrame(
+        {"symbol": ["VZ", "VZ.SN"], "isin": "US92343V1044", "currency": "USD"},
+    ).to_parquet(tmp_path / "universe.parquet")
+    assert pd.isna(_latest(snap.publish_incremental(tmp_path), "VZ.SN")["market_cap"])
+    rebuilt.clear()
+    _quotes(tmp_path, {"VZ": 48.06})
+    assert _latest(snap.publish_incremental(tmp_path), "VZ.SN")["market_cap"] == pytest.approx(500.0)
+    assert rebuilt == [["VZ", "VZ.SN"]]
+    # no American price tonight: what was built with one still holds
+    (tmp_path / "prices-latest.parquet").unlink()
+    snapshot = snap.publish_incremental(tmp_path)
+    assert snapshot is None or _latest(snapshot, "VZ.SN")["market_cap"] == pytest.approx(500.0)
+
+
+def test_a_universe_without_isins_keeps_no_santiago_bar(tmp_path) -> None:
+    from crible.providers.fx import dollar_bars, home_closes
+
+    pd.DataFrame({"symbol": ["VZ", "VZ.SN"], "currency": "USD"}).to_parquet(tmp_path / "universe.parquet")
+    _quotes(tmp_path, {"VZ": 48.06})
+    bars = pd.DataFrame({"Close": [48.0, 46394.0]})
+    assert dollar_bars(bars, "VZ.SN", home_closes(tmp_path)).empty

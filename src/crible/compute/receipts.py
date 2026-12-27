@@ -51,10 +51,12 @@ class ReceiptCensus:
     closes: dict[str, float]
     complete: bool
 
-    def count(self, symbol: str, stored: float | None = None) -> float:
-        if not self.complete and stored is not None:
-            return stored
-        return self.counts.get(symbol, NOT_A_RECEIPT)
+    def of(self, symbol: str, stored: dict | None = None) -> tuple[float, float | None]:
+        """(count, the receipt's price), together: those of the ``stored``
+        record of the symbol's rows when this census cannot tell."""
+        if not self.complete and stored and stored.get("receipts") is not None:
+            return stored["receipts"], stored.get("receipt_close")
+        return self.counts.get(symbol, NOT_A_RECEIPT), self.closes.get(symbol)
 
 
 def american_receipts(universe: pd.DataFrame) -> pd.Series:
@@ -74,15 +76,17 @@ def load_receipts(data_dir: Path | str) -> ReceiptCensus:
         )
     except (OSError, ValueError, KeyError):  # nothing says what a receipt is
         return ReceiptCensus({}, {}, complete=False)
+    columns = ["symbol", "isin", "market_cap", "close", "country", "type"]
     try:
-        census = pd.read_parquet(
-            Path(data_dir) / "caps" / "tradingview.parquet",
-            columns=["symbol", "isin", "market_cap", "close", "country", "type"],
-        )
-    except (OSError, ValueError, KeyError):  # none, or older than the type column
-        census = pd.DataFrame(columns=["symbol", "isin", "market_cap", "close", "country", "type"])
+        census = pd.read_parquet(Path(data_dir) / "caps" / "tradingview.parquet")
+    except (OSError, ValueError):
+        census = pd.DataFrame(columns=columns)
+    if "type" not in census.columns:
+        census = census.assign(type="stock")  # the only one scanned before the column
+    census = census.reindex(columns=columns)
     census = census[census["country"] == "america"]
-    receipts = census[(census["type"] == "dr") & (census["market_cap"] > 0) & (census["close"] > 0)]
+    typed = census[census["type"] == "dr"]
+    receipts = typed[(typed["market_cap"] > 0) & (typed["close"] > 0)]
     receipts = receipts.assign(count=receipts["market_cap"] / receipts["close"])
     shares = census[census["type"] == "stock"]
 
@@ -100,7 +104,11 @@ def load_receipts(data_dir: Path | str) -> ReceiptCensus:
     count = own.where(~shared, isins.map(by_isin["count"]).astype(float))
     close_of = receipts.dropna(subset=["symbol"]).drop_duplicates("symbol").set_index("symbol")["close"]
     close = symbols.map(close_of).where(~shared, isins.map(by_isin["close"])).astype(float)
-    count = count.mask(count.isna() & american_receipts(universe) & ~typed_share, UNKNOWN)
+    # said to be one by the census (with or without a figure), or by the universe
+    # itself. Under another ISIN than an American one, the share trades too
+    us_isins = typed["isin"].dropna()[lambda s: s.astype(str).str.startswith("US")]
+    said = (listed & symbols.isin(typed["symbol"].dropna())) | isins.isin(us_isins)
+    count = count.mask(count.isna() & (said | american_receipts(universe)) & ~typed_share, UNKNOWN)
     known = count.notna()
     return ReceiptCensus(
         counts=dict(zip(symbols[known], count[known], strict=True)),
@@ -150,7 +158,7 @@ def in_receipts(
         return None
     if parity is not None and not _same(parity):
         company = float(price_shares(canonical).iloc[-1]) * split / receipts
-        return canonical if _same(company) or _same(company * parity) else None
+        return canonical if _same(company * parity) else None
     last = canonical.iloc[-1]
     held = {field: float(last[field]) * split / receipts for field in SHARE_FIELDS if last[field] > 0}
     ratios = {field: whole_ratio(ratio) for field, ratio in held.items()}
