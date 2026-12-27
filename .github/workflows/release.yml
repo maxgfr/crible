@@ -9,6 +9,10 @@
 # Every green push to main also publishes `main` + `sha-<short>` + `latest`
 # (job docker-main), so the image is always current. When that push cuts a
 # release, the docker job owns `latest` (the bumped commit) instead.
+# A release is cut only from the commit whose ci run started this workflow,
+# while it is the head of main (scripts/release-eligible.sh), and `main` and
+# `latest` never go back to an older commit (scripts/docker-tag-forward.sh):
+# ci runs do not end in the order of their commits.
 # Only GITHUB_TOKEN is used: the zero-key contract extends to CI.
 # Out of scope: the rolling `data-latest` release (data channel, ADR-0006) —
 # it is not a semver tag, semantic-release never touches it.
@@ -34,10 +38,13 @@ on:
 permissions:
   contents: write
   packages: write
+  actions: read # a release started by hand asks whether ci passed
 
-# queue releases, never cancel one mid-flight
+# queue releases, never cancel one mid-flight, nor one that waits (by default a
+# newer run takes the place of the pending one, and ends its release)
 concurrency:
   group: release
+  queue: max
 
 jobs:
   version:
@@ -56,8 +63,17 @@ jobs:
           ref: main
           # semantic-release walks the history since the last v* tag
           fetch-depth: 0
+      # semantic-release itself stops when main moved after this checkout
+      - name: Only the tested head of main is released
+        id: gate
+        if: ${{ inputs.dry_run != true }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TESTED_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: bash scripts/release-eligible.sh "$TESTED_SHA" >> "$GITHUB_OUTPUT"
       - name: Semantic release — bump, tag, GitHub Release
         id: psr
+        if: ${{ inputs.dry_run == true || steps.gate.outputs.eligible == 'true' }}
         uses: python-semantic-release/python-semantic-release@b700dbeb1f431a0fcc30a79f3f0869407fe07278 # v10.7.0
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
@@ -104,6 +120,7 @@ jobs:
         with:
           # build the bumped commit, not the pre-release SHA
           ref: ${{ needs.version.outputs.tag }}
+          fetch-depth: 0 # the order of the commits decides on `latest`
       # semantic-release adds its own version commit after github.sha: the
       # image must say it was built from the TAGGED commit it actually holds
       - id: rev
@@ -115,6 +132,13 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Tags that may move to this release
+        id: moving
+        env:
+          IMAGE: ghcr.io/${{ github.repository }}
+        run: |
+          latest="$(bash scripts/docker-tag-forward.sh "$IMAGE:latest" HEAD)"
+          echo "latest=$latest" >> "$GITHUB_OUTPUT"
       - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
@@ -124,7 +148,7 @@ jobs:
           cache-to: type=gha,mode=max
           tags: |
             ghcr.io/${{ github.repository }}:${{ needs.version.outputs.tag }}
-            ghcr.io/${{ github.repository }}:latest
+            ${{ steps.moving.outputs.latest }}
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.description=Self-hosted fundamental stock screener
@@ -144,6 +168,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.workflow_run.head_sha }}
+          fetch-depth: 0 # the order of the commits decides on the moving tags
       - id: sha
         run: echo "short=$(git rev-parse --short=7 HEAD)" >> "$GITHUB_OUTPUT"
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
@@ -153,6 +178,18 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Tags that may move to this commit
+        id: moving
+        env:
+          IMAGE: ghcr.io/${{ github.repository }}
+          RELEASED: ${{ needs.version.outputs.released }}
+        run: |
+          main="$(bash scripts/docker-tag-forward.sh "$IMAGE:main" HEAD)"
+          latest=""
+          if [ "$RELEASED" != "true" ]; then
+            latest="$(bash scripts/docker-tag-forward.sh "$IMAGE:latest" HEAD)"
+          fi
+          { echo "main=$main"; echo "latest=$latest"; } >> "$GITHUB_OUTPUT"
       - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
@@ -161,9 +198,9 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
           tags: |
-            ghcr.io/${{ github.repository }}:main
             ghcr.io/${{ github.repository }}:sha-${{ steps.sha.outputs.short }}
-            ${{ needs.version.outputs.released != 'true' && format('ghcr.io/{0}:latest', github.repository) || '' }}
+            ${{ steps.moving.outputs.main }}
+            ${{ steps.moving.outputs.latest }}
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.description=Self-hosted fundamental stock screener

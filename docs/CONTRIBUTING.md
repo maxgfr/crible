@@ -78,7 +78,8 @@ patch, `docs`/`ci`/`chore`/`refactor`/`test` → no release (while the project i
 bumps `pyproject.toml` + `crible.__version__` (`chore(release): vX.Y.Z` commit),
 tags, publishes a GitHub Release with generated notes and pushes the multi-arch
 image to `ghcr.io/maxgfr/crible` (`:vX.Y.Z` + `:latest`). Nothing to do by hand —
-your commit type IS the release decision.
+your commit type IS the release decision. Only the head of `main` is released, once
+its own `ci` run is green, and `:latest` / `:main` never go back to an older commit.
 
 `docs/CHANGELOG.md` stays hand-written (narrative), and the rolling `data-latest`
 release is the separate data channel — semantic-release never touches either.
