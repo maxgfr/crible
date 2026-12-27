@@ -194,14 +194,23 @@ def gross_margin(canonical: pd.DataFrame) -> pd.Series:
 END_SHARES_MAX_FACTOR = 2.0
 
 
+# set on the canonical frame when the cap census says that the period-end count is
+# the company's, however far the average is (compute/share_counts.py): the class A
+# shares that earn the profit of Symbotic are a fifth of them all. Never published
+END_COUNTS = "_end_counts"
+
+
 def price_shares(canonical: pd.DataFrame) -> pd.Series:
     """The share count a price multiplies: period-end shares, falling back to
     the weighted average when the provider has no period-end count — or one
-    in another unit than the average (more than 2× apart)."""
+    in another unit than the average (more than 2× apart), unless the census
+    settled it (``END_COUNTS``)."""
     average_shares = canonical["shares_outstanding"]
     if "shares_outstanding_end" not in canonical.columns:
         return average_shares
     end = canonical["shares_outstanding_end"]
+    if END_COUNTS in canonical.columns:
+        return end.fillna(average_shares)
     ratio = end / average_shares
     plausible = ratio.isna() | ratio.between(1 / END_SHARES_MAX_FACTOR, END_SHARES_MAX_FACTOR)
     return end.where(plausible).fillna(average_shares)

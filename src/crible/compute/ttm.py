@@ -130,16 +130,20 @@ def select_ttm(
     return flows
 
 
-def ttm_ratios(ttm: dict[str, float], market_cap: float) -> dict[str, float]:
+def ttm_ratios(
+    ttm: dict[str, float], market_cap: float, earning_cap: float | None = None
+) -> dict[str, float]:
     """The curated price ratios over the TTM flows (latest row only; the
     price is never back-dated). No reflection re-run — three ratios, spelled
-    out, negative-earnings P/E undefined like everywhere else."""
+    out, negative-earnings P/E undefined like everywhere else. ``earning_cap``:
+    the market value of the shares the net income is that of, when they are not
+    all of them."""
     out = {col: float("nan") for col in TTM_RATIOS}
     if pd.isna(market_cap) or market_cap <= 0 or not ttm:
         return out
     net_income = ttm.get("ttm_net_income", float("nan"))
     if pd.notna(net_income) and net_income > 0:
-        out["price_to_earnings_ttm"] = market_cap / net_income
+        out["price_to_earnings_ttm"] = (market_cap if earning_cap is None else earning_cap) / net_income
     revenue = ttm.get("ttm_revenue", float("nan"))
     if pd.notna(revenue) and revenue > 0:
         out["price_to_sales_ttm"] = market_cap / revenue

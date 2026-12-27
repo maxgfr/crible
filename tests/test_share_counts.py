@@ -67,16 +67,71 @@ def test_a_count_in_another_unit() -> None:
     # Nutanix, in thousands; Repay's in thousandths
     assert _settled(None, 268691.0, 1.0, (1.0,), (2.7259e8, 50.28), 50.28) == pytest.approx(2.68691e8)
     assert _settled(None, 8.55583e10, 1.0, (1.0,), (9.5004e7, 3.67), 3.67) == pytest.approx(8.55583e7)
-    # Denso: the average in thousands, the period end in shares
-    settled = settle_share_counts(_counts(2.69194e9, 2.723e6), 1.0, (1.0,), (2.107e9, 2083.0), 2083.0)
-    assert settled is not None
-    assert settled[0].iloc[-1].tolist() == [2.69194e9, 2.69194e9]
     # Berkshire's B line, counted in A shares by Yahoo, in every year
     berkshire = settle_share_counts(
         _counts(1438223.0, 1438223.0), 1.0, (1.0,), (2.1185e9, 551.0), 551.0, class_ratio=1500.0
     )
     assert berkshire is not None
     assert (berkshire[0] == 1438223.0 * 1500).all(axis=None)
+
+
+def _history(ends: list[float], averages: list[float], profit: float = 27.572e6) -> pd.DataFrame:
+    """The latest row of a company with these counts, at 34.07 dollars."""
+    years = [f"{2025 - len(ends) + 1 + i}-12-31" for i in range(len(ends))]
+    flat = {"TotalRevenue": [1e9] * len(ends), "NetIncome": [profit] * len(ends)}
+    counts = {"BasicAverageShares": averages, "OrdinarySharesNumber": ends}
+    frames = {
+        ("income", "annual"): pd.DataFrame({"period": years, **flat, **counts}),
+        ("prices", "daily"): pd.DataFrame({"Date": ["2026-03-02"], "Close": [34.07]}),
+    }
+    quarters = {"period": ["2025-03-31", "2025-06-30", "2025-09-30", "2025-12-31"]}
+    for statement, item in (
+        ("income", "NetIncome"),
+        ("income", "TotalRevenue"),
+        ("cashflow", "OperatingCashFlow"),
+    ):
+        frames.setdefault((statement, "quarterly"), pd.DataFrame(quarters))[item] = profit / 4
+    return snap.build_symbol_snapshot(
+        "X", frames, computed_at=1.0, currency=("USD", "USD", None), share_census=(605.7e6, 34.07)
+    )
+
+
+def test_the_average_count_divides_the_earnings_whatever_the_price_multiplies() -> None:
+    """Symbotic: 125 million shares of class A earn the profit it reports, and the
+    company is worth 605 million shares. Its P/E is the one of its earnings per
+    share, 154, and not 748."""
+    row = _history([590.9e6, 605.0e6], [108.7e6, 124.694e6]).iloc[-1]
+    assert row["market_cap"] == pytest.approx(605.0e6 * 34.07)
+    assert row["shares_outstanding"] == 124.694e6
+    assert row["price_to_earnings_ratio"] == pytest.approx(34.07 * 124.694 / 27.572)
+    assert row["price_to_earnings_ttm"] == pytest.approx(row["price_to_earnings_ratio"])
+    assert row["net_share_issuance"] == pytest.approx(605.0 / 590.9 - 1)
+
+
+def test_an_average_in_thousands_is_so_in_every_year() -> None:
+    """Denso: brought to shares in the last year alone, the count had grown by
+    93,050 % and the sales per share of the year before were 2.5 million yen."""
+    rows = _history([2.8799e9, 2.7894e9, 2.69194e9], [2.984e6, 2.889885e6, 2.723092e6])
+    assert rows["shares_outstanding"].tolist() == [2.984e9, 2.889885e9, 2.723092e9]
+    assert rows["shares_outstanding_growth"].iloc[-1] == pytest.approx(2723.092 / 2889.885 - 1)
+
+
+def test_an_average_out_of_both_ends_of_its_year_is_a_misprint() -> None:
+    # Beijing Enterprises: the net income of the year, in the place of its shares
+    rows = _history([1260.2e6, 1258.0e6, 1258.0e6], [1260.2e6, 1258.8e6, 5055.8e6])
+    assert rows["shares_outstanding"].tolist() == [1260.2e6, 1258.8e6, 1258.0e6]
+    # Bridgestone's, twice as large since a split counted twice
+    rows = _history([1369.3e6, 1369.6e6, 1276.6e6], [1369.1e6, 2739.0e6, 2660.6e6])
+    assert rows["shares_outstanding"].tolist() == [1369.1e6, 1369.6e6, 1276.6e6]
+    # new shares at the end of the year: the average is the one of the profit
+    rows = _history([18.2e6, 17.7e6, 48.0e6], [18.2e6, 17.9e6, 17.4e6])
+    assert rows["shares_outstanding"].iloc[-1] == 17.4e6
+
+
+def test_an_average_of_before_a_split_is_brought_to_the_shares_of_after_it() -> None:
+    # Lollands Bank, five for one: Yahoo restated one count of two
+    rows = _history([600e6, 600e6], [120e6, 120e6])
+    assert rows["shares_outstanding"].tolist() == [600e6, 600e6]
 
 
 def test_a_spin_off_makes_no_share() -> None:

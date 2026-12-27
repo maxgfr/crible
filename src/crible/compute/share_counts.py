@@ -30,7 +30,12 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from crible.compute.canonical import END_SHARES_MAX_FACTOR, SHARE_FIELDS, price_shares
+from crible.compute.canonical import (
+    END_COUNTS,
+    END_SHARES_MAX_FACTOR,
+    SHARE_FIELDS,
+    price_shares,
+)
 
 # as far apart as two dates of one count: buybacks, an average over the year
 SAME = math.log(1.25)
@@ -42,6 +47,8 @@ NEAR = math.log(1.5)
 # which moved since
 COUNT_TOLERANCE = 0.035
 PRICE_TOLERANCE = 0.15
+# two counts of one source that are a whole number apart, to this much
+EXACT = 0.002
 # counts this far apart are not those of one company at two dates, nor of its
 # shares of one class
 UNRELATED = math.log(5)
@@ -139,6 +146,27 @@ def _nearer(ratio: float, whole: float) -> bool:
     return 0.5 < math.log(ratio) / math.log(whole) < 1.5
 
 
+def sound_averages(canonical: pd.DataFrame, filed: list[bool]) -> pd.Series:
+    """The average share counts without the errors that the period-end counts
+    show: those in thousands (Denso's, in every year), and those of a year that
+    opens and closes on one count, when the average is plainly out of the two and
+    not in every year. Beijing Enterprises « averaged » 5,056 million shares, its
+    net income, between two ends at 1,258. ``filed``: the years whose average is
+    in a filing, which are left alone; so are the ones of a company whose average
+    is always of something else (one class of two)."""
+    average, end = (canonical[field] for field in SHARE_FIELDS)
+    in_thousands = (end / average).between(THOUSANDS / math.exp(NEAR), THOUSANDS * math.exp(NEAR))
+    if in_thousands.any():
+        reach = THOUSANDS**0.5
+        alike = (average / average[in_thousands].median()).between(1 / reach, reach)
+        average = average.mask(alike, average * THOUSANDS)
+
+    apart = np.log(average / end).abs()
+    steady = np.log(end / end.ffill().shift()).abs() <= SAME
+    of_one_class = (apart <= math.log(END_SHARES_MAX_FACTOR)).any()
+    return average.mask(steady & (apart > NEAR) & ~np.array(filed) & of_one_class)
+
+
 def settle_share_counts(
     canonical: pd.DataFrame,
     split: float,
@@ -184,7 +212,7 @@ def settle_share_counts(
         factor = min((split, *readings), key=lambda ratio: apart(counts[field] * ratio))
         distance = apart(counts[field] * factor)
         if distance <= NEARER * apart(default) and distance <= NEAR:
-            return _counting(canonical, field), factor
+            return _counting(canonical, field, (split, *readings), class_ratio), factor
     for unit in (THOUSANDS, 1 / THOUSANDS, class_ratio):
         for field in fields:
             if unit and apart(counts[field] * split * unit) <= SAME:
@@ -193,26 +221,35 @@ def settle_share_counts(
         for field in fields:
             whole = _whole(company / (counts[field] * split), COUNT_TOLERANCE)
             if whole and _nearer(broken, whole):
-                return _counting(canonical, field), split * whole
+                return _counting(canonical, field, (split, *readings), class_ratio), split * whole
     split_since = (broken or not splits_known) and _whole(company / default, PRICE_TOLERANCE)
     if apart(default) > UNRELATED or (split_since and (not broken or _nearer(broken, split_since))):
         return None
     return canonical, split
 
 
-def _counting(canonical: pd.DataFrame, field: str) -> pd.DataFrame:
-    """``canonical`` whose latest row is priced with ``field``. A count that is
-    twice another is of something else: one price cannot meet both, and the
-    earnings per share take the one the price goes with."""
+def _counting(
+    canonical: pd.DataFrame, field: str, readings: tuple[float, ...], class_ratio: float | None
+) -> pd.DataFrame:
+    """``canonical`` whose latest row is priced with ``field``. The other count is
+    not that one: the average divides the earnings, whatever a price multiplies.
+    It is only brought to the unit of the period end when it is off by one, or by
+    a split."""
     end, average = (canonical[f].iloc[-1] for f in ("shares_outstanding_end", "shares_outstanding"))
     if np.isclose(price_shares(canonical).iloc[-1], canonical[field].iloc[-1]):
         return canonical
-    out = canonical.copy()
     if field == "shares_outstanding":
+        out = canonical.copy()
         out.iloc[-1, out.columns.get_loc("shares_outstanding_end")] = float("nan")
-    elif not 1 / END_SHARES_MAX_FACTOR <= end / average <= END_SHARES_MAX_FACTOR:
-        out.iloc[-1, out.columns.get_loc("shares_outstanding")] = end
-    return out
+        return out
+    if not 1 / END_SHARES_MAX_FACTOR <= end / average <= END_SHARES_MAX_FACTOR:
+        units = [class_ratio or 1.0, *readings, *(1 / reading for reading in readings)]
+        if whole := _whole(end / average, EXACT):
+            units.append(whole)
+        unit = min(units, key=lambda unit: abs(math.log(end / average / unit)))
+        if unit != 1.0 and abs(math.log(end / average / unit)) <= SAME:
+            canonical = _in_unit(canonical, "shares_outstanding", unit)
+    return canonical.assign(**{END_COUNTS: True})
 
 
 def _in_unit(canonical: pd.DataFrame, field: str, unit: float) -> pd.DataFrame:

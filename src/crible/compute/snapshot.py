@@ -22,6 +22,8 @@ import pandas as pd
 from crible.compute.canonical import (
     CANONICAL_FIELDS,
     CORE_FLOWS,
+    END_COUNTS,
+    END_SHARES_MAX_FACTOR,
     FIELD_CANDIDATES,
     OUTFLOW_FIELDS,
     SHARE_FIELDS,
@@ -37,7 +39,7 @@ from crible.compute.momentum import FEATURE_COLUMNS as MOMENTUM_COLUMNS
 from crible.compute.momentum import bars_features
 from crible.compute.ranks import attach_ranks
 from crible.compute.receipts import NOT_A_RECEIPT, SAME, in_receipts, load_receipts
-from crible.compute.share_counts import is_split, load_share_census, settle_share_counts
+from crible.compute.share_counts import is_split, load_share_census, settle_share_counts, sound_averages
 from crible.compute.ttm import TTM_COLUMNS, TTM_RATIOS, select_ttm, ttm_ratios
 from crible.compute.ratios import RATIO_DENYLIST, compute_ratios, price_dependent_ratio_columns
 from crible.compute.scores import all_scores
@@ -236,7 +238,8 @@ def _averages_from_ends(canonical: pd.DataFrame, audited_fields: dict[str, list[
     that was the right one."""
     if canonical.empty:
         return canonical
-    average, end = canonical["shares_outstanding"], canonical["shares_outstanding_end"]
+    filed = ["shares_outstanding" in audited_fields.get(str(p), []) for p in canonical.index]
+    average, end = sound_averages(canonical, filed), canonical["shares_outstanding_end"]
     for period in canonical.index[average.isna() & end.notna()]:
         fields = audited_fields.get(str(period), [])
         if "shares_outstanding_end" in fields:
@@ -524,7 +527,8 @@ def _period_blocks(canonical: pd.DataFrame, price: pd.Series | None) -> pd.DataF
     ratio_growth = yoy_growth(ratios.drop(columns=[c for c in ratios.columns if c in price_cols]))
     ratio_growth.columns = [f"{col}_growth" for col in ratio_growth.columns]
     filler = pd.DataFrame(float("nan"), index=canonical.index, columns=[*MOMENTUM_COLUMNS, *TTM_COLUMNS])
-    return pd.concat([canonical, ratios, growth, ratio_growth, scores, extras, filler], axis=1).copy()
+    published = canonical.drop(columns=END_COUNTS, errors="ignore")
+    return pd.concat([published, ratios, growth, ratio_growth, scores, extras, filler], axis=1).copy()
 
 
 def _overlay_latest(
@@ -548,13 +552,14 @@ def _overlay_latest(
         out.iloc[last, out.columns.get_loc(col)] = features.get(col, float("nan"))
     ttm = select_ttm(audited_frames, frames, price_asof, annual=canonical)
     latest_price = price.iloc[-1] if price is not None else float("nan")
-    latest_shares = price_shares(canonical).iloc[-1]
-    market_cap_latest = (
-        float(latest_price) * float(latest_shares)
-        if pd.notna(latest_price) and pd.notna(latest_shares)
-        else float("nan")
-    )
-    for col, value in {**ttm, **ttm_ratios(ttm, market_cap_latest)}.items():
+    shares = price_shares(canonical)
+    # the profit of a company with two classes is that of the listed one, when its
+    # average counts that class alone, this year and the one before
+    average = canonical["shares_outstanding"]
+    one_class = len(canonical) > 1 and (shares / average).tail(2).gt(END_SHARES_MAX_FACTOR).all()
+    earning = average if one_class else shares
+    ratios = ttm_ratios(ttm, latest_price * shares.iloc[-1], latest_price * earning.iloc[-1])
+    for col, value in {**ttm, **ratios}.items():
         out.iloc[last, out.columns.get_loc(col)] = value
 
 
