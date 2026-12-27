@@ -312,7 +312,9 @@ def test_a_ticker_directory_that_lost_its_currencies_replaces_nothing(tmp_path, 
     from crible.compute.snapshot import load_statement_currencies
     from crible.ingest import service
 
-    served = {}
+    served, whole = {}, _directory
+    entry = {"ticker": "T", "cik_str": 1, "financial_currency": "USD"}
+    one = json.dumps(dict.fromkeys(range(10_000), entry)).encode()
     monkeypatch.setattr(
         "httpx.Client", lambda **_: type("Client", (FakeHttp,), {"close": lambda self: None})(served["body"])
     )
@@ -332,6 +334,11 @@ def test_a_ticker_directory_that_lost_its_currencies_replaces_nothing(tmp_path, 
     for lost in ((10_000, 0), (10_000, 7_999), (7_999, 7_999)):
         told, held = night(*lost)
         assert held == 10_000 and "not the data asked for" in told["last_good"]
+    # ten thousand entries of one ticker are one currency for the compute
+    monkeypatch.setattr(f"{__name__}._directory", lambda *_: one)
+    told, held = night(10_000, 10_000)
+    assert held == 10_000 and "not the data asked for" in told["last_good"]
+    monkeypatch.setattr(f"{__name__}._directory", whole)
     assert night(10_000, 8_000) == ("downloaded", 8_000)
 
 

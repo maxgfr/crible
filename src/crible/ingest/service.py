@@ -620,14 +620,16 @@ def _heal_statement_currencies(data):
     """Mirror the SEC directory with each filer's financial currency (daily):
     the snapshot prices ADRs in the currency of their statements. One without
     the currencies, or with a fraction of them, is no such directory."""
-    from crible.compute.snapshot import STATEMENT_CURRENCIES_FILE, STATEMENT_CURRENCIES_URL
+    from crible.compute.snapshot import (
+        STATEMENT_CURRENCIES_FILE,
+        STATEMENT_CURRENCIES_URL,
+        statement_currencies,
+    )
     from crible.ingest.mirror import fetch_if_stale
     from crible.providers.edgar import is_ticker_directory
 
     def has_currencies(directory) -> bool:
-        return is_ticker_directory(directory) and MIN_CURRENCIES <= sum(
-            bool(str(entry.get("financial_currency") or "").strip()) for entry in directory.values()
-        )
+        return is_ticker_directory(directory) and len(statement_currencies(directory)) >= MIN_CURRENCIES
 
     source, name = STATEMENT_CURRENCIES_FILE
     mirrored = fetch_if_stale(
