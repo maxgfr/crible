@@ -1143,6 +1143,10 @@ an ISIN nor a name stay apart when their total assets differ in the newest year 
 (Heineken and Heineken Holding). In doubt a company is shown twice, never hidden. A listing without a filing follows its ISIN. Share classes
 (`GOOG`, `GOOGL`), preferred shares and receipts are therefore one company with the ordinary share.
 
+**Lines that are no share of it.** A voting right, a note, a Canadian receipt or a unit is quoted
+far from the share, and the company's number of shares times that price is no market value. A line
+four times above or below the others has none, nor any ratio on the price.
+
 **Which one is the main.** In this order:
 
 1. it has a market value;

@@ -37,7 +37,7 @@ from crible.compute.momentum import bars_features
 from crible.compute.ranks import attach_ranks
 from crible.compute.receipts import NOT_A_RECEIPT, SAME, in_receipts, load_receipts
 from crible.compute.share_counts import is_split, load_share_census, settle_share_counts
-from crible.compute.ttm import TTM_COLUMNS, select_ttm, ttm_ratios
+from crible.compute.ttm import TTM_COLUMNS, TTM_RATIOS, select_ttm, ttm_ratios
 from crible.compute.ratios import RATIO_DENYLIST, compute_ratios, price_dependent_ratio_columns
 from crible.compute.scores import all_scores
 from crible.ingest.raw import RawInventory, iter_raw_files
@@ -1440,6 +1440,24 @@ def _stale_reference(
     return stale
 
 
+@functools.lru_cache(maxsize=1)
+def price_columns() -> tuple[str, ...]:
+    """Every column that only a price gives, found by building one company with
+    and without. The momentum is the line's own, whatever it is a line of."""
+    years = pd.Index(["2022", "2023", "2024", "2025"])
+    fields = [*CANONICAL_FIELDS, *SHARE_FIELDS]
+    company = pd.DataFrame({field: 100.0 * (i + 2) for i, field in enumerate(fields)}, index=years)
+    # growing, on the way up: every ratio defined
+    company = company.mul(pd.Series([1.0, 1.1, 1.25, 1.45], index=years), axis=0)
+    price = pd.Series(1.0, index=years)
+    without = _period_blocks(company, None).notna().any()
+    priced = _period_blocks(company, price).notna().any()
+    return (
+        *(column for column in priced.index if priced[column] and not without.get(column, False)),
+        *TTM_RATIOS,
+    )
+
+
 def finalize_snapshot(rows: pd.DataFrame, data_dir: Path | str) -> pd.DataFrame:
     """The cross-sectional stage over ALL symbols' rows: embed the universe,
     mark each company's main listing, add the FX companions, then the
@@ -1449,12 +1467,15 @@ def finalize_snapshot(rows: pd.DataFrame, data_dir: Path | str) -> pd.DataFrame:
         return rows
     # FX companions (*_eur) attach after the universe (needs currency); a no-op
     # when no ECB rates are mirrored, so offline builds are unchanged.
-    from crible.compute.listings import main_listing
+    from crible.compute.listings import main_listing, other_securities
     from crible.compute.mohanram import attach_mohanram
     from crible.providers.fx import attach_fx
 
     listed = attach_universe(rows, data_dir)
     if "company_group" in listed:  # nothing to choose by without the universe
+        priced = listed["symbol"].isin(other_securities(listed, data_dir))
+        columns = [column for column in price_columns() if column in listed]
+        listed.loc[priced, columns] = float("nan")
         listed = listed.assign(main_listing=main_listing(listed, data_dir))
     return attach_mohanram(attach_ranks(attach_fx(listed, data_dir)))
 

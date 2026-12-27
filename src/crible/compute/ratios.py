@@ -315,6 +315,7 @@ def price_dependent_ratio_columns() -> frozenset[str]:
         {field: [i + 2.0, i + 3.0, i + 4.0] for i, field in enumerate(CANONICAL_FIELDS)},
         index=periods,
     )
+    canonical["total_assets"] *= 100.0  # more than any part of it
     price = pd.Series([float("nan"), float("nan"), 5.0], index=periods)
     ratios = compute_ratios(canonical, price)
     return frozenset(ratios.columns[ratios.iloc[:-1].isna().all()])
