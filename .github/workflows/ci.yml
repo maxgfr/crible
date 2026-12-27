@@ -11,7 +11,17 @@ permissions:
 
 jobs:
   python:
+    name: python (${{ matrix.part }})
     runs-on: ubuntu-latest
+    # the two files that run the release scripts take as long as all the others
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: engine
+            select: --ignore=tests/test_publish_release.py --ignore=tests/test_data_download.py
+          - part: release scripts
+            select: tests/test_publish_release.py tests/test_data_download.py
     # NFR-009 zero-key gate: NO provider keys are configured in this job —
     # the entire suite must pass with an empty environment.
     steps:
@@ -20,7 +30,7 @@ jobs:
       - run: uv python install 3.12
       # Fail on a stale lockfile instead of silently rewriting it in CI.
       - run: uv sync --locked
-      - run: uv run pytest -q
+      - run: uv run pytest -q ${{ matrix.select }}
         env:
           # NFR-008 bounds are normative for the reference machine; shared
           # runners get an explicit 3× budget instead of a weakened contract
