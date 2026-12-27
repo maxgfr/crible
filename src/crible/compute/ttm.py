@@ -130,6 +130,9 @@ def select_ttm(
     year, year_end = _last_year(annual)
     if year and (year_end - end).days > LATER_PERIOD_DAYS:
         flows, end = year, year_end
+    elif year and pd.isna(flows[INCOME]) and (end - year_end).days <= LATER_PERIOD_DAYS:
+        # the quarters of that year, which says what they do not
+        flows = flows | {INCOME: year[INCOME]}
     priced = pd.to_datetime(price_asof, errors="coerce") if price_asof else pd.NaT
     if pd.notna(priced) and (priced - end).days > MAX_STALENESS_DAYS:
         return {}

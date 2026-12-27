@@ -19,6 +19,7 @@ def _row(
     price: float = 100.0,
     audited: dict | None = None,
     quarters: list[dict] | None = None,
+    ends: tuple[str, ...] = ("2025-03-31", "2025-06-30", "2025-09-30", "2025-12-31"),
 ) -> pd.Series:
     """The latest year of a company that earned 100 million in each one before."""
     year = {"period": "2025-12-31", "TotalRevenue": 90e9, **income}
@@ -41,11 +42,10 @@ def _row(
         ("prices", "daily"): pd.DataFrame({"Date": ["2026-03-03"], "Close": [price]}),
     }
     if quarters:
-        ends = ["2025-03-31", "2025-06-30", "2025-09-30", "2025-12-31"]
         frames[("income", "quarterly")] = pd.DataFrame(
             [{"period": p, "TotalRevenue": 1e9, **q} for p, q in zip(ends, quarters, strict=True)]
         )
-        frames[("cashflow", "quarterly")] = pd.DataFrame({"period": ends, "OperatingCashFlow": 1e9})
+        frames[("cashflow", "quarterly")] = pd.DataFrame({"period": list(ends), "OperatingCashFlow": 1e9})
     filed = {("income", "annual"): pd.DataFrame([{"period": "2025-12-31", **audited}])} if audited else None
     return build_symbol_snapshot("XYZ", frames, audited_frames=filed).iloc[-1]
 
@@ -172,12 +172,24 @@ def test_the_last_four_quarters_too() -> None:
     row = _row(BOEING, price=248.0, quarters=[quarter] * 4)
     assert row["ttm_net_income"] == 4 * 559 * M
     assert row["price_to_earnings_ttm"] == pytest.approx(248 * 761.7 / (4 * 472))
-    # quarters that do not say, of a company whose year says that it matters
+    # quarters that do not say, and make the year that does
     silent = [{"NetIncome": 559 * M}] * 4
-    assert pd.isna(_row(BOEING, price=248.0, quarters=silent)["price_to_earnings_ttm"])
+    row = _row(BOEING, price=248.0, quarters=silent)
+    assert row["price_to_earnings_ttm"] == pytest.approx(248 * 761.7 / 1889)
+    # or go on after it, of a company to which it matters or not
+    later = {"quarters": silent, "ends": ("2025-06-30", "2025-09-30", "2025-12-31", "2026-03-31")}
+    assert pd.isna(_row(BOEING, price=248.0, **later)["price_to_earnings_ttm"])
     citi = BOEING | {"NetIncomeCommonStockholders": 2190 * M, "BasicEPS": 2.875}
-    row = _row(citi, price=248.0, quarters=silent)
+    row = _row(citi, price=248.0, **later)
     assert row["price_to_earnings_ttm"] == pytest.approx(248 * 761.7 / 2236)
+
+    # Saudi Electricity: the source worked out the fourth quarter, without its EPS
+    said = quarter | {"BasicEPS": None}
+    row = _row(BOEING, price=248.0, **(later | {"quarters": [quarter, quarter, said, quarter]}))
+    assert row["price_to_earnings_ttm"] == pytest.approx(248 * 761.7 / (4 * 472))
+    # one quarter that tells is not enough for the three others
+    row = _row(BOEING, price=248.0, **(later | {"quarters": [said, said, said, quarter]}))
+    assert pd.isna(row["price_to_earnings_ttm"])
 
 
 def test_the_filing_says_it_of_an_american_company() -> None:

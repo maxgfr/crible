@@ -27,6 +27,8 @@ DIVIDENDS = "_common_dividends"
 # those have two decimals
 TOLERANCE = 0.05
 ROUNDING = 0.0051
+# the periods that tell for one without earnings per share
+MIN_TOLD = 2
 # two names of one dividend, and the preferred's against what is taken off the income
 SAME_DIVIDEND = 0.02
 SAME_DEDUCTION = 0.25
@@ -56,6 +58,10 @@ def with_common_stock(canonical: pd.DataFrame, *sources: Frames | None, freq: st
     for own in reported("income", "NetIncomeCommonStockholders"):
         for per_share in reported("income", "BasicEPS"):
             earned = earned.fillna(_told_by(per_share * shares, shares, own, income))
+        # a quarter that Yahoo worked out has no EPS: it is as in the others
+        told = earned.notna()
+        if told.sum() >= MIN_TOLD and (earned == own)[told].all():
+            earned = earned.fillna(own)
     if earned.isna().all():
         return canonical
 
