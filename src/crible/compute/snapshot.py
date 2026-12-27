@@ -41,6 +41,7 @@ from crible.compute.canonical import (
     yoy_growth,
 )
 from crible.compute.extras import compute_extras
+from crible.compute.filing_errors import as_meant
 from crible.compute.momentum import FEATURE_COLUMNS as MOMENTUM_COLUMNS
 from crible.compute.momentum import bars_features
 from crible.compute.ranks import attach_ranks
@@ -1287,7 +1288,8 @@ def build_symbol_rows(
             )
             for audited_provider in AUDITED_PRECEDENCE
         }
-        per_provider = _of_one_currency(_without_segment_totals(per_provider))
+        per_provider = as_meant(_without_segment_totals(per_provider), scraped, splits.get(symbol))
+        per_provider = _of_one_currency(per_provider)
         audited = merge_audited(*per_provider.values())
         if not scraped and not audited:
             continue

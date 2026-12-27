@@ -324,7 +324,8 @@ def test_a_filing_in_another_unit_is_not_taken(tmp_path) -> None:
         )
         return build_symbol_rows(tmp_path, ["X"])["net_income"].tolist()
 
-    assert filed(1, 1e-3, 1) == [47e6 + 1e3, 30e6, 35e6 + 1e3]
+    # most of the year to the digit: the unit is known, and the year is put in it
+    assert filed(1, 1e-3, 1) == [47e6 + 1e3, 30e6 + 1e3, 35e6 + 1e3]
     assert filed(10, 10, 10) == [47e6, 30e6, 35e6]
     # the balance sheet alone says it too
     totals = {"TotalAssets": 831.0, "TotalLiabilitiesNetMinorityInterest": 400.0}
