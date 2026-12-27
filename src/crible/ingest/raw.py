@@ -33,8 +33,8 @@ def _is_open(name: str, stamps: set[str]) -> bool:
 def _locked(directory: Path, wait: bool) -> Iterator[bool]:
     """Hold a symbol directory while a generation is put in place, or while
     what a killed one left is cleaned: its mark alone does not tell the two
-    apart. False when somebody else holds it and it is not waited for. A
-    system without file locks has none, as before."""
+    apart. False when it was not obtained without waiting: a writer has no
+    choice but to go on on a system without file locks, a cleaner has."""
     try:
         handle = _lock(directory, wait=wait)
     except BlockingIOError:
@@ -43,7 +43,7 @@ def _locked(directory: Path, wait: bool) -> Iterator[bool]:
     except OSError:
         handle = None
     try:
-        yield True
+        yield wait or handle is not None
     finally:
         if handle is not None:
             os.close(handle)

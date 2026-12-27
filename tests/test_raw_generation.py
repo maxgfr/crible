@@ -239,3 +239,23 @@ def test_a_generation_that_was_not_completed_is_not_packed(tmp_path, capsys) -> 
         "balance-annual-000000000001000.parquet",
         "income-annual-000000000001000.parquet",
     ]
+
+
+@pytest.mark.parametrize("locks", ["refused", "none"])
+def test_a_prune_that_cannot_lock_cleans_no_unfinished_write(tmp_path, monkeypatch, locks) -> None:
+    """A network disk without locks, or Windows: whose mark it is, nobody can
+    tell there, and the files of a writer at work were deleted."""
+
+    def without(directory, wait=False):
+        if locks == "refused":
+            raise OSError("Operation not supported")
+        return None
+
+    _generation(tmp_path, 1.0, income=_frame(1.0), balance=_frame(1.0))
+    _generation(tmp_path, 2.0, income=_frame(2.0))
+    mark = tmp_path / "raw/provider=yfinance/symbol=A/.open-000000000002000"
+    mark.touch()
+    monkeypatch.setattr("crible.ingest.raw._lock", without)
+    assert prune_raw(tmp_path) == 0 and mark.exists()
+    _generation(tmp_path, 3.0, income=_frame(3.0), balance=_frame(3.0))  # a writer goes on
+    assert len(iter_raw_files(mark.parent)) == 4
