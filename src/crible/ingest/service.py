@@ -287,7 +287,8 @@ def _top10k_stats(con: duckdb.DuckDBPyConnection, data_dir, inventory=None) -> d
     """``coverage_top10k`` — group-level coverage of the top-10k slice (a
     COMPANY counts as covered when any of its listings is served), read where
     a visitor reads it: the latest snapshot row of each listing, whatever its
-    source. Before the first snapshot, the raw layer (statement_served_symbols)
+    source: a price in the raw layer or in a dump that no row shows is not one
+    he sees. Before the first snapshot, the raw layer (statement_served_symbols)
     and the price distillate answer. Empty dict while the slice doesn't exist
     yet."""
     from datetime import date, timedelta
@@ -321,18 +322,17 @@ def _top10k_stats(con: duckdb.DuckDBPyConnection, data_dir, inventory=None) -> d
     inventory = inventory if inventory is not None else RawInventory.scan(data_dir)
     fundamentals = statement_served_symbols(data_dir, inventory=inventory)
     audited = statement_served_symbols(data_dir, exclude=("yfinance", "defeatbeta"), inventory=inventory)
-    raw_priced = inventory.priced_symbols()
-    dumped: set[str] = set()
+    priced = inventory.priced_symbols()
     fresh: set[str] = set()
     cutoff = (date.today() - timedelta(days=7)).isoformat()
+    rows = _latest_rows(data_dir)
     latest = Path(data_dir) / "prices-latest.parquet"
-    if latest.exists():
+    if rows is None and latest.exists():
         quotes = pd.read_parquet(latest, columns=["symbol", "close", "price_asof"])
         quotes = quotes[quotes["close"].notna()]
-        dumped = set(quotes["symbol"])
+        priced |= set(quotes["symbol"])
         fresh = set(quotes.loc[quotes["price_asof"].astype(str) >= cutoff, "symbol"])
 
-    rows = _latest_rows(data_dir)
     if rows is not None:
         # a raw file is no figure yet: a quarterly balance sheet alone gives
         # the company no row, or an empty one
@@ -340,10 +340,10 @@ def _top10k_stats(con: duckdb.DuckDBPyConnection, data_dir, inventory=None) -> d
         if figures:
             fundamentals = set(rows.index[rows[figures].notna().any(axis=1)])
             audited &= fundamentals
-        if "price_asof" in rows.columns:  # the crawled bars are in no distillate
-            asof = rows["price_asof"].dropna().astype(str)
-            dumped |= set(asof.index)
-            fresh |= set(asof.index[asof >= cutoff])
+        asof = (
+            rows["price_asof"].dropna().astype(str) if "price_asof" in rows.columns else pd.Series(dtype=str)
+        )
+        priced, fresh = set(asof.index), set(asof.index[asof >= cutoff])
 
     crawled = 0
     if "crawl_tasks" in tables:
@@ -361,7 +361,7 @@ def _top10k_stats(con: duckdb.DuckDBPyConnection, data_dir, inventory=None) -> d
         "listings": int(len(members)),
         "fundamentals_covered": covered_groups(fundamentals),
         "audited_covered": covered_groups(audited),
-        "priced": covered_groups(raw_priced | dumped),
+        "priced": covered_groups(priced),
         "price_fresh_7d": covered_groups(fresh),
         "crawled_listings": int(crawled),
         "unranked_mega_large": int(members.loc[members["cap_rank_global"].isna(), "company_group"].nunique()),
