@@ -200,8 +200,8 @@ class UniverseSourceError(RuntimeError):
     """The universe source (FinanceDatabase) failed or produced an unusable frame."""
 
 
-# FinanceDatabase grows and loses a few listings: 97,236 of the 97,236 rows
-# held came back on 2026-12-27
+# FinanceDatabase wins and loses a few listings: 97,053 came back for the 97,236
+# held on 2026-12-27
 MIN_UNIVERSE_SHARE = 0.8
 
 

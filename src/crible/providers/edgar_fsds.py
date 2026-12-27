@@ -32,10 +32,10 @@ from crible.providers.edgar import (
 
 log = logging.getLogger("crible.providers.edgar_fsds")
 
-# the columns without which a member says nothing: an older quarter has no
-# `segments`, and one without `filed` still has its figures
+# the columns without which no figure is read: an older quarter has no
+# `segments`, and one without `filed` or `period` still has its figures
 _MEMBERS = {
-    "sub.txt": {"adsh", "cik", "form", "period", "fp"},
+    "sub.txt": {"adsh", "cik", "form", "fp"},
     "num.txt": {"adsh", "tag", "ddate", "qtrs", "uom", "value"},
 }
 
