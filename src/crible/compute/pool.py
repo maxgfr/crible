@@ -25,10 +25,12 @@ STOP_POLL_SECONDS = 1.0
 _stop = None  # in a worker: the event its parent sets to stop the build
 
 
-def _start(stop, level: int, log_format: str) -> None:
+def _start(stop, level: int, formatter: logging.Formatter | None) -> None:
     global _stop
     _stop = stop
-    logging.basicConfig(level=level, format=log_format)
+    handler = logging.StreamHandler()
+    handler.setFormatter(formatter)
+    logging.basicConfig(level=level, handlers=[handler])
 
 
 def _build_share(kwargs: dict) -> tuple[pd.DataFrame, dict[str, dict] | None]:
@@ -71,10 +73,10 @@ def build_rows(
     context = multiprocessing.get_context("spawn")
     stop = context.Event()
     root = logging.getLogger()
-    log_format = "%(message)s"
-    if root.handlers and root.handlers[0].formatter:
-        log_format = root.handlers[0].formatter._fmt or log_format
-    with ProcessPoolExecutor(workers, context, _start, (stop, root.level, log_format)) as pool:
+    formatter = root.handlers[0].formatter if root.handlers else None
+    if type(formatter) is not logging.Formatter:
+        formatter = None  # one of the caller's own may not travel to another process
+    with ProcessPoolExecutor(workers, context, _start, (stop, root.level, formatter)) as pool:
         try:
             waiting = {
                 pool.submit(

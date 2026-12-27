@@ -74,3 +74,14 @@ def test_a_few_symbols_are_not_worth_a_process(data_dir, monkeypatch) -> None:
     monkeypatch.setattr(pool, "ProcessPoolExecutor", None)
     rows, _ = _build(data_dir, ["S0", "S1"], 4)
     assert set(rows["symbol"]) == {"S0", "S1"}
+
+
+def test_the_workers_take_the_log_format_of_the_caller(data_dir, monkeypatch) -> None:
+    """One in braces stopped every worker as it started."""
+    import logging
+
+    handler = logging.StreamHandler()
+    handler.setFormatter(logging.Formatter("{message}", style="{"))
+    monkeypatch.setattr(logging.getLogger(), "handlers", [handler])
+    rows, _ = _build(data_dir, ["S0", "S1"], 2)
+    assert set(rows["symbol"]) == {"S0", "S1"}
