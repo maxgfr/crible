@@ -46,8 +46,9 @@ crible export "altman_z > 2.99" --out results.csv      # up to 10,000 rows
 
 - **Ratios, growth and returns are decimals**: 15 % is `0.15`. `<field>_growth` is year on year, `*_cagr_3y` is compound.
 - **A missing value never matches**, under `NOT` either. Nothing is estimated. `missing_inputs` and `rank_missing_pillars` say what was missing.
+- **An empty `market_cap` on a receipt means its ratio is not known**: use the company's own listing.
 - **Amounts are in the company's reporting currency.** To compare sizes between countries, use the columns in euros: `cap_eur` for the market capitalisation, `revenue_eur`, `net_income_eur`, `total_assets_eur`, `total_equity_eur`.
-- **Identity**: `country` is ISO-2 in capitals; `region` is `'europe'`, `'us'` or `'world'`; `sector` is GICS-like (`'Information Technology'`, `'Health Care'`). A company listed on several exchanges has several symbols: `primary_listing = true` keeps one, when `fields` lists that column.
+- **Identity**: `country` is ISO-2 in capitals; `region` is `'europe'`, `'us'` or `'world'`; `sector` is GICS-like (`'Information Technology'`, `'Health Care'`). A company listed on several exchanges has several symbols, and the CLI prints them all: `--listings main` (on `screen` and `export`) keeps one row per company, its main listing, as the site does by default. It fails on a dataset without `main_listing`. `primary_listing` is one per ISIN: a receipt and its share both have one.
 - **Ranks** (`composite_rank`, `quality_rank`, `value_rank`, `momentum_rank`, `magic_formula_rank`) are percentiles from 0 to 100, higher is better, within the region and sector, or within the whole snapshot when that group is too small.
 
 | Field | Reading |

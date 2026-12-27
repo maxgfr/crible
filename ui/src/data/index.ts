@@ -47,20 +47,22 @@ export async function screen(
   page: number,
   pageSize: number,
   columns?: string[],
+  mainOnly?: boolean,
 ): Promise<ScreenResponse> {
-  return (await getClient()).screen(query, sort, page, pageSize, columns);
+  return (await getClient()).screen(query, sort, page, pageSize, columns, mainOnly);
 }
 
-export async function funnel(clauses: string[]): Promise<FunnelCount[]> {
-  return (await getClient()).funnel(clauses);
+export async function funnel(clauses: string[], mainOnly?: boolean): Promise<FunnelCount[]> {
+  return (await getClient()).funnel(clauses, mainOnly);
 }
 
 export async function exportCsv(
   query: string,
   sort: string | null,
   columns?: string[],
+  mainOnly?: boolean,
 ): Promise<CsvExport> {
-  return (await getClient()).exportCsv(query, sort, columns);
+  return (await getClient()).exportCsv(query, sort, columns, mainOnly);
 }
 
 export async function presets(): Promise<Preset[]> {

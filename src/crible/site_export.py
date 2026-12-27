@@ -242,7 +242,8 @@ def _write_browser_files(out: Path, universe: Path, snapshot: Path) -> dict:
         # each column is then one range request
         columns = _columns(con, snapshot)
         presets = (c for preset in PRESETS.values() for c in preset.columns)
-        first = _projection(columns, [*FIRST_SCREEN_COLUMNS, *presets])
+        # the first screen is filtered on main_listing without showing it
+        first = _projection(columns, [*FIRST_SCREEN_COLUMNS, "main_listing", *presets])
         con.execute(
             f"COPY (SELECT {first} FROM ({latest_select(f'read_parquet({_literal(snapshot)})')}) ORDER BY symbol)"
             f" TO {_literal(out / latest_name)} (FORMAT parquet, COMPRESSION zstd, ROW_GROUP_SIZE 1_000_000)"

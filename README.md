@@ -201,7 +201,10 @@ straight onto a Synology NAS, Unraid, or any Docker host:
 
 ## Surfaces
 
-- **CLI** — `crible screen`, `export`, `presets`, `status`, `ingest`, `compute`.
+- **CLI** — `crible screen`, `export`, `presets`, `status`, `ingest`, `compute`. A company listed
+  on several exchanges has one row per listing; `--listings main` keeps
+  [its main one](docs/INDICATORS.md#main-listing), which is what the SPA shows until
+  « All listings » is ticked (`"listings": "main"` in the API, which also defaults to all).
 - **HTTP API** — FastAPI; the SPA is served from the same origin in production.
 - **SPA** — React/Vite dense grid, a query builder over every snapshot column (typed
   operators, AND/OR groups) that composes the same DSL, company drawer with score

@@ -1,0 +1,201 @@
+"""One row per company: what makes two listings one company, which one is its
+main, and the screens that keep only that one."""
+
+from __future__ import annotations
+
+import json
+
+import pandas as pd
+import pytest
+from fastapi.testclient import TestClient
+from typer.testing import CliRunner
+
+from crible import mcp_server
+from crible.api.main import create_app
+from crible.cli import app
+from crible.compute.listings import main_listing
+from crible.compute.snapshot import finalize_snapshot, publish_snapshot
+
+
+def _rows(*listings: dict) -> pd.DataFrame:
+    """One row per listing: a priced share of Acme, unless told otherwise."""
+    acme = {
+        "period": "2025-12-31",
+        "name": "Acme",
+        "country": "FR",
+        "net_income": 10.0,
+        "total_assets": 100.0,
+        "revenue": 50.0,
+        "market_cap": 1000.0,
+        "isin": None,
+        "primary_listing": False,
+        "depositary_receipt": False,
+    }
+    frame = pd.DataFrame([{**acme, **listing} for listing in listings])
+    return frame.assign(company_group=frame["isin"].fillna("sym:" + frame["symbol"]))
+
+
+def _mains(tmp_path, *listings: dict) -> list[str]:
+    rows = _rows(*listings)
+    return sorted(rows.loc[main_listing(rows, tmp_path), "symbol"].unique())
+
+
+def test_the_same_filing_is_one_company_whatever_the_isin(tmp_path) -> None:
+    """A receipt has its own ISIN, a line in Berlin has none."""
+    assert _mains(
+        tmp_path,
+        {"symbol": "ACME.PA", "isin": "FR0000000001"},
+        {"symbol": "ACMEY", "isin": "US0000000001", "depositary_receipt": True, "primary_listing": True},
+        {"symbol": "ACM.BE"},
+        {
+            "symbol": "OTHER.PA",
+            "isin": "FR0000000002",
+            "net_income": 7.0,
+            "total_assets": 70.0,
+            "revenue": 1.0,
+        },
+    ) == ["ACME.PA", "OTHER.PA"]
+
+
+def test_one_wrong_isin_does_not_merge_two_companies(tmp_path) -> None:
+    """MTA.SG is Wärtsilä under the ISIN of ArcelorMittal: chained by ISIN,
+    the 37 listings of both were one company."""
+    other = {"net_income": 7.0, "total_assets": 70.0, "revenue": 5.0, "country": "LU", "name": "Mittal"}
+    assert _mains(
+        tmp_path,
+        {"symbol": "ACME.PA", "isin": "FR0000000001"},
+        {"symbol": "MIT.AS", "isin": "LU0000000001", **other},
+        {"symbol": "ACM.SG", "isin": "LU0000000001"},
+    ) == ["ACME.PA", "MIT.AS"]
+
+
+def test_a_line_with_the_years_of_two_companies_does_not_chain_them(tmp_path) -> None:
+    """BTL.SG has the figures of Baxter until 2025 and those of BT after: it
+    hid BT, with its 12 listings, behind Baxter."""
+    baxter = {"net_income": 7.0, "total_assets": 70.0, "revenue": 5.0, "period": "2024-12-31"}
+    old = [{"symbol": s, "name": "Baxter", "country": "US", **baxter} for s in ("BAX", "BTL.F", "BTL.MU")]
+    bt = [{"symbol": s, "country": "GB"} for s in ("BT-A.L", "BTQ.F", "BTQ.MU")]
+    mixed = [{"symbol": "BTL.SG", **baxter}, {"symbol": "BTL.SG"}]
+    assert _mains(tmp_path, *old, *bt, *mixed) == ["BAX", "BT-A.L"]
+
+
+def test_figures_that_say_nothing_do_not_make_a_company(tmp_path) -> None:
+    shell = {"net_income": 0.0, "total_assets": 0.0, "revenue": 0.0, "market_cap": None}
+    lines = [{"symbol": s, "name": s, **shell} for s in ("A.PA", "B.PA")]
+    assert _mains(tmp_path, *lines) == ["A.PA", "B.PA"]
+    # nor do the total assets alone: they need the ISIN or the name
+    lines = [
+        {"symbol": s, "name": s, "net_income": n, "revenue": None} for s, n in (("A.PA", 1.0), ("B.PA", 2.0))
+    ]
+    assert _mains(tmp_path, *lines) == ["A.PA", "B.PA"]
+    assert _mains(tmp_path, *({**line, "name": "Acme"} for line in lines)) == ["A.PA"]
+
+
+def test_a_listing_without_a_filing_follows_its_isin(tmp_path) -> None:
+    nothing = {"net_income": None, "total_assets": None, "revenue": None, "market_cap": None}
+    assert _mains(
+        tmp_path,
+        {"symbol": "ACM.F", "isin": "FR0000000001", **nothing},
+        {"symbol": "ACME.PA", "isin": "FR0000000001"},
+        {"symbol": "ALONE.PA", "isin": "FR0000000009", **nothing},
+    ) == ["ACME.PA", "ALONE.PA"]
+
+
+@pytest.mark.parametrize(
+    ("better", "worse"),
+    [
+        # each line alone decides, whatever the ones below it say
+        ({"symbol": "ACM.F"}, {"symbol": "ACME.PA", "market_cap": None}),
+        ({"symbol": "ACM.F"}, {"symbol": "ACME.PA", "depositary_receipt": True}),
+        ({"symbol": "ACME.PA"}, {"symbol": "ACM.F", "primary_listing": True}),
+        (
+            {"symbol": "ACM.AS", "isin": "NL0000000001"},
+            {"symbol": "ACM", "isin": "NL0000000001", "primary_listing": True},
+        ),
+        ({"symbol": "ACMEX.F", "primary_listing": True}, {"symbol": "ACM.MU"}),
+        ({"symbol": "ACMEX.F"}, {"symbol": "ACM.MU"}),  # it trades more
+        ({"symbol": "ACM.DU"}, {"symbol": "ACMEX.DU"}),
+        ({"symbol": "ACM.DU"}, {"symbol": "ACM.HA"}),
+    ],
+)
+def test_the_main_listing_in_order(tmp_path, better, worse) -> None:
+    (tmp_path / "caps").mkdir()
+    pd.DataFrame(
+        [("ACMEX.F", 10.0, 1000.0, "EUR"), ("ACM.MU", 10.0, 10.0, "EUR")],
+        columns=["symbol", "close", "volume", "currency"],
+    ).to_parquet(tmp_path / "caps" / "tradingview.parquet")
+    assert _mains(tmp_path, better, worse) == [better["symbol"]]
+    assert _mains(tmp_path, worse, better) == [better["symbol"]]
+
+
+def test_the_snapshot_says_which_listing_is_the_main_one(tmp_path) -> None:
+    pd.DataFrame(
+        {
+            "symbol": ["ACME.PA", "ACM.F"],
+            "name": "Acme",
+            "country": "FR",
+            "region": "europe",
+            "sector": "Industrials",
+            "currency": "EUR",
+            "isin": "FR0000000001",
+            "company_group": "FR0000000001",
+        }
+    ).to_parquet(tmp_path / "universe.parquet")
+    keep = ["symbol", "period", "net_income", "total_assets", "revenue", "market_cap"]
+    years = [{"symbol": s, "period": p} for s in ("ACME.PA", "ACM.F") for p in ("2024-12-31", "2025-12-31")]
+    snapshot = finalize_snapshot(_rows(*years)[keep], tmp_path)
+    # every year of the listing, so that its history can be filtered too
+    assert snapshot.groupby("symbol")["main_listing"].agg(list).to_dict() == {
+        "ACME.PA": [True, True],
+        "ACM.F": [False, False],
+    }
+
+
+@pytest.fixture()
+def screened(tmp_path, monkeypatch):
+    monkeypatch.setenv("CRIBLE_DATA_DIR", str(tmp_path))
+    rows = _rows({"symbol": "ACME.PA"}, {"symbol": "ACM.F"}, {"symbol": "ACMEY"}).assign(piotroski_f=8)
+    publish_snapshot(rows.assign(main_listing=rows["symbol"] == "ACME.PA"), tmp_path)
+    return tmp_path
+
+
+def _cli(*arguments: str) -> dict:
+    result = CliRunner().invoke(app, ["screen", *arguments, "--format", "json"])
+    assert result.exit_code == 0, result.output
+    return json.loads(result.output)
+
+
+def test_every_reader_has_all_listings_unless_asked(screened) -> None:
+    client = TestClient(create_app())
+    # an OR must not let the other listings back in
+    query = "piotroski_f >= 7 OR country = 'FR'"
+
+    def api(**listings) -> int:
+        return client.post("/api/screen", json={"query": query, **listings}).json()["total"]
+
+    def csv(**listings) -> int:
+        answer = client.get("/api/screen.csv", params={"query": query, **listings})
+        return len(answer.text.splitlines()) - 1
+
+    assert (api(), api(listings="all"), api(listings="main")) == (3, 3, 1)
+    assert (csv(), csv(listings="main")) == (3, 1)
+    assert client.post("/api/screen", json={"query": query, "listings": "x"}).status_code == 422
+    assert _cli(query)["total"] == 3
+    assert [r["symbol"] for r in _cli(query, "--listings", "main")["rows"]] == ["ACME.PA"]
+    assert _cli(query, "--listings", "main", "--limit", "0")["total"] == 1
+    assert mcp_server.screen(query)["total"] == 3
+    assert mcp_server.screen(query, listings="main")["total"] == 1
+    out = screened / "out.csv"
+    CliRunner().invoke(app, ["export", query, "--out", str(out), "--listings", "main"])
+    assert pd.read_csv(out)["symbol"].tolist() == ["ACME.PA"]
+
+
+def test_a_dataset_without_the_column(tmp_path, monkeypatch) -> None:
+    """The interface cannot know before it asks; a command can be told."""
+    monkeypatch.setenv("CRIBLE_DATA_DIR", str(tmp_path))
+    publish_snapshot(_rows({"symbol": "ACME.PA"}, {"symbol": "ACM.F"}), tmp_path)
+    client = TestClient(create_app())
+    assert client.post("/api/screen", json={"query": "", "listings": "main"}).json()["total"] == 2
+    result = CliRunner().invoke(app, ["screen", "--listings", "main"])
+    assert result.exit_code == 1 and "main one" in result.output
+    assert CliRunner().invoke(app, ["screen", "--listings", "home"]).exit_code == 1

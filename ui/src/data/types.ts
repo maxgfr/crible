@@ -24,6 +24,9 @@ export interface Preset {
   /** grid columns the preset surfaces on pick; optional — older published
    *  presets.json (and custom presets) don't carry it */
   columns?: string[] | null;
+  /** custom presets: "main" when saved with only the main listing of each
+   *  company; absent, the preset is over every listing */
+  listings?: "main";
 }
 
 export interface CompanyDetail {
@@ -173,17 +176,20 @@ export interface CsvExport {
 
 export interface DataClient {
   /** `columns` is a projection hint: static mode reads only those (plus
-   *  symbol) from Parquet; the API returns every column regardless */
+   *  symbol) from Parquet; the API returns every column regardless.
+   *  `mainOnly`: one row per company (its `main_listing`), without effect on
+   *  a dataset older than that column */
   screen(
     query: string,
     sort: string | null,
     page: number,
     pageSize: number,
     columns?: string[],
+    mainOnly?: boolean,
   ): Promise<ScreenResponse>;
   /** survivors per top-level AND clause (see FunnelCount) */
-  funnel(clauses: string[]): Promise<FunnelCount[]>;
-  exportCsv(query: string, sort: string | null, columns?: string[]): Promise<CsvExport>;
+  funnel(clauses: string[], mainOnly?: boolean): Promise<FunnelCount[]>;
+  exportCsv(query: string, sort: string | null, columns?: string[], mainOnly?: boolean): Promise<CsvExport>;
   presets(): Promise<Preset[]>;
   company(symbol: string): Promise<CompanyDetail | null>;
   status(): Promise<StatusResponse>;

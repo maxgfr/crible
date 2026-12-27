@@ -5,6 +5,15 @@
 
 import { tokenize } from "./parser";
 
+// a query on one of these is about listings, not companies
+const LISTING_FIELDS = new Set(["symbol", "isin", "exchange", "main_listing", "primary_listing"]);
+
+/** Whether the query picks listings itself (symbol = 'SAP', exchange = …):
+ *  keeping only the main ones on top of it would hide what it asks for. */
+export function namesListings(dsl: string): boolean {
+  return fieldsInQuery(dsl).some((field) => LISTING_FIELDS.has(field));
+}
+
 export function fieldsInQuery(dsl: string): string[] {
   try {
     const seen = new Set<string>();

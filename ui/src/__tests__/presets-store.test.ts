@@ -52,6 +52,17 @@ describe("customPresetId", () => {
   });
 });
 
+describe("the listings of a saved screen", () => {
+  it("are kept with it, and all of them when it was saved without saying", () => {
+    saveCustomPreset("Old", "piotroski_f >= 7");
+    saveCustomPreset("New", "piotroski_f >= 7", true);
+    expect(loadCustomPresets().map((p) => p.listings)).toEqual([undefined, "main"]);
+    // saved again over every listing
+    saveCustomPreset("New", "piotroski_f >= 8");
+    expect(loadCustomPresets().map((p) => p.listings)).toEqual([undefined, undefined]);
+  });
+});
+
 describe("findCustomPreset", () => {
   it("finds the preset a save would replace, outer spaces aside", () => {
     const { presets } = saveCustomPreset("Café ★", "piotroski_f >= 7");

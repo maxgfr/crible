@@ -10,6 +10,7 @@ import json
 import time
 from dataclasses import asdict
 from pathlib import Path
+from typing import Literal
 
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import Response, StreamingResponse
@@ -26,11 +27,16 @@ MAX_PAGE_SIZE = 1000
 MAX_PAGE = store.MAX_OFFSET // MAX_PAGE_SIZE
 
 
+# every listing, or one row per company: its main one
+Listings = Literal["all", "main"]
+
+
 class ScreenRequest(BaseModel):
     query: str
     sort: str | None = None
     page: int = Field(default=1, ge=1, le=MAX_PAGE)
     page_size: int = Field(default=100, ge=1, le=MAX_PAGE_SIZE)
+    listings: Listings = "all"
 
 
 def create_app() -> FastAPI:
@@ -38,6 +44,11 @@ def create_app() -> FastAPI:
 
     def runtime() -> Runtime:
         return Runtime.from_env()
+
+    def main_only(listings: Listings) -> bool:
+        # the interface asks for it before it can know the dataset is older
+        # than the column: every listing then, never an error
+        return listings == "main" and any(f["name"] == "main_listing" for f in runtime().fields())
 
     @app.exception_handler(DslError)
     async def dsl_error_handler(_, exc: DslError):
@@ -57,6 +68,7 @@ def create_app() -> FastAPI:
                 sort=request.sort,
                 limit=request.page_size,
                 offset=(request.page - 1) * request.page_size,
+                main_only=main_only(request.listings),
             )
         except SnapshotMissingError as exc:
             return {"rows": [], "total": 0, "page": request.page, "tookMs": 0, "hint": str(exc)}
@@ -72,13 +84,17 @@ def create_app() -> FastAPI:
         return Response(content=payload, media_type="application/json")
 
     @app.get("/api/screen.csv")
-    def screen_csv(query: str, sort: str | None = None, columns: str | None = None):
+    def screen_csv(
+        query: str, sort: str | None = None, columns: str | None = None, listings: Listings = "all"
+    ):
         """The query's result set up to ``store.EXPORT_LIMIT`` rows — a
         larger one is cut there and the ``X-Crible-Truncated`` header carries
         the full match count; `columns` (comma-separated) restricts the export
         to the currently visible columns (FR-007 AC-1)."""
         try:
-            rows, total = runtime().screen(query, sort=sort, limit=store.EXPORT_LIMIT, offset=0)
+            rows, total = runtime().screen(
+                query, sort=sort, limit=store.EXPORT_LIMIT, offset=0, main_only=main_only(listings)
+            )
         except SnapshotMissingError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         if columns:

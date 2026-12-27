@@ -22,6 +22,8 @@ const CATALOG: Record<string, CatalogEntry> = {
   exchange: { label: "Exchange", group: "Identity" },
   currency: { label: "Currency", group: "Identity" },
   period: { label: "Fiscal period", group: "Identity" },
+  // the company's one listing in the default screen (the « All listings » switch)
+  main_listing: { label: "Main listing", group: "Identity" },
   // headline fundamentals (canonical fields)
   revenue: { label: "Revenue", group: "Fundamentals" },
   revenue_eur: { label: "Revenue (EUR)", group: "Fundamentals" },

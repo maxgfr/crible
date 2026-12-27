@@ -1106,6 +1106,35 @@ Dépend du cours : dernier exercice uniquement.
 
 ---
 
+## Main listing
+
+`main_listing` is true on exactly one symbol per company. The screener shows only those by default
+(« All listings » shows the others); the CLI, the API and the MCP server take `listings = main`
+and keep every listing without it. A query that names `symbol`, `isin`, `exchange`,
+`main_listing` or `primary_listing` is run over all of them by the screener, the search box finds
+every ticker, and a link or a saved screen from before the switch keeps every listing.
+
+**Which listings are one company.** Those with the same figures for the same year, to the unit:
+net income with total assets or with revenue, or total assets alone under one ISIN or one name. At
+least half of the listings on each side have to agree, so that one line with the figures of two
+companies does not chain them. A listing without a filing follows its ISIN. Share classes
+(`GOOG`, `GOOGL`), preferred shares and receipts are therefore one company with the ordinary share.
+
+**Which one is the main.** In this order:
+
+1. it has a market value;
+2. it is the share, not a depositary receipt;
+3. it trades in the company's country;
+4. it trades in the country of its ISIN;
+5. it is the `primary_listing` of its ISIN (the one ranked by `cap_rank_global`);
+6. the largest turnover of the last census, in euros;
+7. the shortest symbol, then the alphabet.
+
+Two listings whose figures differ (one source before minority interests, another after, under two
+names) stay two companies: a company shown twice is better than one hidden.
+
+---
+
 ## See also · Voir aussi
 
 The three headline scores that predate this set are documented in the code and the main README:

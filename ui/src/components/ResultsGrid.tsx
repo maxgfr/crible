@@ -29,6 +29,8 @@ interface Props {
   hrefFor?: (symbol: string) => string;
   /** the query that produced these rows — powers the zero-result funnel */
   query?: string;
+  /** set when these rows are the main listings only: runs it over all */
+  onAllListings?: () => void;
 }
 
 function ariaSort(sort: string | null | undefined, column: string): "ascending" | "descending" | undefined {
@@ -41,7 +43,7 @@ const helper = createColumnHelper<Row>();
 const defaultHref = (symbol: string) => `#/company/${encodeURIComponent(symbol)}`;
 
 export const ResultsGrid = memo(function ResultsGrid({
-  rows, columns, selected, onSelect, sort, onSort, hrefFor, query,
+  rows, columns, selected, onSelect, sort, onSort, hrefFor, query, onAllListings,
 }: Props) {
   const linkFor = hrefFor ?? defaultHref;
   const tableColumns = useMemo(
@@ -97,7 +99,15 @@ export const ResultsGrid = memo(function ResultsGrid({
           No matching rows — loosen a clause, or check coverage in the{" "}
           <a href="#/status">Status view</a>.
         </p>
-        {query ? <ZeroDiagnosis query={query} /> : null}
+        {onAllListings && (
+          <p className="meta">
+            Only the main listing of each company was screened.{" "}
+            <button type="button" onClick={onAllListings}>
+              Screen all listings
+            </button>
+          </p>
+        )}
+        {query ? <ZeroDiagnosis query={query} mainOnly={onAllListings !== undefined} /> : null}
       </div>
     );
   }

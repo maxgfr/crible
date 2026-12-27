@@ -256,19 +256,25 @@ def _suffix_countries() -> dict[str, str]:
     return table
 
 
-def _venue_country(caps: pd.DataFrame) -> pd.Series:
-    """ISO country of each listing's venue: the census's when it matched,
-    else read off the symbol suffix (None for an unknown suffix)."""
-    from crible.ingest.tradingview import TV_COUNTRY_ISO
-
+def venue_country(symbols: pd.Index | pd.Series) -> pd.Series:
+    """symbol → ISO country of its venue, read off its suffix (None for an
+    unknown one)."""
     suffixes = _suffix_countries()
 
-    def from_symbol(symbol: str) -> str | None:
+    def of(symbol: str) -> str | None:
         dot = symbol.rfind(".")
         return "US" if dot < 0 else suffixes.get(symbol[dot:].upper())
 
+    return pd.Series({symbol: of(symbol) for symbol in symbols.astype(str)}, dtype=object)
+
+
+def _venue_country(caps: pd.DataFrame) -> pd.Series:
+    """ISO country of each listing's venue: the census's when it matched,
+    else read off the symbol suffix."""
+    from crible.ingest.tradingview import TV_COUNTRY_ISO
+
     census = caps["census_country"].map(lambda c: TV_COUNTRY_ISO.get(str(c), None))
-    return census.fillna(caps["symbol"].astype(str).map(from_symbol))
+    return census.fillna(caps["symbol"].astype(str).map(venue_country(caps["symbol"])))
 
 
 def pick_primary(caps: pd.DataFrame) -> pd.DataFrame:

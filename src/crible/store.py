@@ -31,6 +31,15 @@ def spreadsheet_safe(rows: pd.DataFrame) -> pd.DataFrame:
     return rows.assign(**{c: rows[c].map(cell) for c in texts})
 
 
+def _main_where(where: str, whitelist: set[str], main_only: bool) -> str:
+    """``where`` over the main listing of each company only (compute/listings.py)."""
+    if not main_only:
+        return where
+    if "main_listing" not in whitelist:
+        raise DslError("this dataset does not say which listing is the main one", hint="screen all listings")
+    return f"({where}) AND main_listing"
+
+
 def _compile_where(query: str, whitelist: set[str], types: dict[str, str] | None = None) -> tuple[str, list]:
     """A blank query means "no filter" — the full snapshot. The DSL grammar
     itself still rejects empty input (golden-locked with the TS port)."""
@@ -92,9 +101,11 @@ def screen_with_total(
     limit: int = 100,
     offset: int = 0,
     types: dict[str, str] | None = None,
+    main_only: bool = False,
 ) -> tuple[pd.DataFrame, int]:
     """One page plus the total match count from ONE pass (count(*) OVER ())."""
     where, params = _compile_where(query, whitelist, types)
+    where = _main_where(where, whitelist, main_only)
     order = compile_sort(sort, whitelist)
     limit, offset = _paging(limit, offset)
     sql = (
@@ -105,16 +116,22 @@ def screen_with_total(
     if len(rows):
         total = int(rows["__total"].iloc[0])
     elif offset or not limit:  # a page past the end (or a count-only call) still reports the real total
-        total = screen_count(con, query, whitelist=whitelist, types=types)
+        total = screen_count(con, query, whitelist=whitelist, types=types, main_only=main_only)
     else:
         total = 0
     return rows.drop(columns="__total"), total
 
 
 def screen_count(
-    con: duckdb.DuckDBPyConnection, query: str, *, whitelist: set[str], types: dict[str, str] | None = None
+    con: duckdb.DuckDBPyConnection,
+    query: str,
+    *,
+    whitelist: set[str],
+    types: dict[str, str] | None = None,
+    main_only: bool = False,
 ) -> int:
     where, params = _compile_where(query, whitelist, types)
+    where = _main_where(where, whitelist, main_only)
     return int(_query(con, f"SELECT count(*) AS n FROM snapshot_latest WHERE {where}", params)["n"].iloc[0])
 
 

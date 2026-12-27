@@ -21,6 +21,8 @@ interface Props {
   currentQuery: string;
   /** the DSL of the last-run screen — names the active preset on the trigger */
   activeDsl?: string | null;
+  /** the current screen is over the main listings only — saved with the query */
+  mainOnly?: boolean;
 }
 
 const GROUP_ORDER = ["Scores", "Ranks", "Value", "Screens", "Custom"];
@@ -32,7 +34,7 @@ function groupOf(preset: Preset): string {
   return GROUP_ORDER.includes(group) ? group : "Screens";
 }
 
-export function PresetsMenu({ onPick, currentQuery, activeDsl }: Props) {
+export function PresetsMenu({ onPick, currentQuery, activeDsl, mainOnly }: Props) {
   const [shipped, setShipped] = useState<Preset[]>([]);
   const [custom, setCustom] = useState<Preset[]>([]);
   const [open, setOpen] = useState(false);
@@ -129,7 +131,7 @@ export function PresetsMenu({ onPick, currentQuery, activeDsl }: Props) {
                   setCustom(stored);
                   return;
                 }
-                applyChange(saveCustomPreset(saveName.trim(), currentQuery));
+                applyChange(saveCustomPreset(saveName.trim(), currentQuery, mainOnly));
                 setSaveName("");
               }
             }}

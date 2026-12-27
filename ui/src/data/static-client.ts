@@ -175,6 +175,10 @@ export function createStaticClient(options: StaticClientOptions = {}): DataClien
     types: Record<string, string>,
   ): [string, (number | string)[]] => (query.trim() ? compileQuery(parse(query), fields, types) : ["TRUE", []]);
 
+  // a dataset older than the column has nothing to tell the listings apart by
+  const listed = (mainOnly: boolean | undefined, fields: Set<string>): string =>
+    mainOnly && fields.has("main_listing") ? "main_listing" : "";
+
   // the exact 422 detail the FastAPI handler produces
   const asApiError = (err: unknown): unknown =>
     err instanceof DslError
@@ -187,11 +191,14 @@ export function createStaticClient(options: StaticClientOptions = {}): DataClien
     limit: number,
     offset: number,
     columns?: string[],
+    mainOnly?: boolean,
   ): Promise<{ rows: Record<string, unknown>[]; total: number }> => {
     const fields = await whitelist();
     const types = await fieldTypes();
     try {
-      const [where, params] = compileWhere(query, fields, types);
+      const [filter, params] = compileWhere(query, fields, types);
+      const main = listed(mainOnly, fields);
+      const where = main ? `(${filter}) AND ${main}` : filter;
       const order = compileSort(sort, fields);
       // project only what the grid shows (+ symbol, the row identity) —
       // whitelisted identifiers only, so quoting them is safe
@@ -228,7 +235,7 @@ export function createStaticClient(options: StaticClientOptions = {}): DataClien
 
   // the zero-result funnel in ONE aggregate scan: a count_if per clause
   // alone and per cumulative prefix — instead of 2 screens per clause
-  const runFunnel = async (clauses: string[]): Promise<FunnelCount[]> => {
+  const runFunnel = async (clauses: string[], mainOnly?: boolean): Promise<FunnelCount[]> => {
     const fields = await whitelist();
     const types = await fieldTypes();
     try {
@@ -244,7 +251,11 @@ export function createStaticClient(options: StaticClientOptions = {}): DataClien
         );
         for (const [, p] of prefix) params.push(...p);
       });
-      const [row] = await engine.query(`SELECT ${selects.join(", ")} FROM snapshot_latest`, params);
+      const main = listed(mainOnly, fields);
+      const [row] = await engine.query(
+        `SELECT ${selects.join(", ")} FROM snapshot_latest${main && ` WHERE ${main}`}`,
+        params,
+      );
       const out: FunnelCount[] = [];
       for (let i = 0; i < clauses.length; i += 1) {
         const cumulative = Number(row?.[`cumulative_${i}`] ?? 0);
@@ -286,27 +297,27 @@ export function createStaticClient(options: StaticClientOptions = {}): DataClien
   return {
     manifest,
 
-    async screen(query, sort, page, pageSize, columns): Promise<ScreenResponse> {
+    async screen(query, sort, page, pageSize, columns, mainOnly): Promise<ScreenResponse> {
       if (!(await published())) {
         return { rows: [], total: 0, page, tookMs: 0, hint: NOT_PUBLISHED_HINT };
       }
       const started = performance.now();
       const limit = Math.min(pageSize, MAX_LIMIT);
       const { rows, total } = await engine.attempt(() =>
-        runScreen(query, sort, limit, (page - 1) * pageSize, columns),
+        runScreen(query, sort, limit, (page - 1) * pageSize, columns, mainOnly),
       );
       const tookMs = Math.round((performance.now() - started) * 100) / 100;
       return { rows, total, page, tookMs };
     },
 
-    async funnel(clauses): Promise<FunnelCount[]> {
+    async funnel(clauses, mainOnly): Promise<FunnelCount[]> {
       if (clauses.length === 0 || !(await published())) return [];
-      return engine.attempt(() => runFunnel(clauses));
+      return engine.attempt(() => runFunnel(clauses, mainOnly));
     },
 
-    async exportCsv(query, sort, columns): Promise<CsvExport> {
+    async exportCsv(query, sort, columns, mainOnly): Promise<CsvExport> {
       const { rows, total } = await engine.attempt(() =>
-        runScreen(query, sort, MAX_LIMIT, 0, columns?.length ? columns : undefined),
+        runScreen(query, sort, MAX_LIMIT, 0, columns?.length ? columns : undefined, mainOnly),
       );
       const keep =
         columns && columns.length

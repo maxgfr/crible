@@ -78,13 +78,13 @@ export function findCustomPreset(presets: Preset[], name: string): Preset | unde
   );
 }
 
-export function saveCustomPreset(name: string, dsl: string): CustomPresetsResult {
+export function saveCustomPreset(name: string, dsl: string, mainOnly = false): CustomPresetsResult {
   const stored = loadCustomPresets();
   const replaced = findCustomPreset(stored, name);
   const others = stored.filter((p) => p !== replaced);
   let id = replaced?.id ?? customPresetId(name);
   if (others.some((p) => p.id === id)) id = `${id}-${nameHash(name)}`;
-  return persist([...others, { id, name, description: "custom preset", dsl }]);
+  return persist([...others, { id, name, description: "custom preset", dsl, ...(mainOnly ? { listings: "main" as const } : {}) }]);
 }
 
 export function deleteCustomPreset(id: string): CustomPresetsResult {

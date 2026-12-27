@@ -44,11 +44,12 @@ export async function screen(
   sort: string | null,
   page: number,
   pageSize: number,
+  mainOnly = false,
 ): Promise<ScreenResponse> {
   const response = await fetch("/api/screen", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ query, sort, page, page_size: pageSize }),
+    body: JSON.stringify({ query, sort, page, page_size: pageSize, ...(mainOnly ? { listings: "main" } : {}) }),
   });
   if (response.status === 422) {
     const body = await response.json();
@@ -57,10 +58,16 @@ export async function screen(
   return okJson<ScreenResponse>(response);
 }
 
-export function exportCsvUrl(query: string, sort: string | null, columns?: string[]): string {
+export function exportCsvUrl(
+  query: string,
+  sort: string | null,
+  columns?: string[],
+  mainOnly = false,
+): string {
   const params = new URLSearchParams({ query });
   if (sort) params.set("sort", sort);
   if (columns && columns.length) params.set("columns", columns.join(","));
+  if (mainOnly) params.set("listings", "main");
   return `/api/screen.csv?${params.toString()}`;
 }
 
@@ -111,11 +118,11 @@ export async function requestFetch(symbol: string): Promise<FetchQueued> {
 // the API has no aggregate endpoint: one total-only screen per count, in
 // order, stopping once the cumulative funnel is empty (nothing after it
 // can matter)
-export async function funnel(clauses: string[]): Promise<FunnelCount[]> {
+export async function funnel(clauses: string[], mainOnly = false): Promise<FunnelCount[]> {
   const out: FunnelCount[] = [];
   for (let i = 0; i < clauses.length; i += 1) {
-    const alone = (await screen(clauses[i], null, 1, 1)).total;
-    const cumulative = (await screen(clauses.slice(0, i + 1).join(" AND "), null, 1, 1)).total;
+    const alone = (await screen(clauses[i], null, 1, 1, mainOnly)).total;
+    const cumulative = (await screen(clauses.slice(0, i + 1).join(" AND "), null, 1, 1, mainOnly)).total;
     out.push({ clause: clauses[i], alone, cumulative });
     if (cumulative === 0) break;
   }
@@ -124,7 +131,7 @@ export async function funnel(clauses: string[]): Promise<FunnelCount[]> {
 
 export const apiClient: DataClient = {
   // the server returns every column — the projection hint is static-only
-  screen: (query, sort, page, pageSize) => screen(query, sort, page, pageSize),
+  screen: (query, sort, page, pageSize, _columns, mainOnly) => screen(query, sort, page, pageSize, mainOnly),
   funnel,
   presets,
   company,
@@ -134,10 +141,10 @@ export const apiClient: DataClient = {
   fields,
   prices,
   requestFetch,
-  async exportCsv(query, sort, columns): Promise<CsvExport> {
+  async exportCsv(query, sort, columns, mainOnly): Promise<CsvExport> {
     // fetched, not navigated to: a 4xx/404 used to replace the app with the
     // server's raw JSON error, and the truncation header was never read
-    const response = await fetch(exportCsvUrl(query, sort, columns));
+    const response = await fetch(exportCsvUrl(query, sort, columns, mainOnly));
     if (!response.ok) throw await apiError(response);
     const truncated = Number(response.headers.get("X-Crible-Truncated"));
     return {

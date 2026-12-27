@@ -63,6 +63,15 @@ def _fail(message: str) -> None:
     raise typer.Exit(code=1)
 
 
+_LISTINGS = typer.Option("all", "--listings", help="all | main (one row per company, its main listing)")
+
+
+def _main_only(listings: str) -> bool:
+    if listings not in ("all", "main"):
+        _fail(f"unknown --listings {listings!r} — all or main")
+    return listings == "main"
+
+
 def _resolve_query(query: str | None, preset: str | None) -> str:
     if preset is not None:
         if preset not in PRESETS:
@@ -81,13 +90,17 @@ def screen(
     sort: str = typer.Option(None, "--sort", help="e.g. -return_on_equity or country,-piotroski_f"),
     limit: int = typer.Option(50, "--limit", min=0, help="Rows to print (0 = count only)"),
     offset: int = typer.Option(0, "--offset", min=0),
+    listings: str = _LISTINGS,
 ) -> None:
     """Screen the snapshot with the filter DSL."""
     if fmt not in ("table", "csv", "json"):
         _fail(f"unknown --format {fmt!r} — table, csv or json")
+    main_only = _main_only(listings)
     dsl = _resolve_query(query, preset)
     try:
-        rows, total = Runtime.from_env().screen(dsl, sort=sort, limit=limit, offset=offset)
+        rows, total = Runtime.from_env().screen(
+            dsl, sort=sort, limit=limit, offset=offset, main_only=main_only
+        )
     except SnapshotMissingError as exc:
         _fail(str(exc))
     except DslError as exc:
@@ -169,14 +182,18 @@ def export(
     preset: str = typer.Option(None, "--preset"),
     out: Path = typer.Option(..., "--out", help="CSV file to write the result set (≤ 10,000 rows) to"),
     sort: str = typer.Option(None, "--sort"),
+    listings: str = _LISTINGS,
 ) -> None:
     """Write a query's result set to CSV, up to 10,000 rows (same rows as GET
     /screen.csv) — a warning says when it was truncated."""
     from crible import store
 
+    main_only = _main_only(listings)
     dsl = _resolve_query(query, preset)
     try:
-        rows, total = Runtime.from_env().screen(dsl, sort=sort, limit=store.EXPORT_LIMIT, offset=0)
+        rows, total = Runtime.from_env().screen(
+            dsl, sort=sort, limit=store.EXPORT_LIMIT, offset=0, main_only=main_only
+        )
     except SnapshotMissingError as exc:
         _fail(str(exc))
     except DslError as exc:

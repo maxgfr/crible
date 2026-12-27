@@ -252,6 +252,8 @@ button.fetch-now:hover {
 
 .toolbar .spacer { flex: 1; }
 
+.listings-switch { white-space: nowrap; }
+
 .meta {
   color: var(--color-muted);
   font-size: var(--scale-small);

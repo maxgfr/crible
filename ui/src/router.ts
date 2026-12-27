@@ -1,6 +1,6 @@
 // T-016 — minimal hash router (no lib): #/ · #/status ·
 // #/company/:symbol (deep-linkable drawer over the screener). The screener's
-// state travels in the hash query string (#/?q=…&sort=…) so every screen is
+// state travels in the hash query string (#/?q=…&sort=…&listings=main) so every screen is
 // a permalink; #/company/:symbol carries it too, so refreshing or closing
 // the drawer restores the screen that found the company.
 
@@ -13,6 +13,9 @@ export interface Route {
   company: string | null;
   q: string | null;
   sort: string | null;
+  /** only the main listing of each company. Off when a link carries a query
+   *  and does not say it: that link was made when a screen had every listing */
+  mainOnly: boolean;
 }
 
 // a malformed escape (#/company/%E0) must never crash the app: keep it raw
@@ -33,13 +36,14 @@ export function parseHash(hash: string): Route {
   const params = new URLSearchParams(search);
   const q = params.get("q");
   const sort = params.get("sort");
+  const mainOnly = q === null || params.get("listings") === "main";
   // /providers merged into /status — old permalinks keep landing somewhere
-  if (path === "/status" || path === "/providers") return { view: "status", company: null, q, sort };
+  if (path === "/status" || path === "/providers") return { view: "status", company: null, q, sort, mainOnly };
   const company = path.match(/^\/company\/(.+)$/);
   if (company) {
-    return { view: "screener", company: safeDecode(company[1]), q, sort };
+    return { view: "screener", company: safeDecode(company[1]), q, sort, mainOnly };
   }
-  return { view: "screener", company: null, q, sort };
+  return { view: "screener", company: null, q, sort, mainOnly };
 }
 
 export function hashFor(route: Route): string {
@@ -47,6 +51,7 @@ export function hashFor(route: Route): string {
   // q="" is meaningful (blank query = the full snapshot), so only null skips
   if (route.q !== null) params.set("q", route.q);
   if (route.sort) params.set("sort", route.sort);
+  if (route.q !== null && route.mainOnly) params.set("listings", "main");
   // toString(), not .size — URLSearchParams.size is missing before Safari 17
   const query = params.toString();
   const search = query ? `?${query}` : "";

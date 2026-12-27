@@ -70,19 +70,26 @@ def _runtime() -> Runtime:
 
 
 @_tool
-def screen(query: str = "", sort: str | None = None, limit: int = 50, offset: int = 0) -> dict:
+def screen(
+    query: str = "", sort: str | None = None, limit: int = 50, offset: int = 0, listings: str = "all"
+) -> dict:
     """Screen the covered universe with the crible DSL.
 
     Blank query = every covered company. sort is a column name, '-' prefix
     for descending (e.g. '-composite_rank'). Returns at most `limit` rows
     (capped at 200) starting at `offset`, plus the total match count — page
-    with offset += limit while offset < total.
+    with offset += limit while offset < total. listings='main' keeps one row
+    per company, its main listing; 'all' (default) has one per listing.
     """
+    if listings not in ("all", "main"):
+        raise ToolInputError(f"listings must be 'all' or 'main', not {listings!r}")
     if int(limit) < 1 or int(offset) < 0:
         raise ToolInputError(f"limit must be ≥ 1 (≤ {MAX_LIMIT}) and offset ≥ 0")
     limit = min(int(limit), MAX_LIMIT)
     offset = int(offset)
-    rows, total = _runtime().screen(query, sort=sort, limit=limit, offset=offset)
+    rows, total = _runtime().screen(
+        query, sort=sort, limit=limit, offset=offset, main_only=listings == "main"
+    )
     records = json.loads(rows.to_json(orient="records"))  # NaN → null
     return {"total": total, "offset": offset, "returned": len(records), "rows": records}
 

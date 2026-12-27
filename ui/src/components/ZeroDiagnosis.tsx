@@ -14,7 +14,7 @@ const CLAUSE_CAP = 20;
 
 type ClauseCount = FunnelCount;
 
-export function ZeroDiagnosis({ query }: { query: string }) {
+export function ZeroDiagnosis({ query, mainOnly }: { query: string; mainOnly?: boolean }) {
   const [counts, setCounts] = useState<ClauseCount[] | null>(null);
 
   useEffect(() => {
@@ -25,7 +25,7 @@ export function ZeroDiagnosis({ query }: { query: string }) {
     }
     setCounts(null);
     let cancelled = false;
-    funnel(clauses).then(
+    funnel(clauses, mainOnly).then(
       (out) => {
         if (!cancelled) setCounts(out);
       },
@@ -36,7 +36,7 @@ export function ZeroDiagnosis({ query }: { query: string }) {
     return () => {
       cancelled = true;
     };
-  }, [query]);
+  }, [query, mainOnly]);
 
   if (counts === null) return <p className="meta">Working out which clause filters everything…</p>;
   if (counts.length === 0) return null;

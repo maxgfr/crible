@@ -1,7 +1,7 @@
 // FR-007 / T-016 — the one-window shell: wordmark · view pills · status
 // pill · theme toggle, over the active view (screener / status).
 // The company drawer is deep-linked at #/company/:symbol over the screener,
-// and the screen itself is a permalink (#/?q=…&sort=…): refresh, bookmark
+// and the screen itself is a permalink (#/?q=…&sort=…&listings=main): refresh, bookmark
 // and share restore the exact query and engine sort. Sorting and paging run
 // in the engine — never a client-side sort of one fetched page. Errors keep
 // the previous results visible; export downloads the FULL result set of the
@@ -36,7 +36,7 @@ import { StatusView } from "./components/StatusView";
 import { ThemeToggle } from "./components/ThemeToggle";
 import { Wordmark } from "./components/Wordmark";
 import { isHiddenField } from "./data/field-catalog";
-import { fieldsInQuery } from "./dsl/fields";
+import { fieldsInQuery, namesListings } from "./dsl/fields";
 import { pushQueryHistory } from "./query-history";
 import { hashFor, parseHash, useHashRoute } from "./router";
 import {
@@ -104,6 +104,9 @@ export default function App() {
   const [query, setQuery] = useState(() => route.q ?? DEFAULT_QUERY);
   const [ranQuery, setRanQuery] = useState<string | null>(null);
   const [sort, setSort] = useState<string | null>(route.sort ?? DEFAULT_SORT);
+  // one row per company, its main listing, unless « All listings » is ticked
+  const [mainOnly, setMainOnly] = useState(route.mainOnly);
+  const mainRef = useRef(mainOnly);
   const [page, setPage] = useState(1);
   const [result, setResult] = useState<ScreenResponse | null>(null);
   const [error, setError] = useState<DslErrorDetail | null>(null);
@@ -122,9 +125,11 @@ export default function App() {
   const lastScreen = useRef<[string, string | null, number, string[]]>([query, sort, 1, []]);
   // the id of the latest screen request — any other response is stale
   const reqId = useRef(0);
-  // the q/sort of the URL the app has already acted on: the one it booted on,
+  // the q/sort/listings of the URL the app has already acted on: the one it booted on,
   // then every screen that ran, then every URL edit it picked up (ran or not)
-  const handledUrl = useRef<{ q: string | null; sort: string }>({ q: route.q, sort: route.sort ?? DEFAULT_SORT });
+  const handledUrl = useRef<{ q: string | null; sort: string; mainOnly: boolean }>({
+    q: route.q, sort: route.sort ?? DEFAULT_SORT, mainOnly: route.mainOnly,
+  });
   // latest-value refs: callbacks read them without re-memoising per keystroke
   const queryRef = useRef(query);
   queryRef.current = query;
@@ -155,14 +160,15 @@ export default function App() {
     setFailure(null);
     // a truncation note describes the export of the PREVIOUS screen
     setExportNote(null);
+    const main = mainRef.current;
     const wanted = [...new Set([...visibleRef.current, ...extraColumns, ...fieldsInQuery(q)])];
     try {
-      const response = await screen(q, sortNext, pageNext, PAGE_SIZE, wanted);
+      const response = await screen(q, sortNext, pageNext, PAGE_SIZE, wanted, main && !namesListings(q));
       // a newer screen was started meanwhile — it owns result, sort, page, URL
       if (id !== reqId.current) return;
       setResult(response);
       setRanQuery(q);
-      handledUrl.current = { q, sort: sortNext || DEFAULT_SORT };
+      handledUrl.current = { q, sort: sortNext || DEFAULT_SORT, mainOnly: main };
       setSort(sortNext);
       setPage(pageNext);
       pushQueryHistory(q);
@@ -176,7 +182,7 @@ export default function App() {
       // open drawer, and never hijack the status/providers views
       const current = parseHash(window.location.hash);
       if (current.view === "screener") {
-        navigate({ ...current, q, sort: sortNext }, { replace: true });
+        navigate({ ...current, q, sort: sortNext, mainOnly: main }, { replace: true });
       }
     } catch (err) {
       if (id !== reqId.current) return;
@@ -205,6 +211,20 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [runScreen]);
 
+  // for the next run, whoever starts it
+  const setListings = useCallback((main: boolean) => {
+    mainRef.current = main;
+    setMainOnly(main);
+  }, []);
+
+  // the screen asked for last, even if it still runs: never an older one
+  const showListings = useCallback((main: boolean) => {
+    const [q, lastSort, , extraColumns] = lastScreen.current;
+    setListings(main);
+    runScreen(q, lastSort, 1, extraColumns);
+  }, [setListings, runScreen]);
+  const showAllListings = useCallback(() => showListings(false), [showListings]);
+
   const run = (dsl?: string, extraColumns?: string[]) =>
     runScreen(dsl ?? query, sort, 1, extraColumns);
 
@@ -217,13 +237,13 @@ export default function App() {
   }, [running, sort, ranQuery, runScreen]);
 
   const selectCompany = useCallback(
-    (symbol: string) => navigate({ view: "screener", company: symbol, q: ranQuery, sort }),
-    [navigate, ranQuery, sort],
+    (symbol: string) => navigate({ view: "screener", company: symbol, q: ranQuery, sort, mainOnly }),
+    [navigate, ranQuery, sort, mainOnly],
   );
 
   const companyHref = useCallback(
-    (symbol: string) => hashFor({ view: "screener", company: symbol, q: ranQuery, sort }),
-    [ranQuery, sort],
+    (symbol: string) => hashFor({ view: "screener", company: symbol, q: ranQuery, sort, mainOnly }),
+    [ranQuery, sort, mainOnly],
   );
 
   const loadFields = () => {
@@ -246,8 +266,8 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // A hand-edited or history-navigated URL re-runs its screen — a new q OR
-  // only a new sort. The comparison with the URL already acted on breaks the
+  // A hand-edited or history-navigated URL re-runs its screen — a new q, or
+  // only a new sort or set of listings. The comparison with the URL already acted on breaks the
   // loop (runScreen writes the same q/sort back via replace); an edit made
   // while a screen runs simply supersedes it (reqId). It is NOT a comparison
   // with the last screen that succeeded: after a failed first screen (unknown
@@ -257,13 +277,14 @@ export default function App() {
     // no sort in the URL means the default order — on a cold load and here
     const wantedSort = route.sort ?? DEFAULT_SORT;
     const handled = handledUrl.current;
-    if (route.q !== handled.q || wantedSort !== handled.sort) {
-      handledUrl.current = { q: route.q, sort: wantedSort };
+    if (route.q !== handled.q || wantedSort !== handled.sort || route.mainOnly !== handled.mainOnly) {
+      handledUrl.current = { q: route.q, sort: wantedSort, mainOnly: route.mainOnly };
+      setListings(route.mainOnly);
       setQuery(route.q);
       runScreen(route.q, wantedSort, 1);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [route.q, route.sort]);
+  }, [route.q, route.sort, route.mainOnly]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -320,6 +341,10 @@ export default function App() {
     }
   }, [visibleColumns, running, result, ranQuery, sort, page, availableColumns, runScreen]);
 
+  // an older dataset does not know its main listings: nothing to switch
+  const hasMain = fieldInfos.some((field) => field.name === "main_listing");
+  const byListing = ranQuery !== null && namesListings(ranQuery);
+
   const firstRun =
     statusData?.snapshot === false && !(result && result.total > 0);
 
@@ -346,7 +371,7 @@ export default function App() {
         </nav>
         <SearchBox
           onPick={(symbol) =>
-            navigate({ view: route.view, company: symbol, q: route.q, sort: route.sort })
+            navigate({ ...route, company: symbol })
           }
         />
         <span className="status-pill">{statusLine}</span>
@@ -377,8 +402,12 @@ export default function App() {
             <PresetsMenu
               currentQuery={query}
               activeDsl={ranQuery}
+              mainOnly={mainOnly && hasMain}
               onPick={(preset) => {
                 setQuery(preset.dsl);
+                // a saved screen keeps its listings; a shipped one has none
+                // of its own and follows the switch
+                if (preset.id.startsWith("custom-")) setListings(preset.listings === "main");
                 // curated columns replace the visible set (identity stays);
                 // presets without one fall back to the DSL-union in runScreen
                 const curated = preset.columns?.length
@@ -393,6 +422,24 @@ export default function App() {
               visible={visibleColumns}
               onChange={setVisibleColumns}
             />
+            {hasMain && (
+              <label
+                className="listings-switch"
+                title={
+                  byListing
+                    ? "The query names listings: it is run over all of them"
+                    : "Off: one row per company, its main listing"
+                }
+              >
+                <input
+                  type="checkbox"
+                  checked={!mainOnly || byListing}
+                  disabled={byListing}
+                  onChange={(event) => showListings(!event.target.checked)}
+                />{" "}
+                All listings
+              </label>
+            )}
             <span className="spacer" />
             {result && !firstRun && (
               <span className="meta">
@@ -431,7 +478,7 @@ export default function App() {
                 if (ranQuery === null || exporting) return;
                 setExporting(true);
                 try {
-                  const csv = await exportCsv(ranQuery, sort, columns);
+                  const csv = await exportCsv(ranQuery, sort, columns, mainOnly && !byListing);
                   const url = URL.createObjectURL(csv.blob);
                   const link = document.createElement("a");
                   link.href = url;
@@ -485,6 +532,7 @@ export default function App() {
               sort={sort}
               onSort={toggleSort}
               hrefFor={companyHref}
+              onAllListings={mainOnly && hasMain && !byListing ? showAllListings : undefined}
             />
           )}
         </>

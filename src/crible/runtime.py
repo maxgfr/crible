@@ -91,11 +91,20 @@ class Runtime:
         sort: str | None = None,
         limit: int = 100,
         offset: int = 0,
+        main_only: bool = False,
     ) -> tuple[pd.DataFrame, int]:
+        """``main_only``: one row per company, its main listing."""
         con, types = _latest(self.snapshot_path())
         try:
             return screen_with_total(
-                con, query, whitelist=set(types), sort=sort, limit=limit, offset=offset, types=types
+                con,
+                query,
+                whitelist=set(types),
+                sort=sort,
+                limit=limit,
+                offset=offset,
+                types=types,
+                main_only=main_only,
             )
         finally:
             con.close()
