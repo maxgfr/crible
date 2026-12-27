@@ -335,8 +335,12 @@ def build_canonical(
     derive("earnings_before_interest_and_taxes", out["income_before_tax"] + out["interest_expense"])
     # audited sources seldom file a TotalDebt aggregate; the sum of the two sided
     # tags is exact when both exist, and a missing side keeps honest NaN
-    # (LTD alone would understate leverage and enterprise value)
-    derive("total_debt", out["long_term_debt"] + out["short_term_debt"])
+    # (LTD alone would understate leverage and enterprise value). Not the sum of
+    # two parts that the parser of the filing says are not the whole
+    both_sides = out["long_term_debt"] + out["short_term_debt"]
+    if "DebtUnsettled" in merged:
+        both_sides = both_sides.mask(merged["DebtUnsettled"].eq(1.0))
+    derive("total_debt", both_sides)
     derive("ebitda", out["earnings_before_interest_and_taxes"] + out["depreciation_and_amortization"])
     for share_column in SHARE_FIELDS:
         out[share_column] = scrub_share_scale(out[share_column])

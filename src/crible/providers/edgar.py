@@ -174,28 +174,29 @@ NEGATED_CONCEPTS = {
 }
 
 # Debt has no one tag. Most filers split it between the long-term part and its
-# current portion, some name each kind of loan, some file the total alone.
+# current portion, some name each kind of loan, some file the total alone. A name
+# that covers others comes with them: the first of a line is the sum of the rest,
+# which are one loan each. The loans told by what secures them are the same ones
+# told another way.
 LONG_TERM_LOANS = (
-    "SeniorLongTermNotes",
-    "ConvertibleLongTermNotesPayable",
-    "ConvertibleDebtNoncurrent",
-    "SecuredLongTermDebt",
-    "UnsecuredLongTermDebt",
-    "LongTermNotesPayable",
-    "LongTermLoansPayable",
+    (
+        "LongTermNotesAndLoans",
+        (
+            ("LongTermNotesPayable", ("SeniorLongTermNotes", "ConvertibleLongTermNotesPayable")),
+            "LongTermLoansPayable",
+        ),
+    ),
     "LongTermLineOfCredit",
-    "LongTermNotesAndLoans",
 )
+CONVERTIBLE = ("ConvertibleDebtNoncurrent", "ConvertibleLongTermNotesPayable")
+LONG_TERM_BY_SECURITY = ("SecuredLongTermDebt", "UnsecuredLongTermDebt")
 CURRENT_LOANS = (
-    "SeniorNotesCurrent",
-    "ConvertibleDebtCurrent",
-    "ConvertibleNotesPayableCurrent",
-    "SecuredDebtCurrent",
-    "UnsecuredDebtCurrent",
-    "NotesPayableCurrent",
+    ("NotesPayableCurrent", ("SeniorNotesCurrent", "ConvertibleNotesPayableCurrent")),
     "LoansPayableCurrent",
     "LinesOfCreditCurrent",
 )
+CONVERTIBLE_CURRENT = ("ConvertibleDebtCurrent", "ConvertibleNotesPayableCurrent")
+CURRENT_BY_SECURITY = ("SecuredDebtCurrent", "UnsecuredDebtCurrent")
 CURRENT_PORTION = ("LongTermDebtCurrent", "LongTermDebtAndCapitalLeaseObligationsCurrent")
 SHORT_TERM_BORROWINGS = ("ShortTermBorrowings", "CommercialPaper", "OtherShortTermBorrowings")
 # the long-term debt with its current portion, then everything
@@ -214,8 +215,19 @@ PARTS_OF_DEBT = (
     "LoansPayable",
 )
 DEBT_CONCEPTS = (
-    *LONG_TERM_LOANS,
-    *CURRENT_LOANS,
+    "LongTermNotesAndLoans",
+    "LongTermNotesPayable",
+    "SeniorLongTermNotes",
+    "LongTermLoansPayable",
+    "LongTermLineOfCredit",
+    *CONVERTIBLE,
+    *LONG_TERM_BY_SECURITY,
+    "NotesPayableCurrent",
+    "SeniorNotesCurrent",
+    "LoansPayableCurrent",
+    "LinesOfCreditCurrent",
+    *CONVERTIBLE_CURRENT,
+    *CURRENT_BY_SECURITY,
     *CURRENT_PORTION,
     *SHORT_TERM_BORROWINGS,
     *LONG_TERM_TOTAL,
@@ -223,6 +235,7 @@ DEBT_CONCEPTS = (
     *PARTS_OF_DEBT,
 )
 PART_OF_DEBT_FACTOR = 1.25
+SAME_DEBT = 0.02
 # what a bank earns: no tag of its own for the sum
 BANK_REVENUE = ("InterestIncomeExpenseNet", "NoninterestIncome")
 
@@ -234,44 +247,80 @@ CONCEPT_STATEMENTS: dict[str, str] = {
 }
 
 
-def _sum_of(facts: dict[str, float], concepts: tuple[str, ...]) -> float | None:
-    held = [facts[concept] for concept in concepts if concept in facts]
-    return sum(held) if held else None
-
-
 def _first_of(facts: dict[str, float], concepts: tuple[str, ...]) -> float | None:
     return next((facts[concept] for concept in concepts if concept in facts), None)
 
 
+def _sum_of(facts: dict[str, float], concepts: tuple) -> float | None:
+    """What the filer names of ``concepts``, one (name, its parts) counted once."""
+    held = []
+    for concept in concepts:
+        if isinstance(concept, str):
+            held.append(facts.get(concept))
+        else:
+            whole, parts = concept
+            held.append(facts[whole] if whole in facts else _sum_of(facts, parts))
+    known = [value for value in held if value is not None]
+    return sum(known) if known else None
+
+
+def _loans(
+    facts: dict[str, float], by_kind: tuple, convertible: tuple[str, str], by_security: tuple[str, str]
+) -> tuple[float | None, bool]:
+    """The debt of a filer that names its loans only, and whether it is sure: it
+    is not when it names them in two ways that differ, for some may be in both."""
+    debt, notes = convertible
+    kinds = _sum_of(facts, by_kind)
+    if debt in facts and notes not in facts:
+        kinds = facts[debt] + (kinds or 0.0)
+    security = _sum_of(facts, by_security)
+    if not kinds or not security:
+        return kinds or security or (0.0 if 0.0 in (kinds, security) else None), True
+    return max(kinds, security), abs(kinds - security) <= SAME_DEBT * max(kinds, security)
+
+
 def _debt(facts: dict[str, float], long_term: float | None, current: float | None) -> dict[str, float]:
     """The three debt columns of one balance sheet, ``long_term`` and ``current``
-    being those of the plain tags. Against what Yahoo publishes for the foreign
-    lines of 1,361 of these filers at the end of 2025, nine totals in ten are
-    within 10 %, and the plain tags alone gave 182 of them."""
-    loans = long_term is None
-    if loans:
-        long_term = _sum_of(facts, LONG_TERM_LOANS)
-    if current is None:
-        portion, borrowings = _first_of(facts, CURRENT_PORTION), _first_of(facts, SHORT_TERM_BORROWINGS)
-        held = [part for part in (portion, borrowings) if part is not None]
-        current = sum(held) if held else _sum_of(facts, CURRENT_LOANS)
+    being those of the plain tags. A total that includes the parts goes before
+    their sum. ``DebtUnsettled`` = 1 says that the figures at hand are not the
+    debt of the company, for nobody to add them up later."""
     whole, repaid_later = facts.get(WHOLE_DEBT), _first_of(facts, LONG_TERM_TOTAL)
+    portion, borrowings = _first_of(facts, CURRENT_PORTION), _first_of(facts, SHORT_TERM_BORROWINGS)
+    plain, sided = long_term is not None, current is not None or portion is not None
+    sure = True
+    if long_term is None:
+        long_term, sure = _loans(facts, LONG_TERM_LOANS, CONVERTIBLE, LONG_TERM_BY_SECURITY)
+    if current is None:
+        # one amount under both names is one debt
+        held = {part for part in (portion, borrowings) if part is not None}
+        if held:
+            current = sum(held)
+        else:
+            current, known = _loans(facts, CURRENT_LOANS, CONVERTIBLE_CURRENT, CURRENT_BY_SECURITY)
+            sure = sure and known
     total = None
-    if long_term is not None and not loans:
-        # no current tag at all is no current debt, of a company that has some
-        total = long_term + (current or 0.0) if current is not None or long_term > 0 else None
-        if whole is not None and whole > (total or 0.0):
-            total = whole
+    if plain and sided:
+        total = long_term + current
+    elif plain and (current is not None or long_term > 0 or repaid_later):
+        # no current tag at all is no current debt, of a company that has some;
+        # the long-term total may hold it all already
+        total = max(long_term + (current or 0.0), repaid_later or 0.0)
     elif repaid_later is not None and repaid_later >= (long_term or 0.0):
-        total = repaid_later + (_first_of(facts, SHORT_TERM_BORROWINGS) or 0.0)
-    elif whole is not None:
-        total = whole
+        total, sure = repaid_later + (borrowings or 0.0), True
     elif long_term is not None and (current is not None or long_term > 0):
         total = long_term + (current or 0.0)
-    known = [facts[concept] for concept in (*PARTS_OF_DEBT, *LONG_TERM_TOTAL, WHOLE_DEBT) if concept in facts]
-    if total is not None and known and max(known) > PART_OF_DEBT_FACTOR * total:
-        total = None
-    columns = {"LongTermDebt": long_term, "CurrentDebt": current, "TotalDebt": total}
+    if whole is not None and whole > (total or 0.0):
+        total, sure = whole, plain or total is None or whole <= PART_OF_DEBT_FACTOR * total
+    elif whole is not None and not plain and whole < (1 - SAME_DEBT) * total:
+        sure = False  # one of the two leaves some of the debt out
+    known = [facts[concept] for concept in DEBT_CONCEPTS if concept in facts]
+    if total is not None and (not sure or max(known, default=0.0) > PART_OF_DEBT_FACTOR * total):
+        return _held(LongTermDebt=long_term, CurrentDebt=current, DebtUnsettled=1.0)
+    settled = None if total is None else 0.0
+    return _held(LongTermDebt=long_term, CurrentDebt=current, TotalDebt=total, DebtUnsettled=settled)
+
+
+def _held(**columns: float | None) -> dict[str, float]:
     return {column: value for column, value in columns.items() if value is not None}
 
 
@@ -291,7 +340,10 @@ def columns_of(facts: dict[str, float]) -> dict[str, float]:
 
 
 # canonical (yfinance-vocabulary) column → statement type, for frame assembly
-STATEMENT_OF = {column: stmt for column, stmt in CONCEPT_MAP.values()} | {"TotalDebt": "balance"}
+STATEMENT_OF = {column: stmt for column, stmt in CONCEPT_MAP.values()} | {
+    "TotalDebt": "balance",
+    "DebtUnsettled": "balance",
+}
 
 SHARE_COLUMNS = {"BasicAverageShares", "OrdinarySharesNumber"}
 # no listed company has fewer shares: such a value is a filer's scale error

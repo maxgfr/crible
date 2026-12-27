@@ -6,8 +6,10 @@ file some debt."""
 
 from __future__ import annotations
 
+import pandas as pd
 import pytest
 
+from crible.compute.canonical import build_canonical
 from crible.providers.edgar import columns_of, facts_to_frames
 from crible.providers.edgar_fsds import frames_from_fsds
 
@@ -47,6 +49,41 @@ def test_loans_named_one_by_one() -> None:
     assert _debts(SecuredLongTermDebt=325, DebtCurrent=2) == (325, 2, 327)
     # a « LongTermDebt » smaller than them is a part of it (Plug Power in 2023)
     assert _debts(**plug, LongTermDebt=4) == (431, 3, 434)
+
+
+def test_a_loan_under_two_names_counts_once() -> None:
+    # the notes payable of a company with no other are its senior notes, and
+    # what is secured or not is the same debt told another way
+    assert _debts(LongTermNotesPayable=100, SeniorLongTermNotes=100) == (100, None, 100)
+    assert _debts(LongTermNotesAndLoans=100, LongTermNotesPayable=60, LongTermLoansPayable=40)[2] == 100
+    assert _debts(ConvertibleDebtNoncurrent=100, ConvertibleLongTermNotesPayable=100)[2] == 100
+    assert _debts(SeniorLongTermNotes=60, LongTermLineOfCredit=40, SecuredLongTermDebt=100)[2] == 100
+    assert _debts(LongTermDebtNoncurrent=95, LongTermDebtCurrent=5, ShortTermBorrowings=5)[2] == 100
+    # two ways that do not tell the same debt: some may be in both, or not
+    assert _debts(SeniorLongTermNotes=60, SecuredLongTermDebt=100)[2] is None
+
+
+def test_a_total_that_includes_the_parts_goes_before_the_part() -> None:
+    assert _debts(LongTermDebtNoncurrent=90, LongTermDebt=100) == (90, None, 100)
+    # the two sides are the whole, and a rounded total is not above them
+    assert _debts(LongTermDebtNoncurrent=90, LongTermDebtCurrent=10, LongTermDebt=99)[2] == 100
+
+
+def test_a_total_that_was_refused_is_not_worked_out_again() -> None:
+    """East West Bank's leases of 36 and its loans of 4 came back as a debt of 40
+    next to the 3,000 it owes the Federal Home Loan Bank."""
+    held = columns_of(
+        {
+            "LongTermDebtAndCapitalLeaseObligations": 36,
+            "LongTermDebtCurrent": 4,
+            "AdvancesFromFederalHomeLoanBanks": 3000,
+        }
+    )
+    filed = pd.DataFrame([{"period": "2025-12-31", **held}])
+    assert pd.isna(build_canonical({("balance", "annual"): filed}, "annual")["total_debt"].iloc[0])
+    # two parts that nothing contradicts are still added up
+    sides = pd.DataFrame([{"period": "2025-12-31", "LongTermDebt": 36.0, "CurrentDebt": 4.0}])
+    assert build_canonical({("balance", "annual"): sides}, "annual")["total_debt"].iloc[0] == 40
 
 
 def test_a_total_alone() -> None:
