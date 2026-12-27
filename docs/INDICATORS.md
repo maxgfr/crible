@@ -743,7 +743,19 @@ recompute ships them):
 - **Prices that cannot apply are not applied.** A latest fiscal period ending more than 550
   days before the price date gets no price-based column (a 2015 year at today's close is no
   P/E). A split after the period end (crawled bars' `Stock Splits`, the dump's split events)
-  rebases the price on the statements' share count — skipped when Yahoo already restated it.
+  rebases the price on the statements' share count — skipped when Yahoo already restated it. A
+  « split » that is no plain fraction (6665:1000, 1241:1000) is the price adjustment of a spin-off
+  and makes no share.
+- **The cap census checks the share count of the day.** The company's market value over the
+  line's close is the number of shares it is worth. Within 25 % of the count the price is
+  multiplied by, nothing happens. Further apart, the readings of the statements' own counts are
+  tried: the average or the period end, with or without the splits since the period, in thousands,
+  in class A shares for Berkshire's B lines, and a whole split nobody recorded when the price broke
+  by as much since the last crawled bar. One that agrees is taken — the census never gives the count
+  itself, which for a company listed in Hong Kong and Shanghai mixes two prices. The price-based
+  columns are `NaN` when no reading agrees and the two are more than five times apart, when the
+  price broke by a whole number nothing explains, or when the split events are more than ten days
+  older than the price and the census is a whole number of times off.
 - **Unit and currency sanity.** EDGAR/FSDS share counts below 10,000 are a filer's scale error
   (MCD tags millions as units) and are dropped; a period more than 1,000× off the company's
   median count likewise. When a filing and Yahoo report in different currencies (CVM in BRL,
