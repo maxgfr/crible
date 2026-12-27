@@ -46,6 +46,7 @@ from crible.compute.momentum import FEATURE_COLUMNS as MOMENTUM_COLUMNS
 from crible.compute.momentum import bars_features
 from crible.compute.ranks import attach_ranks
 from crible.compute.receipts import NOT_A_RECEIPT, in_receipts, load_receipts
+from crible.compute.pool import build_rows
 from crible.compute.share_counts import (
     PricedCount,
     is_split,
@@ -1805,7 +1806,7 @@ def _incremental_rows(
     # reference record → full rebuild
     if not base_path.exists() or _cached_schema_version(data_dir) != ENGINE_SCHEMA_VERSION or stored is None:
         records: dict[str, dict] = {}
-        rows = build_symbol_rows(
+        rows = build_rows(
             data_dir,
             symbols,
             inventory=inventory,
@@ -1863,7 +1864,7 @@ def _incremental_rows(
     current = set(symbols)
     records = {symbol: record for symbol, record in stored.items() if symbol in current}
     fresh = (
-        build_symbol_rows(
+        build_rows(
             data_dir,
             dirty,
             inventory=inventory,
@@ -1908,7 +1909,7 @@ def _settle_currencies(
     if not moved:
         return rows
     log.info("compute: %d listing(s) take the statements' currency of another one", len(moved))
-    again = build_symbol_rows(
+    again = build_rows(
         data_dir,
         moved,
         inventory=inventory,

@@ -155,6 +155,7 @@ jobs:
         # it is a number, this keeps the shell out of it regardless).
         env:
           CRAWL_DEADLINE: ${{ needs.guard.outputs.deadline }}
+          CRIBLE_COMPUTE_WORKERS: 4 # the runner has four cores
         run: |
           uv run crible refresh \
             --deadline "$CRAWL_DEADLINE" \

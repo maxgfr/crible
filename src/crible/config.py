@@ -26,6 +26,12 @@ def budget_per_hour() -> int:
     return int(os.environ.get("CRIBLE_BUDGET_PER_HOUR", DEFAULT_BUDGET_PER_HOUR))
 
 
+def compute_workers() -> int:
+    """Processes a full compute is shared out to. Each holds its part of the
+    rows and the reference tables (~1 GB): one unless told otherwise."""
+    return max(1, int(os.environ.get("CRIBLE_COMPUTE_WORKERS") or 1))
+
+
 DEFAULT_FETCH_TIMEOUT = 60.0
 
 

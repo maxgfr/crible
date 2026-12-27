@@ -29,6 +29,8 @@ services:
       # optional: whole-US audited coverage via the companyfacts bulk (~1.4 GB
       # weekly) instead of the per-CIK trickle — set to 1 to enable
       CRIBLE_EDGAR_BULK: ${CRIBLE_EDGAR_BULK:-}
+      # optional: processes a full compute is shared out to (~1 GB each)
+      CRIBLE_COMPUTE_WORKERS: ${CRIBLE_COMPUTE_WORKERS:-}
     # healthy = the loop wrote its heartbeat (status.json, rewritten after
     # every crawl cycle) less than 2 h ago; a missing or stale heartbeat
     # means the loop is dead or wedged. start_period covers the first cycle

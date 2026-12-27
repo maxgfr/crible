@@ -132,6 +132,7 @@ jobs:
         # off, limit lifted; scheduled nightlies keep the 90-day cadence
         env:
           CRIBLE_ACCEPT_REASSIGNED: ${{ inputs.accept_reassigned && '1' || '' }}
+          CRIBLE_COMPUTE_WORKERS: 4 # the runner has four cores
         run: |
           uv run crible refresh --deadline 7200 --max-minutes 240 --esef-limit ${{ inputs.esef_backfill && '20000 --esef-max-age-days 0' || '1500' }} --edgar-bulk --fsds-quarters 2 --cvm-limit 1000 --twse-limit 3000
 

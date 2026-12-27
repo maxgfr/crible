@@ -151,6 +151,8 @@ jobs:
         run: uv run crible ingest --fetch-fx
 
       - name: Recompute the snapshot with the fresh quotes
+        env:
+          CRIBLE_COMPUTE_WORKERS: 4 # the runner has four cores
         run: uv run crible compute
 
       - name: Export the static site artifacts (min-symbols gate)
