@@ -5,7 +5,7 @@ from __future__ import annotations
 import time
 from datetime import date
 
-from crible.ingest.enrich._base import CVM_MAX_AGE, _connect, config, log, update_heartbeat
+from crible.ingest.enrich._base import CVM_MAX_AGE, IssuerLog, _connect, config, log, update_heartbeat
 
 # companies file a closed year again, sometimes years later: CVM rebuilds the
 # files of the last five years every week
@@ -31,6 +31,7 @@ def run_cvm(
         outcome["skipped"] = "limit 0"
         return outcome
 
+    from crible.compute.snapshot import latest_raw_frames
     from crible.ingest.mirror import fetch_if_stale
     from crible.providers.audited import merge_audited, write_audited_frames
     from crible.providers.cvm import DFP_URL, FCA_URL, FIRST_DFP_YEAR, parse_dfp, resolve_cvm
@@ -116,6 +117,18 @@ def run_cvm(
         fetched_years.append(year)
     outcome["years"] = fetched_years
 
+    def unread(symbol: str) -> dict:
+        """The published years whose file did not come down this time (out of
+        time, an archive in error, out of the window). A year that was read says
+        all there is to say about it, a report taken back included."""
+        kept = {}
+        for key, frame in latest_raw_frames(data, symbol, provider="cvm").items():
+            frame = frame[[c for c in frame.columns if not str(c).startswith("_")]]
+            kept[key] = frame[~frame["period"].astype(str).str[:4].isin([str(y) for y in fetched_years])]
+        return {key: frame for key, frame in kept.items() if len(frame)}
+
+    issuers = IssuerLog(data)
+    issuers.settle("cvm", mapping)
     written = 0  # the limit counts real writes: unchanged listings must not eat it forever
     for symbol, cnpj in sorted(mapping.items()):
         if written >= limit:
@@ -124,17 +137,20 @@ def run_cvm(
         frames = accumulated.get(cnpj)
         if not frames:
             continue
+        fetched_at = time.time()  # per listing: see run_edgar_bulk
         written += bool(
             write_audited_frames(
                 data,
                 symbol=symbol,
                 provider_id="cvm",
-                frames=frames,
-                fetched_at=time.time(),  # per listing: see run_edgar_bulk
+                frames=merge_audited(frames, unread(symbol)),
+                fetched_at=fetched_at,
                 skip_identical=True,
             )
         )
+        issuers.check("cvm", symbol, cnpj, fetched_at)
         outcome["enriched"] += 1
+    issuers.save()
     outcome["written"] = written
     log.info("cvm: enriched %d BR listings over %s", outcome["enriched"], fetched_years)
     return outcome

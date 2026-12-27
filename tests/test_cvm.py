@@ -486,3 +486,64 @@ def test_run_cvm_reads_a_closed_year_again_within_a_month(tmp_path, monkeypatch)
     meta.write_text(json.dumps(json.loads(meta.read_text()) | {"fetched_at": aged}))
     run_cvm(years=3, limit=10, http=_MultiHttp(bodies))
     assert json.loads(meta.read_text())["fetched_at"] > aged
+
+
+def test_run_cvm_keeps_the_years_whose_archive_was_not_read(tmp_path, monkeypatch) -> None:
+    """A clean runner holds no yearly file. When only the newest one came down
+    (the budget ran out, an archive answered an error), its single year took
+    the place of the five of the published history."""
+    import shutil
+    from datetime import date
+
+    from crible.ingest.enrichment import run_cvm
+
+    _seed_br_universe(tmp_path, monkeypatch)
+    year = date.today().year
+    bodies = {f"dfp_cia_aberta_{y}": _dfp_zip(y).getvalue() for y in range(year - 3, year)}
+    bodies["fca_cia_aberta"] = _fca_zip().getvalue()
+
+    def night(**served) -> dict[str, float]:
+        shutil.rmtree(tmp_path / "mirror", ignore_errors=True)
+        outcome = run_cvm(years=3, limit=10, http=_MultiHttp(served))
+        assert outcome["enriched"] == 1
+        files = sorted(tmp_path.glob("raw/provider=cvm/symbol=BBAS3.SA/income-annual-*.parquet"))
+        frame = pd.read_parquet(files[-1])
+        assert not frame["period"].duplicated().any()
+        return dict(zip(frame["period"], frame["TotalRevenue"]))
+
+    ends = [f"{y}-12-31" for y in range(year - 3, year)]
+    assert sorted(night(**bodies)) == ends
+    for lost in (year - 3, year - 2):
+        assert sorted(night(**{k: v for k, v in bodies.items() if str(lost) not in k})) == ends
+
+    # a year that WAS read says all there is to say about it: a company that
+    # took its report back does not keep the figures of the run before
+    line = _dfp_line(CNPJ_BB, "ÚLTIMO", f"{year - 1}-12-31", "3.01", "2000")
+    bodies[f"dfp_cia_aberta_{year - 1}"] = _zip(
+        {f"dfp_cia_aberta_DRE_con_{year - 1}.csv": f"{DFP_HEADER}\n{line}"}
+    ).getvalue()
+    bodies[f"dfp_cia_aberta_{year - 2}"] = _zip(
+        {f"dfp_cia_aberta_DRE_con_{year - 2}.csv": DFP_HEADER}
+    ).getvalue()
+    assert night(**bodies) == {ends[0]: 1_000_000.0, ends[2]: 2_000_000.0}
+
+
+def test_run_cvm_does_not_keep_the_years_of_another_company(tmp_path, monkeypatch) -> None:
+    import shutil
+    from datetime import date
+
+    from crible.ingest.enrichment import run_cvm
+
+    _seed_br_universe(tmp_path, monkeypatch)
+    year = date.today().year
+    register = _fca_zip().getvalue()
+    bodies = {f"dfp_cia_aberta_{y}": _dfp_zip(y).getvalue() for y in (year - 2, year - 1)}
+    run_cvm(years=2, limit=10, http=_MultiHttp({**bodies, "fca_cia_aberta": register}))
+
+    shutil.rmtree(tmp_path / "mirror")
+    row = f"{CNPJ_IND};2025-01-01;1;2;IND;Ações;;;BBAS3;;Bolsa;B3;B3;2010-01-01;;NM;2010-01-01;"
+    register = _zip({"fca_cia_aberta_valor_mobiliario_2025.csv": f"{FCA_HEADER}\n{row}"}).getvalue()
+    del bodies[f"dfp_cia_aberta_{year - 2}"]
+    run_cvm(years=2, limit=10, http=_MultiHttp({**bodies, "fca_cia_aberta": register}))
+    (file,) = tmp_path.glob("raw/provider=cvm/symbol=BBAS3.SA/income-annual-*.parquet")
+    assert pd.read_parquet(file)["period"].tolist() == [f"{year - 1}-12-31"]
