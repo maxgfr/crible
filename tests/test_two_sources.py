@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import itertools
+
 import pandas as pd
 import pytest
 
@@ -121,7 +123,12 @@ def test_the_operating_income_is_the_one_the_company_files() -> None:
     assert _latest(frames)["operating_margin"] == pytest.approx(-679.6 / 709.9)
 
 
+# a raw file is never written twice under one name: each fetch is a second later
+FETCHES = itertools.count(1000)
+
+
 def _written(data_dir, provider: str, frames: dict[str, pd.DataFrame]) -> None:
+    fetched_at = float(next(FETCHES))
     for statement, frame in frames.items():
         write_raw_statement(
             data_dir,
@@ -130,7 +137,7 @@ def _written(data_dir, provider: str, frames: dict[str, pd.DataFrame]) -> None:
             statement_type=statement,
             freq="annual",
             frame=frame,
-            fetched_at=1000.0,
+            fetched_at=fetched_at,
         )
 
 
@@ -234,7 +241,7 @@ def _priced(data_dir, country: str, quote: str, declared: str, equity: float) ->
         statement_type="prices",
         freq="daily",
         frame=pd.DataFrame({"Date": ["2026-03-02"], "Close": [1396.0 if quote == "INR" else 15.0]}),
-        fetched_at=1000.0,
+        fetched_at=float(next(FETCHES)),
     )
     return build_symbol_rows(data_dir, ["X"]).iloc[-1]
 
