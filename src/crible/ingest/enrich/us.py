@@ -302,8 +302,9 @@ def run_edgar_bulk(
             # the whole archive was read: a new issuer that is not in it, or
             # has no figure in it, has none. A document that could not be read
             # says nothing
-            unread = bulk_ciks(archive) - read if issuers.moved["edgar"] else set()
-            for symbol in sorted(issuers.moved["edgar"]):
+            moved = sorted(issuers.moved.get("edgar", ()))
+            unread = bulk_ciks(archive) - read if moved else set()
+            for symbol in moved:
                 if int(resolved[symbol]) not in unread:
                     stamp(symbol, resolved[symbol], time.time())
         log.info("edgar bulk: enriched %d US issuers from %s", outcome["enriched"], archive)

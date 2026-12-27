@@ -535,3 +535,9 @@ def test_an_issuer_that_fails_does_not_keep_the_others_waiting(tmp_path, monkeyp
     _us_universe(tmp_path, ["ABC", "XYZ"])
     outcome = run_edgar_cycle(limit=5, client=Half(), ticker_map={"ABC": 2, "XYZ": 3})
     assert outcome["enriched"] == ["XYZ"] and "HTTP 500" in outcome["outage"]
+
+
+def test_a_bulk_with_no_listing_of_the_universe_ends_well(tmp_path, monkeypatch) -> None:
+    _us_night(tmp_path, monkeypatch)
+    outcome = run_edgar_bulk(zip_path=_bulk_zip(tmp_path, {}), ticker_map={"OTHER": 2}, download=False)
+    assert outcome["enriched"] == 0 and outcome["unmatched"] == 1 and outcome["outage"] is None
