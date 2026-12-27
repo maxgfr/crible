@@ -231,6 +231,29 @@ def test_the_shares_of_a_crawl_in_another_currency_are_kept(tmp_path) -> None:
     assert row["reporting_currency"] == "BRL"
 
 
+def test_two_totals_in_another_currency_are_enough(tmp_path) -> None:
+    """Telkom Indonesia: its register at the SEC holds the assets and the
+    liabilities alone, in dollars, and they went next to an equity in rupiahs."""
+    income = _frame(TotalRevenue=[149.97e12, 151.2e12], NetIncome=[23.6e12, 24.1e12])
+    crawl = _frame(
+        TotalAssets=[299.7e12, 288.9e12],
+        TotalLiabilitiesNetMinorityInterest=[137.2e12, 138.4e12],
+        StockholdersEquity=[142.1e12, 130.2e12],
+    )
+    _written(tmp_path, "defeatbeta", {"income": income, "balance": crawl})
+    filed = _frame(TotalAssets=[None, 17.226e9], TotalLiabilitiesNetMinorityInterest=[None, 8.249e9])
+    _written(tmp_path, "edgar-fsds", {"balance": filed})
+    row = build_symbol_rows(tmp_path, ["X"]).iloc[-1]
+    assert row[["total_assets", "total_liabilities"]].tolist() == [288.9e12, 138.4e12]
+    assert row["total_equity"] == 130.2e12
+    assert row["reporting_currency"] != "USD"
+    # a filing that holds the results is the statements, whatever the other says
+    _written(tmp_path, "edgar-fsds", {"income": _frame(NetIncome=[1.5e9, 1.4e9]), "balance": filed})
+    row = build_symbol_rows(tmp_path, ["X"]).iloc[-1]
+    assert row["total_assets"] == 17.226e9
+    assert pd.isna(row["total_equity"])
+
+
 def test_a_filing_in_another_unit_is_not_taken(tmp_path) -> None:
     """LU-VE tagged the thousands of 2023 as euros; Hostelworld every year ten
     times too large."""
@@ -254,6 +277,11 @@ def test_a_filing_in_another_unit_is_not_taken(tmp_path) -> None:
 
     assert filed(1, 1e-3, 1) == [47e6 + 1e3, 30e6, 35e6 + 1e3]
     assert filed(10, 10, 10) == [47e6, 30e6, 35e6]
+    # the balance sheet alone says it too
+    totals = {"TotalAssets": 831.0, "TotalLiabilitiesNetMinorityInterest": 400.0}
+    held = {("balance", "annual"): _frame(**{name: [v * 1e6] * 2 for name, v in totals.items()})}
+    in_thousands = {("balance", "annual"): _frame(**{name: [v * 1e3] * 2 for name, v in totals.items()})}
+    assert _latest(held, in_thousands)["total_assets"] == 831e6
 
 
 def _priced(data_dir, country: str, quote: str, declared: str, equity: float) -> pd.Series:

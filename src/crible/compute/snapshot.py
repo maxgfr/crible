@@ -991,6 +991,33 @@ def _without_segment_totals(
 # overlapping audited/scraped cells further apart than this, consistently,
 # are two currencies (or units), not a restatement
 CURRENCY_CONFLICT_FACTOR = 2.0
+# a filing and Yahoo a unit apart: 10, 1000 or another company's
+OFF_SCALE_FACTOR = 5.0
+BALANCE_TOTALS = (
+    "total_assets",
+    "total_liabilities",
+    "total_equity",
+    "current_assets",
+    "current_liabilities",
+)
+SHARED_FIGURES = ("revenue", "net_income", "operating_cashflow", *BALANCE_TOTALS)
+SAME_GAP = 1.25
+
+
+def _gaps(audited: pd.DataFrame, scraped: pd.DataFrame) -> tuple[pd.DataFrame, pd.Series]:
+    """How many times the audited figure is the scraped one, for the figures both
+    layers have by year, and the years they tell enough of: three figures, or two
+    balance-sheet totals that are as far apart (Telkom Indonesia's register has
+    its assets and its liabilities, both 7,500 times less than Yahoo's)."""
+    years = audited.index.intersection(scraped.index)
+    columns = list(SHARED_FIGURES)
+    ratios = (audited.loc[years, columns] / scraped.loc[years, columns]).abs()
+    ratios = ratios.where(np.isfinite(ratios) & (ratios > 0))
+    totals = ratios[list(BALANCE_TOTALS)]
+    low, high = totals.min(axis=1), totals.max(axis=1)
+    apart = (low > OFF_SCALE_FACTOR) | (high < 1 / OFF_SCALE_FACTOR)
+    agreed = (totals.count(axis=1) >= 2) & apart & (high <= SAME_GAP * low)
+    return ratios, agreed | (ratios.count(axis=1) >= 3)
 
 
 def _currency_conflict(
@@ -1001,9 +1028,10 @@ def _currency_conflict(
 ) -> bool:
     """True when the scraped and audited statements are not in one currency:
     both declare theirs and they differ, or the overlapping values sit
-    wholesale apart (median ratio beyond 2× across at least three cells): raw
-    written before currencies were recorded, or a register that has only one
-    (``of_register``) — Yahoo gives Petrobras in dollars and says reais."""
+    wholesale apart (median ratio beyond 2× across at least three cells, or two
+    totals of one year, see ``_gaps``): raw written before currencies were
+    recorded, or a register that has only one (``of_register``) — Yahoo gives
+    Petrobras in dollars and says reais."""
     scraped_currency = _reporting_currency(scraped)
     if scraped_currency and audited_currency:
         if scraped_currency != audited_currency:
@@ -1015,17 +1043,16 @@ def _currency_conflict(
         return False
     from crible.compute.reconcile import align_periods
 
-    a = align_periods(a, s.index)
-    common = a.index.intersection(s.index)
-    columns = [
-        c for c in ("revenue", "total_assets", "total_equity", "net_income", "operating_cashflow") if c in a
-    ]
-    ratios = (a.loc[common, columns] / s.loc[common, columns]).abs().stack()
-    ratios = ratios[np.isfinite(ratios) & (ratios > 0)]
-    if len(ratios) < 3:
+    ratios, told = _gaps(align_periods(a, s.index), s)
+    cells = ratios.stack().dropna()
+    if len(cells) < 3 and not told.any():
         return False
-    median = float(ratios.median())
+    median = float(cells.median())
     return not (1 / CURRENCY_CONFLICT_FACTOR <= median <= CURRENCY_CONFLICT_FACTOR)
+
+
+def _holds_flows(frames: dict[tuple[str, str], pd.DataFrame]) -> bool:
+    return bool(build_canonical(frames)[list(CORE_FLOWS)].notna().any(axis=None))
 
 
 # a company worth less than this share of its equity AND of its revenue, in a
@@ -1057,22 +1084,12 @@ def _misread_currency(
     return home if misread else None
 
 
-# figures a filing and Yahoo share, and how far apart most of them are when one
-# of the two is off by a unit: 10, 1000 or another company's
-SCALE_COLUMNS = ("revenue", "total_assets", "total_equity", "net_income", "operating_cashflow")
-OFF_SCALE_FACTOR = 5.0
-
-
 def _on_scale(audited: pd.DataFrame, scraped: pd.DataFrame) -> pd.DataFrame:
     """``audited`` without the years whose figures are a unit away from Yahoo's
     in the same currency: tagged in thousands (LU-VE 2023, NetCompany 2024) or
     ten times too large (Hostelworld). Without any when that is most of them:
     the other years are no better, or it is another company's filing."""
-    years = audited.index.intersection(scraped.index)
-    columns = [c for c in SCALE_COLUMNS if c in audited and c in scraped]
-    ratios = (audited.loc[years, columns] / scraped.loc[years, columns]).abs()
-    ratios = ratios.where(np.isfinite(ratios) & (ratios > 0))
-    told = ratios.count(axis=1) >= 3
+    ratios, told = _gaps(audited, scraped)
     median = ratios[told].median(axis=1)
     off = median[(median > OFF_SCALE_FACTOR) | (median < 1 / OFF_SCALE_FACTOR)].index
     if len(off) and len(off) >= told.sum() / 2:
@@ -1242,7 +1259,12 @@ def build_symbol_rows(
             continue
         audited_currency = _audited_currency(per_provider)
         of_register = _audited_source(per_provider) in AUDITED_CURRENCIES
-        if scraped and audited and _currency_conflict(scraped, audited, audited_currency, of_register):
+        conflict = scraped and audited and _currency_conflict(scraped, audited, audited_currency, of_register)
+        if conflict and _holds_flows(scraped) and not _holds_flows(audited):
+            # a register with two totals and no result is not the statements
+            log.warning("snapshot %s: a balance sheet in another currency is not merged", symbol)
+            audited, audited_currency = {}, None
+        elif conflict:
             # VALE3.SA: CVM files in BRL, Yahoo reports in USD — a cell-by-cell
             # merge put BRL debt next to USD capex in one row. The audited
             # filing stands alone; the crawl keeps only its price bars and its
