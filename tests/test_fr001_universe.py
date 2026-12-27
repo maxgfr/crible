@@ -225,3 +225,13 @@ def test_fr001_secondary_german_listings_crawl_last_in_their_region() -> None:
     priority = dict(con.execute("SELECT symbol, crawl_priority FROM companies").fetchall())
     assert priority["AIR.PA"] == priority["AIR.DE"] == 0
     assert priority["AIR.BE"] == 7
+
+
+def test_a_country_is_a_code_everywhere(con) -> None:
+    """« country = 'BM' » found nothing: 1,200 listings had « Bermuda » in full."""
+    frame = fixture_frame().head(2).assign(country=["Bermuda", "Cayman Islands"])
+    bootstrap_universe(con, frame)
+    assert con.execute("SELECT country, country_name, region FROM companies ORDER BY country").fetchall() == [
+        ("BM", "Bermuda", "world"),
+        ("KY", "Cayman Islands", "world"),
+    ]
