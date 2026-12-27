@@ -63,16 +63,57 @@ def _receivables_turnover(net_credit_sales: pd.Series, average_accounts_receivab
     return net_credit_sales / average_accounts_receivable
 
 
-# Published by financetoolkit under the right name with the wrong formula:
-# its receivables turnover is receivables over sales, the inverse of a turnover
-# (and of its own inventory and payables ones), so « > 10 » matched nobody.
-OWN_FORMULAS: dict[str, Callable[..., pd.Series]] = {"receivables_turnover": _receivables_turnover}
+def _net_debt_to_ebitda(net_debt: pd.Series, ebitda: pd.Series) -> pd.Series:
+    return net_debt / ebitda
+
+
+def _ev_to_ebitda(enterprise_value: pd.Series, ebitda: pd.Series) -> pd.Series:
+    return enterprise_value / ebitda
+
+
+def _gross_margin(gross_profit: pd.Series, revenue: pd.Series) -> pd.Series:
+    return gross_profit / revenue
+
+
+# Published by financetoolkit under the right name with the wrong formula, or
+# with one that does not meet the figures published next to it. Its receivables
+# turnover is receivables over sales, the inverse of a turnover (and of its own
+# inventory and payables ones), so « > 10 » matched nobody. Its EBITDA is the
+# operating income plus D&A, not the ``ebitda`` of the row: a net debt of -1.0
+# time the one was -33.6 times the other. Its gross margin is net of the cost of
+# revenue, which is not always what the gross profit is net of.
+OWN_FORMULAS: dict[str, Callable[..., pd.Series]] = {
+    "receivables_turnover": _receivables_turnover,
+    "net_debt_to_ebitda_ratio": _net_debt_to_ebitda,
+    "ev_to_ebitda_ratio": _ev_to_ebitda,
+    "gross_margin": _gross_margin,
+}
 
 # A multiple over a non-positive denominator sign-flips: a loss gives a
 # negative P/E that passes `P/E < 12`, negative equity a « cheap » P/B and a
 # « quality » ROE. Those cells are undefined (NaN) — the guards extras.py and
-# ttm.py already apply. Each entry names the inputs that must be > 0.
+# ttm.py already apply, and so is every margin of a year whose revenue is
+# negative (a fund's, or Plug Power's 2020, with an « operating margin » of
+# 627 % on a loss). Each entry names the inputs that must be > 0.
 POSITIVE_DENOMINATORS: dict[str, tuple[str, ...]] = {
+    **{
+        column: ("revenue",)
+        for column in (
+            "gross_margin",
+            "operating_margin",
+            "net_profit_margin",
+            "income_before_tax_profit_margin",
+            "EBIT_to_revenue",
+            "operating_cash_flow_sales_ratio",
+            "cash_conversion_efficiency",
+            "operating_ratio",
+            "sga_to_revenue_ratio",
+            "ev_to_sales_ratio",
+            "days_of_sales_outstanding",
+            "cash_conversion_cycle",
+            "operating_cycle",
+        )
+    },
     "price_to_earnings_ratio": ("earnings_per_share",),
     "price_to_book_ratio": ("book_value_per_share",),
     "return_on_equity": ("total_equity", "average_total_equity"),
@@ -82,8 +123,19 @@ POSITIVE_DENOMINATORS: dict[str, tuple[str, ...]] = {
     "price_to_free_cash_flow_ratio": ("free_cash_flow",),
     "ev_to_operating_cashflow_ratio": ("operating_cashflow",),
     "ev_to_ebit": ("earnings_before_interest_and_taxes",),
-    # financetoolkit's EBITDA here is operating income + D&A
-    "ev_to_ebitda_ratio": ("_operating_ebitda",),
+    "ev_to_ebitda_ratio": ("ebitda",),
+    "net_debt_to_ebitda_ratio": ("ebitda",),
+    "dividend_payout_ratio": ("net_income",),
+    "income_quality_ratio": ("net_income",),
+    "tax_burden_ratio": ("income_before_tax",),
+    "effective_tax_rate": ("income_before_tax",),
+    "net_income_per_ebt": ("_taxed_income",),
+    "interest_burden_ratio": ("operating_income",),
+    "interest_coverage_ratio": ("interest_expense",),
+    "EBT_to_EBIT": ("earnings_before_interest_and_taxes",),
+    "free_cash_flow_operating_cash_flow_ratio": ("operating_cashflow",),
+    "return_on_capital_employed": ("_capital_employed",),
+    "short_term_coverage_ratio": ("_trade_capital",),
 }
 
 
@@ -181,8 +233,12 @@ def build_inputs(canonical: pd.DataFrame, price: pd.Series | None = None) -> dic
     # total dividends under the param name the payout/ROIC functions expect;
     # abs() tolerates either sign convention for the reported outflow
     inputs["dividends"] = c["dividends_paid"].abs()
+    inputs["ebitda"] = c["ebitda"]
+    inputs["gross_profit"] = c["gross_profit"]
     # guard-only (no ratio parameter is named like this): see POSITIVE_DENOMINATORS
-    inputs["_operating_ebitda"] = c["operating_income"] + c["depreciation_and_amortization"]
+    inputs["_capital_employed"] = c["total_assets"] - c["current_liabilities"]
+    inputs["_taxed_income"] = c["net_income"] + c["income_tax_expense"]
+    inputs["_trade_capital"] = c["accounts_receivable"] + c["inventory"] - c["accounts_payable"]
 
     # net debt needs no price: an audited-only listing without a quote still
     # gets net_debt_to_ebitda (it used to be built inside the price block)
@@ -259,6 +315,7 @@ def price_dependent_ratio_columns() -> frozenset[str]:
         {field: [i + 2.0, i + 3.0, i + 4.0] for i, field in enumerate(CANONICAL_FIELDS)},
         index=periods,
     )
+    canonical["total_assets"] *= 100.0  # more than any part of it
     price = pd.Series([float("nan"), float("nan"), 5.0], index=periods)
     ratios = compute_ratios(canonical, price)
     return frozenset(ratios.columns[ratios.iloc[:-1].isna().all()])

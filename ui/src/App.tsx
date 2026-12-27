@@ -122,6 +122,8 @@ export default function App() {
   const [statusData, setStatusData] = useState<StatusResponse | null>(null);
   const [statusLine, setStatusLine] = useState("");
   const [fieldInfos, setFieldInfos] = useState<FieldInfo[]>([]);
+  // a retry starts over what each part read on its own: remounted, it reads again
+  const [reloads, setReloads] = useState(0);
   const [exporting, setExporting] = useState(false);
   // a truncated export says so next to the button (never a silent partial file)
   const [exportNote, setExportNote] = useState<string | null>(null);
@@ -218,6 +220,8 @@ export default function App() {
     setRunning(true);
     await restart().catch(() => {}); // the screen itself reports what fails
     loadFields();
+    loadStatus();
+    setReloads((n) => n + 1);
     await runScreen(...lastScreen.current);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [runScreen]);
@@ -250,6 +254,17 @@ export default function App() {
     [ranQuery, sort, mainOnly],
   );
 
+  const loadStatus = () => {
+    status()
+      .then((s) => {
+        setStatusData(s);
+        const universe = s.universe ?? "?";
+        const snapshot = s.snapshot ? "snapshot ✓" : "no snapshot yet";
+        setStatusLine(`universe ${universe} · ${snapshot}`);
+      })
+      .catch(() => setStatusLine(STATIC_MODE ? "status unavailable" : "api unreachable"));
+  };
+
   const loadFields = () => {
     fields()
       .then((fs) => setFieldInfos(fs.filter((f) => !isHiddenField(f.name))))
@@ -259,14 +274,7 @@ export default function App() {
   useEffect(() => {
     runScreen(route.q ?? DEFAULT_QUERY, route.sort ?? DEFAULT_SORT, 1);
     loadFields();
-    status()
-      .then((s) => {
-        setStatusData(s);
-        const universe = s.universe ?? "?";
-        const snapshot = s.snapshot ? "snapshot ✓" : "no snapshot yet";
-        setStatusLine(`universe ${universe} · ${snapshot}`);
-      })
-      .catch(() => setStatusLine("api unreachable"));
+    loadStatus();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -288,6 +296,15 @@ export default function App() {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [route.q, route.sort, route.mainOnly]);
+
+  // The Screener pill and the wordmark lead to a bare #/ while the rows stay
+  // on screen: put the screen back in the address, or a refresh and a shared
+  // link would lose it. Nothing runs, and a query being typed stays.
+  useEffect(() => {
+    if (route.view !== "screener" || route.q !== null || ranQuery === null) return;
+    handledUrl.current = { q: ranQuery, sort: sort || DEFAULT_SORT, mainOnly };
+    navigate({ ...route, q: ranQuery, sort, mainOnly }, { replace: true });
+  }, [route, ranQuery, sort, mainOnly, navigate]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -331,17 +348,17 @@ export default function App() {
   // static mode: a column picked AFTER (or while) the screen ran was not read —
   // re-read the same page with it once the engine is idle (the API always
   // returns every column). One attempt per column set: a failing re-read must
-  // not retry forever.
+  // not retry forever. Once nothing is missing the attempt is over: the same
+  // column, removed then added again, is read again.
   const rereadFor = useRef("");
   useEffect(() => {
     if (!STATIC_MODE || running || ranQuery === null || !result?.rows.length) return;
     const have = result.rows[0];
     const missing = visibleColumns.filter((c) => !(c in have) && availableColumns.includes(c));
     const key = missing.join(",");
-    if (missing.length && rereadFor.current !== key) {
-      rereadFor.current = key;
-      runScreen(ranQuery, sort, page);
-    }
+    if (rereadFor.current === key) return;
+    rereadFor.current = key;
+    if (missing.length) runScreen(ranQuery, sort, page);
   }, [visibleColumns, running, result, ranQuery, sort, page, availableColumns, runScreen]);
 
   // an older dataset does not know its main listings: nothing to switch
@@ -381,7 +398,7 @@ export default function App() {
         <ThemeToggle pref={themePref} onPref={setThemePref} />
       </header>
 
-      {STATIC_MODE && <CoverageBanner />}
+      {STATIC_MODE && <CoverageBanner key={reloads} />}
 
       {route.view === "screener" && (
         <>
@@ -403,6 +420,7 @@ export default function App() {
           />
           <div className="toolbar">
             <PresetsMenu
+              key={reloads}
               currentQuery={query}
               activeDsl={ranQuery}
               mainOnly={mainOnly}
@@ -536,6 +554,7 @@ export default function App() {
               onSort={toggleSort}
               hrefFor={companyHref}
               onAllListings={mainOnly ? showAllListings : undefined}
+              page={page}
             />
           )}
         </>

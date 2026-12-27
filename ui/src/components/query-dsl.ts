@@ -11,6 +11,7 @@ export { quote };
 
 const NUMBER_OPS = [">", ">=", "<", "<=", "=", "!=", "IN"] as const;
 const STRING_OPS = ["=", "!=", "IN"] as const;
+const BOOLEAN_OPS = ["=", "!="] as const;
 export type Op = (typeof NUMBER_OPS)[number];
 
 export interface Condition {
@@ -29,6 +30,7 @@ export interface Group {
 export type FieldTypes = Map<string, FieldInfo["type"]>;
 
 export function operatorsFor(type: FieldInfo["type"]): readonly Op[] {
+  if (type === "boolean") return BOOLEAN_OPS;
   return type === "number" ? NUMBER_OPS : STRING_OPS;
 }
 
@@ -43,6 +45,7 @@ export function emptyGroup(op: "AND" | "OR" = "OR"): Group {
 function literal(raw: string, type: FieldInfo["type"]): string | null {
   const trimmed = raw.trim();
   if (!trimmed) return null;
+  if (type === "boolean") return trimmed === "true" || trimmed === "false" ? trimmed : null;
   if (type === "number") {
     const num = Number(trimmed);
     return Number.isFinite(num) ? String(num) : null;

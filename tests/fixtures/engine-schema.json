@@ -1,5 +1,5 @@
 {
-  "engine_schema_version": 27,
+  "engine_schema_version": 28,
   "columns": [
     "EBIT_to_revenue",
     "EBIT_to_revenue_growth",

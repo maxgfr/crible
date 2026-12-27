@@ -180,3 +180,34 @@ def test_old_dump_features_do_not_replace_the_fresher_bars(tmp_path) -> None:
     assert row["price_asof"] == "2026-08-04"
     assert row["return_6m"] == pytest.approx(-0.10)
     assert row["high_52w_proximity"] == pytest.approx(0.90)
+
+
+def test_a_quote_without_momentum_leaves_that_of_the_bars() -> None:
+    """Four listings in five outside the American dumps had none: a TradingView
+    close every day, bars four times a year."""
+    from crible.compute.snapshot import build_symbol_snapshot
+
+    from tests.test_fr003_compute import IMPROVING, income_frame
+
+    frames = {(s, "annual"): income_frame(rows, ["2023", "2024", "2025"]) for s, rows in IMPROVING.items()}
+    frames[("prices", "daily")] = daily_bars(n=300, start="2025-01-01")  # ends 2025-10-27
+    empty = dict.fromkeys(["return_6m", "return_12_1", "high_52w_proximity", "volatility_1y"], float("nan"))
+
+    def latest(asof: str) -> pd.Series:
+        quote = {"price_quote": (42.0, asof), "quote_features": {**empty, "momentum_asof": None}}
+        return build_symbol_snapshot("M.PA", frames, computed_at=1.0, **quote).iloc[-1]
+
+    assert latest("2025-12-26")["price_asof"] == "2025-12-26"
+    assert latest("2025-12-26")["return_6m"] == pytest.approx(latest("2025-10-01")["return_6m"])
+    # a crawl missed since: nothing says what the share did
+    assert pd.isna(latest("2026-07-17")["return_6m"])
+
+
+def test_a_bar_without_a_readable_date_is_left_out() -> None:
+    from crible.compute.momentum import bars_features
+    from crible.price_series import normalize_yf_bars
+
+    bars = daily_bars(400)
+    broken = pd.concat([bars.astype({"date": object}), pd.DataFrame({"date": ["bad"], "close": [1e6]})])
+    assert bars_features(broken) == pytest.approx(bars_features(bars))
+    assert normalize_yf_bars(broken, "X.PA")["close"].max() < 1e6

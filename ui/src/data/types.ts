@@ -73,7 +73,7 @@ export interface ProviderInfo {
 
 export interface FieldInfo {
   name: string;
-  type: "number" | "string";
+  type: "number" | "string" | "boolean";
 }
 
 export interface SearchHit {

@@ -196,3 +196,14 @@ def test_the_year_never_replaces_newer_or_same_quarters() -> None:
     newer = [*QUARTER_ENDS[1:], "2026-03-31"]
     later = build_symbol_snapshot("T.PA", {**annual, **quarterly_frames(newer)}, computed_at=1.0)
     assert later.iloc[-1]["ttm_revenue"] == pytest.approx(500.0)
+
+
+def test_a_year_under_a_bare_label_is_a_year_too() -> None:
+    """ESEF files its years as « 2025 »."""
+    annual = {
+        ("income", "annual"): income_frame({"TotalRevenue": [60.0], "NetIncome": [6.0]}, ["2025"]),
+        ("cashflow", "annual"): income_frame({"OperatingCashFlow": [7.0]}, ["2025"]),
+    }
+    quarters = quarterly_frames(["2024-12-31", "2025-03-31", "2025-06-30", "2025-09-30"], revenue=[10.0] * 4)
+    row = build_symbol_snapshot("X.PA", {**annual, **quarters}, price_quote=(10.0, "2026-03-02")).iloc[-1]
+    assert row["ttm_revenue"] == 60.0

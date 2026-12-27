@@ -255,6 +255,15 @@
       ]
     },
     {
+      "query": "top10k = 1 AND primary_listing IN (true, 0)",
+      "sql": "(\"top10k\" = ?) AND (\"primary_listing\" IN (?, ?))",
+      "params": [
+        1.0,
+        1.0,
+        0.0
+      ]
+    },
+    {
       "query": "(((piotroski_f > 1)))",
       "sql": "\"piotroski_f\" > ?",
       "params": [
@@ -390,6 +399,24 @@
       "message": "'top10k' is a true/false field at position 0 — compare it to true or false, e.g. top10k = true",
       "position": 0,
       "hint": "compare it to true or false, e.g. top10k = true"
+    },
+    {
+      "query": "piotroski_f = true",
+      "message": "'piotroski_f' is a numeric field at position 0 — compare it to a number, e.g. piotroski_f > 0",
+      "position": 0,
+      "hint": "compare it to a number, e.g. piotroski_f > 0"
+    },
+    {
+      "query": "top10k = 2",
+      "message": "'top10k' is a true/false field at position 0 — compare it to true or false, e.g. top10k = true",
+      "position": 0,
+      "hint": "compare it to true or false, e.g. top10k = true"
+    },
+    {
+      "query": "piotroski_f IN (7, false)",
+      "message": "'piotroski_f' is a numeric field at position 0 — compare it to a number, e.g. piotroski_f > 0",
+      "position": 0,
+      "hint": "compare it to a number, e.g. piotroski_f > 0"
     },
     {
       "query": "country IN ('FR', 5)",

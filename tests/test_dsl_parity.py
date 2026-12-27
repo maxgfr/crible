@@ -79,6 +79,7 @@ CASES = [
     "name = 'Société Générale' AND country = 'FR'",
     "name = '😀' AND piotroski_f > 1",
     "top10k = false",
+    "top10k = 1 AND primary_listing IN (true, 0)",
     "(((piotroski_f > 1)))",
     # a backslash before a line end: JS's `.` stops at more of them than Python's
     "name = 'a\\\u2028b' OR name = \"a\\\rb\"",
@@ -111,6 +112,10 @@ ERRORS = [
     "sector = 5",
     'revenue = "abc"',
     "top10k = 'yes'",
+    # true is not the number 1, nor is 2 a truth
+    "piotroski_f = true",
+    "top10k = 2",
+    "piotroski_f IN (7, false)",
     "country IN ('FR', 5)",
     # difflib tie-break: the LARGEST name wins an equal ratio
     "growth > 1",

@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import pandas as pd
 
-from crible.compute.canonical import prior_period
+from crible.compute.canonical import finite, prior_period
 
 FLAG_COLUMNS = [
     "montier_ni_cfo_diverging",
@@ -46,14 +46,14 @@ def montier_components(canonical: pd.DataFrame) -> pd.DataFrame:
         return (metric < p).astype(float).where(metric.notna() & p.notna())
 
     ni_cfo_gap = c["net_income"] - c["operating_cashflow"]
-    dso = c["accounts_receivable"] / c["revenue"]
-    dsi = c["inventory"] / c["cost_of_goods_sold"]
+    dso = finite(c["accounts_receivable"] / c["revenue"])
+    dsi = finite(c["inventory"] / c["cost_of_goods_sold"])
     other_current_assets = (
         c["current_assets"] - c["cash_and_equivalents"] - c["accounts_receivable"] - c["inventory"]
     )
-    oca_to_rev = other_current_assets / c["revenue"]
-    dep_rate = c["depreciation_and_amortization"] / c["gross_ppe"]
-    asset_growth = c["total_assets"] / prev(c["total_assets"]) - 1
+    oca_to_rev = finite(other_current_assets / c["revenue"])
+    dep_rate = finite(c["depreciation_and_amortization"] / c["gross_ppe"])
+    held = prev(c["total_assets"]).where(lambda total: total > 0)
 
     out = pd.DataFrame(
         {
@@ -62,9 +62,10 @@ def montier_components(canonical: pd.DataFrame) -> pd.DataFrame:
             "montier_dsi_rising": rising(dsi),
             "montier_oca_to_rev_rising": rising(oca_to_rev),
             "montier_depr_declining": falling(dep_rate),
-            "montier_asset_growth_high": (asset_growth > ASSET_GROWTH_THRESHOLD)
+            # not as a ratio: 110 / 100 - 1 is a little more than 0.1
+            "montier_asset_growth_high": (c["total_assets"] - held > ASSET_GROWTH_THRESHOLD * held)
             .astype(float)
-            .where(asset_growth.notna()),
+            .where(c["total_assets"].notna() & held.notna()),
         },
         index=canonical.index,
     )

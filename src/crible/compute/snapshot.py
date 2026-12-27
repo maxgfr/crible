@@ -9,6 +9,7 @@ half-written snapshot.
 from __future__ import annotations
 
 import contextlib
+import functools
 import logging
 import re
 import time
@@ -20,25 +21,30 @@ import pandas as pd
 
 from crible.compute.canonical import (
     CANONICAL_FIELDS,
+    CORE_FLOWS,
     FIELD_CANDIDATES,
     OUTFLOW_FIELDS,
     SHARE_FIELDS,
     build_canonical,
     drop_partial_periods,
     price_shares,
+    same_fiscal_year,
+    settle_identities,
     yoy_growth,
 )
 from crible.compute.extras import compute_extras
 from crible.compute.momentum import FEATURE_COLUMNS as MOMENTUM_COLUMNS
 from crible.compute.momentum import bars_features
 from crible.compute.ranks import attach_ranks
-from crible.compute.receipts import NOT_A_RECEIPT, in_receipts, load_receipts
-from crible.compute.ttm import TTM_COLUMNS, select_ttm, ttm_ratios
+from crible.compute.receipts import NOT_A_RECEIPT, SAME, in_receipts, load_receipts
+from crible.compute.share_counts import is_split, load_share_census, settle_share_counts
+from crible.compute.ttm import TTM_COLUMNS, TTM_RATIOS, select_ttm, ttm_ratios
 from crible.compute.ratios import RATIO_DENYLIST, compute_ratios, price_dependent_ratio_columns
 from crible.compute.scores import all_scores
 from crible.ingest.raw import RawInventory, iter_raw_files
 from crible.providers.audited import merge_audited
 from crible.providers.fx import (
+    HOME_CURRENCIES,
     dollar_bars,
     foreign_quote,
     home_closes,
@@ -81,6 +87,9 @@ def latest_close(frames: dict[tuple[str, str], pd.DataFrame]) -> tuple[float, st
 # source only when that one is this close in time (a months-old crawl must not
 # supply return_6m next to a fresh dump close)
 FEATURE_FILL_DAYS = 7
+# the bars are crawled four times a year, the quotes every day: their momentum
+# stands until the next crawl, not after a missed one
+MAX_MOMENTUM_AGE_DAYS = 120
 
 
 def build_symbol_snapshot(
@@ -98,6 +107,9 @@ def build_symbol_snapshot(
     unpriced: bool = False,
     receipts: float = NOT_A_RECEIPT,
     receipt_close: float | None = None,
+    share_census: tuple[float, float] | None = None,
+    class_ratio: float | None = None,
+    splits_until: str | None = None,
 ) -> pd.DataFrame:
     """One symbol's rows: merged canonical fields → price → per-period blocks
     → latest-row overlays (momentum, TTM) → provenance. ±inf never leaves:
@@ -113,11 +125,17 @@ def build_symbol_snapshot(
     ``receipts``: for an American receipt, how many the whole company is worth
     (``compute/receipts.py``): its share counts are brought to receipts, and
     without an answer nothing is priced. ``receipt_close``: the receipt's price
-    in dollars, that of this line unless it is not the receipt."""
-    canonical, audited_fields = _merge_audited(build_canonical(frames), audited_frames, symbol)
+    in dollars, that of this line unless it is not the receipt.
+    ``share_census``: how many shares the company is worth in the cap census, and
+    at which close (``compute/share_counts.py``). ``class_ratio``: of this class
+    for one of the class Yahoo counts in. ``splits_until``: the day the split
+    events were last asked for."""
+    canonical, audited_fields = _merge_audited(
+        build_canonical(frames, average_from_end=False), audited_frames, symbol
+    )
     if canonical.empty:
         return pd.DataFrame()
-    canonical = _end_shares_as_filed(canonical, frames, splits or [], audited_fields)
+    canonical, as_filed = _shares_as_filed(canonical, frames, splits or [], audited_fields)
     price_asof: str | None = None
     if price is None:
         # _resolve_price derives the bars' features itself
@@ -126,12 +144,18 @@ def build_symbol_snapshot(
         features = bars_features(frames.get(("prices", "daily")))
         if quote_features is not None:
             features = _fill_features(features, quote_features)
+    closed = _last_year_with_flows(canonical, price_asof)
+    if len(closed) < len(canonical):
+        canonical = closed
+        if price is not None:
+            price = price.iloc[-len(canonical) :].set_axis(canonical.index)
     if price is not None and price_asof and _stale_period(canonical.index[-1], price_asof):
         # a 2015 fiscal year priced at today's close is no P/E at all
         price = pd.Series(float("nan"), index=price.index)
     if price is not None and (unpriced or preferred or is_preferred(symbol)):
         price = pd.Series(float("nan"), index=price.index)
     reporting = currency[1] if currency else None
+    quoted_price = float(price.iloc[-1]) if price is not None else float("nan")
     parity = None
     if price is not None and receipt_close:
         quoted, _, rates = currency or (None, None, None)
@@ -142,7 +166,22 @@ def build_symbol_snapshot(
         # an all-NaN price keeps the price-ratio columns, empty
         price = price * factor if factor is not None else pd.Series(float("nan"), index=price.index)
     if price is not None:
-        split = _split_factor(canonical, frames, splits or [], price_asof, audited_fields)
+        split = _split_factor(canonical, frames, splits or [], price_asof, as_filed)
+        if receipts == NOT_A_RECEIPT and quoted_price > 0:
+            settled = settle_share_counts(
+                canonical,
+                split,
+                (_split_since_period(canonical, frames, splits or [], price_asof), 1.0),
+                share_census,
+                quoted_price,
+                held_price=_price_before(frames, splits or [], price_asof),
+                class_ratio=class_ratio,
+                splits_known=not splits_until
+                or not price_asof
+                or (pd.to_datetime(price_asof) - pd.to_datetime(splits_until)).days <= SPLITS_LATE_DAYS,
+            )
+            canonical, split = settled or (canonical, split)
+            price = price if settled else price * float("nan")
         counted = in_receipts(canonical, receipts, split, parity)
         if counted is None:
             price = pd.Series(float("nan"), index=price.index)
@@ -167,24 +206,42 @@ def _merge_audited(
     takes the audited frames as its base. Returns the per-period list of
     fields that came from the audited layer."""
     if not audited_frames:
-        return canonical, {}
+        return _averages_from_ends(canonical, {}), {}
     from crible.compute.reconcile import align_periods, reconcile
     from crible.providers.edgar import MIN_PLAUSIBLE_SHARES
 
-    audited = build_canonical(audited_frames)
+    audited = build_canonical(audited_frames, average_from_end=False)
     # raw parsed before the source floor existed still carries MCD's 713.4
     # "shares": a scale error never outranks the scraped count
     for column in ("shares_outstanding", "shares_outstanding_end"):
         audited[column] = audited[column].where(audited[column] >= MIN_PLAUSIBLE_SHARES)
     if canonical.empty:
         fields = {str(p): [c for c in audited.columns if pd.notna(audited.loc[p, c])] for p in audited.index}
-        return audited, fields
+        return _averages_from_ends(audited, fields), fields
     if audited.empty:
-        return canonical, {}
-    result = reconcile(canonical, align_periods(audited, canonical.index), symbol=symbol)
+        return _averages_from_ends(canonical, {}), {}
+    audited = _on_scale(align_periods(audited, canonical.index), canonical)
+    if audited.empty:
+        return _averages_from_ends(canonical, {}), {}
+    result = reconcile(canonical, audited, symbol=symbol)
     # again on the union: a source with no flow of its own kept all its dates
-    merged = drop_partial_periods(result.merged)
-    return merged, {p: f for p, f in result.audited_fields.items() if p in merged.index}
+    merged = drop_partial_periods(settle_identities(result.merged, canonical, result.audited_fields))
+    fields = {p: f for p, f in result.audited_fields.items() if p in merged.index}
+    return _averages_from_ends(merged, fields), fields
+
+
+def _averages_from_ends(canonical: pd.DataFrame, audited_fields: dict[str, list[str]]) -> pd.DataFrame:
+    """The period-end share count where no source gives the average of the year,
+    as audited as it is itself: the one of a filing stood for a scraped average
+    that was the right one."""
+    if canonical.empty:
+        return canonical
+    average, end = canonical["shares_outstanding"], canonical["shares_outstanding_end"]
+    for period in canonical.index[average.isna() & end.notna()]:
+        fields = audited_fields.get(str(period), [])
+        if "shares_outstanding_end" in fields:
+            fields.append("shares_outstanding")
+    return canonical.assign(shares_outstanding=average.fillna(end))
 
 
 def _fill_features(primary: dict, fallback: dict | None) -> dict:
@@ -221,7 +278,13 @@ def _resolve_price(
         return None, None, _fill_features(bar_features, quote_features)
     bars_asof = str(crawled[1]) if crawled is not None else None
     dated = quote_features.get("momentum_asof")
-    quote_asof = str(dated if pd.notna(dated) else price_quote[1]) if price_quote is not None else None
+    # a quote alone says nothing of the momentum, whatever its date
+    held = price_quote is not None and any(
+        pd.notna(quote_features.get(col, float("nan"))) for col in MOMENTUM_COLUMNS
+    )
+    quote_asof = str(dated if pd.notna(dated) else price_quote[1]) if held else None
+    if not held and bars_asof and _days_between(bars_asof, str(close[1])) > MAX_MOMENTUM_AGE_DAYS:
+        bar_features = {}
     from_quote = quote_asof is not None and (bars_asof is None or quote_asof > bars_asof)
     primary, secondary = (quote_features, bar_features) if from_quote else (bar_features, quote_features)
     if (
@@ -240,6 +303,8 @@ def _resolve_price(
     return price, price_asof, features
 
 
+# the events are asked for every day: this late, a split may be missing
+SPLITS_LATE_DAYS = 10
 # two sources date one split up to a few sessions apart; two real splits at
 # the same ratio never come this close
 SPLIT_SAME_EVENT_DAYS = 5
@@ -250,10 +315,10 @@ def _split_factor(
     frames: dict[tuple[str, str], pd.DataFrame],
     splits: list[tuple[str, float]],
     price_asof: str | None,
-    audited_fields: dict[str, list[str]],
+    as_filed: set[str],
 ) -> float:
     """Cumulative split ratio between the latest period's share count and the
-    price: splits dated after the period end (and, when the count is Yahoo's,
+    price: splits dated after the period end (and, for a count not ``as_filed``,
     after the statements' fetch — Yahoo restates counts for past splits), up
     to the price date. Sources: the crawled bars' "Stock Splits" column and
     the dump's split events."""
@@ -261,38 +326,70 @@ def _split_factor(
     if pd.isna(end):
         return 1.0
     after = end
-    if "shares_outstanding" not in audited_fields.get(str(canonical.index[-1]), []):
+    # the count the price is multiplied by, not always the average
+    priced = price_shares(canonical).iloc[-1] == canonical["shares_outstanding_end"].iloc[-1]
+    field = "shares_outstanding_end" if priced else "shares_outstanding"
+    if field not in as_filed:
         after = max(after, fetched)
     until = pd.to_datetime(str(price_asof)[:10], errors="coerce") if price_asof else pd.NaT
     return _cumulative_split(frames, splits, after, until)
 
 
-def _end_shares_as_filed(
+def _split_since_period(
+    canonical: pd.DataFrame,
+    frames: dict[tuple[str, str], pd.DataFrame],
+    splits: list[tuple[str, float]],
+    price_asof: str | None,
+) -> float:
+    """Every split between the latest period's end and the price: what a count
+    nobody restated is multiplied by."""
+    end = _count_dates(canonical, frames)[0]
+    until = pd.to_datetime(str(price_asof)[:10], errors="coerce") if price_asof else pd.NaT
+    return 1.0 if pd.isna(end) else _cumulative_split(frames, splits, end, until)
+
+
+def _price_before(
+    frames: dict[tuple[str, str], pd.DataFrame],
+    splits: list[tuple[str, float]],
+    price_asof: str | None,
+) -> float | None:
+    """The last crawled close, at the split of the day of the price; None when it
+    is the price itself."""
+    crawled = latest_close(frames)
+    if crawled is None or not price_asof or crawled[1] >= str(price_asof)[:10]:
+        return None
+    day, until = (pd.to_datetime(d[:10], errors="coerce") for d in (crawled[1], str(price_asof)))
+    return None if pd.isna(day) or pd.isna(until) else crawled[0] / _cumulative_split({}, splits, day, until)
+
+
+def _shares_as_filed(
     canonical: pd.DataFrame,
     frames: dict[tuple[str, str], pd.DataFrame],
     splits: list[tuple[str, float]],
     audited_fields: dict[str, list[str]],
-) -> pd.DataFrame:
-    """Both share counts of a period on one basis. An audited average counts
-    the shares of before a split that follows the latest year, Yahoo's
-    period-end count those of after it: one price cannot meet both. The
-    period-end count goes back to the filing's basis, in every year where that
-    is what brings the two together."""
+) -> tuple[pd.DataFrame, set[str]]:
+    """Both share counts of a period on one basis, and which of the latest year
+    are on the filing's. An audited one counts the shares of before a split that
+    follows the latest year, Yahoo's those of after it: one price cannot meet
+    both. Yahoo's goes back to the filing's basis, in every year where that is
+    what brings the two together."""
+    latest = set(SHARE_FIELDS) & set(audited_fields.get(str(canonical.index[-1]), []))
     end, fetched = _count_dates(canonical, frames)
     if pd.isna(end) or fetched <= end:
-        return canonical
+        return canonical, latest
     ratio = _cumulative_split(frames, splits, end, fetched)
     if ratio == 1.0:
-        return canonical
-    audited = [audited_fields.get(str(period), []) for period in canonical.index]
-    mixed = np.array(["shares_outstanding" in f and "shares_outstanding_end" not in f for f in audited])
-    average, held = (
-        canonical[field].where(canonical[field] > 0)
-        for field in ("shares_outstanding", "shares_outstanding_end")
-    )
-    closer = np.log(held / ratio / average).abs() < np.log(held / average).abs()
-    as_filed = canonical["shares_outstanding_end"].where(~(mixed & closer), held / ratio)
-    return canonical.assign(shares_outstanding_end=as_filed)
+        return canonical, latest
+    counts = {}
+    for field, other in (SHARE_FIELDS, SHARE_FIELDS[::-1]):
+        audited = [audited_fields.get(str(period), []) for period in canonical.index]
+        mixed = np.array([other in f and field not in f for f in audited])
+        held, filed = (canonical[f].where(canonical[f] > 0) for f in (field, other))
+        closer = np.log(held / ratio / filed).abs() < np.log(held / filed).abs()
+        counts[field] = canonical[field].where(~(mixed & closer), held / ratio)
+        if (mixed & closer).iloc[-1]:
+            latest = latest | {field}
+    return canonical.assign(**counts), latest
 
 
 def _count_dates(
@@ -334,6 +431,8 @@ def _cumulative_split(
     for day, ratio in events:
         when = pd.to_datetime(str(day)[:10], errors="coerce")
         if pd.isna(when) or when <= after or (pd.notna(until) and when > until) or ratio <= 0:
+            continue
+        if not is_split(ratio):
             continue
         # the same split from both sources counts once — and the two rarely
         # agree on the day (ex-date in the dump, next session in the bars)
@@ -378,6 +477,19 @@ def _load_splits(data_dir: Path | str) -> dict[str, list[tuple[str, float]]]:
 # months after year end, the next one 12 months later — 18 months is the
 # outer edge of "the latest accounts")
 MAX_PRICED_PERIOD_AGE_DAYS = 550
+
+
+def _last_year_with_flows(canonical: pd.DataFrame, price_asof: str | None) -> pd.DataFrame:
+    """``canonical`` without the rows that follow its last year with a core flow:
+    a half-year balance booked under its year, a year Yahoo has opened with a
+    share count and nothing else. As the latest row, one of them left the company
+    without revenue, P/E or score. They stay when the year before is too old to be
+    priced: it would say less."""
+    has_flow = canonical[list(CORE_FLOWS)].notna().any(axis=1).to_numpy()
+    if has_flow[-1] or not has_flow.any():
+        return canonical
+    closed = canonical.iloc[: int(np.flatnonzero(has_flow)[-1]) + 1]
+    return canonical if price_asof and _stale_period(closed.index[-1], price_asof) else closed
 
 
 def _stale_period(period, price_asof: str) -> bool:
@@ -723,6 +835,20 @@ def is_fractional_receipt(symbol: str, name: str | None = None) -> bool:
     return _BDR.fullmatch(symbol) is not None or bool(name and re.search(r"\bCDR\b", name))
 
 
+def _unpriceable(
+    symbol: str,
+    names: dict[str, str],
+    quote_currency: str | None,
+    reporting: str | None,
+    countries: dict[str, str],
+) -> bool:
+    """No price of this line can be set against its statements: a fraction of a
+    share, or a quote abroad with the statements' currency unknown."""
+    return is_fractional_receipt(symbol, names.get(symbol)) or (
+        not reporting and foreign_quote(quote_currency, countries.get(symbol))
+    )
+
+
 US_EXCHANGES = ("NYSE", "NASDAQ", "AMEX")
 
 
@@ -778,16 +904,74 @@ def _holds_amounts(frame: pd.DataFrame) -> bool:
     return bool(frame[amounts].notna().any(axis=None))
 
 
+def _without_amounts(
+    scraped: dict[tuple[str, str], pd.DataFrame], audited: dict[tuple[str, str], pd.DataFrame]
+) -> dict[tuple[str, str], pd.DataFrame]:
+    """What has no currency in ``scraped``: the price bars, and the share counts
+    of the years ``audited`` has (another one would be a year of no figure)."""
+    filed: dict[str, set[str]] = {}
+    for (_, freq), frame in audited.items():
+        filed.setdefault(freq, set()).update(frame["period"].astype(str) if "period" in frame else ())
+    kept = {}
+    for key, frame in scraped.items():
+        counts = [c for c in frame.columns if c in SHARE_COUNT_COLUMNS]
+        if key[0] == "prices":
+            kept[key] = frame
+        elif counts and "period" in frame:
+            years = filed.get(key[1], set())
+            of_filing = [any(same_fiscal_year(str(p), year) for year in years) for p in frame["period"]]
+            kept[key] = frame.loc[of_filing, ["period", *counts]]
+    return kept
+
+
 def _audited_currency(per_provider: dict[str, dict[tuple[str, str], pd.DataFrame]]) -> str | None:
     """The reporting currency of the audited layer: its first source (in
     precedence order) that holds an amount — a share count has no currency."""
-    for provider, frames in per_provider.items():
-        if not any(_holds_amounts(frame) for frame in frames.values()):
-            continue
-        if provider in AUDITED_CURRENCIES:
-            return AUDITED_CURRENCIES[provider]
-        return _reporting_currency(frames)
-    return None
+    source = _audited_source(per_provider)
+    if source is None or source in AUDITED_CURRENCIES:
+        return AUDITED_CURRENCIES.get(source or "")
+    return _reporting_currency(per_provider[source])
+
+
+def _audited_source(per_provider: dict[str, dict[tuple[str, str], pd.DataFrame]]) -> str | None:
+    amounts = (p for p, frames in per_provider.items() if any(_holds_amounts(f) for f in frames.values()))
+    return next(amounts, None)
+
+
+def _of_one_currency(
+    per_provider: dict[str, dict[tuple[str, str], pd.DataFrame]],
+) -> dict[str, dict[tuple[str, str], pd.DataFrame]]:
+    """Without the sources that count in another currency than the first: a group
+    that reports in dollars to its market files pounds in its country's register,
+    and the merge has one currency."""
+    first = _audited_currency(per_provider)
+    others = {provider: _audited_currency({provider: frames}) for provider, frames in per_provider.items()}
+    return {
+        provider: {} if first and others[provider] not in (None, first) else frames
+        for provider, frames in per_provider.items()
+    }
+
+
+def _without_segment_totals(
+    per_provider: dict[str, dict[tuple[str, str], pd.DataFrame]],
+) -> dict[str, dict[tuple[str, str], pd.DataFrame]]:
+    """companyfacts holds every figure of a filing, and the « operating income »
+    of a company that publishes none is the sum of its segments, before what they
+    leave out (Ingevity: 418.7 million dollars, on a loss of 142). The other file
+    of the SEC holds the statements alone: an operating income none of its years
+    has is in no statement."""
+    income = ("income", "annual")
+    facts, stated = per_provider.get("edgar", {}), per_provider.get("edgar-fsds", {}).get(income)
+    held = facts.get(income)
+    if held is None or stated is None or "OperatingIncome" not in held or "NetIncome" not in stated:
+        return per_provider
+    if stated["NetIncome"].notna().sum() == 0 or stated.get("OperatingIncome", pd.Series()).notna().any():
+        return per_provider
+    trimmed = {
+        key: frame.drop(columns="OperatingIncome", errors="ignore") if key[0] == "income" else frame
+        for key, frame in facts.items()
+    }
+    return per_provider | {"edgar": trimmed}
 
 
 # overlapping audited/scraped cells further apart than this, consistently,
@@ -799,14 +983,19 @@ def _currency_conflict(
     scraped: dict[tuple[str, str], pd.DataFrame],
     audited: dict[tuple[str, str], pd.DataFrame],
     audited_currency: str | None,
+    of_register: bool = False,
 ) -> bool:
     """True when the scraped and audited statements are not in one currency:
-    both declare theirs and they differ, or — raw written before currencies
-    were recorded — the overlapping values sit wholesale apart (median
-    ratio beyond 2× across at least three cells)."""
+    both declare theirs and they differ, or the overlapping values sit
+    wholesale apart (median ratio beyond 2× across at least three cells): raw
+    written before currencies were recorded, or a register that has only one
+    (``of_register``) — Yahoo gives Petrobras in dollars and says reais."""
     scraped_currency = _reporting_currency(scraped)
     if scraped_currency and audited_currency:
-        return scraped_currency != audited_currency
+        if scraped_currency != audited_currency:
+            return True
+        if not of_register:
+            return False
     a, s = build_canonical(audited), build_canonical(scraped)
     if a.empty or s.empty:
         return False
@@ -823,6 +1012,58 @@ def _currency_conflict(
         return False
     median = float(ratios.median())
     return not (1 / CURRENCY_CONFLICT_FACTOR <= median <= CURRENCY_CONFLICT_FACTOR)
+
+
+# a company worth less than this share of its equity AND of its revenue, in a
+# currency at least MISREAD_RATE times larger than its country's, and worth
+# this many times both in its country's: the statements are in the latter
+MISREAD_MULTIPLE = 0.15
+MISREAD_RATE = 20.0
+PLAUSIBLE_MULTIPLES = (0.05, 40.0)
+
+
+def _misread_currency(
+    rows: pd.DataFrame, country: str | None, reporting: str | None, rates: dict[str, float] | None
+) -> str | None:
+    """The currency of the company's country when Yahoo gives its statements in it
+    under another name: HCL Technologies in 1,301 billion « dollars » of revenue
+    had a P/B of 0.05. None when the declared one stands, or nothing says."""
+    home = HOME_CURRENCIES.get(country or "")
+    if rows.empty or not home or not reporting or home == reporting:
+        return None
+    rate = price_factor(reporting, home, rates)
+    if rate is None or rate < MISREAD_RATE:
+        return None
+    latest = rows.iloc[-1]
+    multiples = [latest.get("market_cap", float("nan")) / latest[f] for f in ("total_equity", "revenue")]
+    low, high = PLAUSIBLE_MULTIPLES
+    misread = all(
+        0 < multiple < MISREAD_MULTIPLE and low <= multiple * rate <= high for multiple in multiples
+    )
+    return home if misread else None
+
+
+# figures a filing and Yahoo share, and how far apart most of them are when one
+# of the two is off by a unit: 10, 1000 or another company's
+SCALE_COLUMNS = ("revenue", "total_assets", "total_equity", "net_income", "operating_cashflow")
+OFF_SCALE_FACTOR = 5.0
+
+
+def _on_scale(audited: pd.DataFrame, scraped: pd.DataFrame) -> pd.DataFrame:
+    """``audited`` without the years whose figures are a unit away from Yahoo's
+    in the same currency: tagged in thousands (LU-VE 2023, NetCompany 2024) or
+    ten times too large (Hostelworld). Without any when that is most of them:
+    the other years are no better, or it is another company's filing."""
+    years = audited.index.intersection(scraped.index)
+    columns = [c for c in SCALE_COLUMNS if c in audited and c in scraped]
+    ratios = (audited.loc[years, columns] / scraped.loc[years, columns]).abs()
+    ratios = ratios.where(np.isfinite(ratios) & (ratios > 0))
+    told = ratios.count(axis=1) >= 3
+    median = ratios[told].median(axis=1)
+    off = median[(median > OFF_SCALE_FACTOR) | (median < 1 / OFF_SCALE_FACTOR)].index
+    if len(off) and len(off) >= told.sum() / 2:
+        return audited.iloc[:0]
+    return audited.drop(index=off)
 
 
 def _price_quotes(data_dir: Path | str) -> dict[str, dict]:
@@ -927,6 +1168,8 @@ def build_symbol_rows(
     rates = load_rates(data_dir)
     at_home = home_closes(data_dir)
     splits = _load_splits(data_dir)
+    splits_until = max((day for events in splits.values() for day, _ in events), default="1970-01-01")
+    share_census = load_share_census(data_dir, rates)
     statement_currencies = load_statement_currencies(data_dir)
     countries, names = _issuers(data_dir, "country"), _issuers(data_dir, "name")
     # the raw layer's own symbols count as bases too: a warrant the SEC
@@ -946,6 +1189,7 @@ def build_symbol_rows(
         was = (reference or {}).get(symbol) or {}
         preferred = is_preferred(symbol) or bool(typed_preferred.get(symbol, was.get("preferred")))
         per_company, receipt_close = receipts.of(symbol, was)
+        counted = share_census.of(symbol, was)
         record = _reference_record(
             listing_currency=quote_currencies.get(symbol),
             statement_currency=statement_currencies.get(symbol),
@@ -955,6 +1199,7 @@ def build_symbol_rows(
             receipts=per_company,
             receipt_close=receipt_close,
             home_close=at_home.get(symbol),
+            share_census=counted,
         )
         if reference is not None:
             reference[symbol] = record
@@ -977,19 +1222,22 @@ def build_symbol_rows(
             )
             for audited_provider in AUDITED_PRECEDENCE
         }
+        per_provider = _of_one_currency(_without_segment_totals(per_provider))
         audited = merge_audited(*per_provider.values())
         if not scraped and not audited:
             continue
         audited_currency = _audited_currency(per_provider)
-        if scraped and audited and _currency_conflict(scraped, audited, audited_currency):
+        of_register = _audited_source(per_provider) in AUDITED_CURRENCIES
+        if scraped and audited and _currency_conflict(scraped, audited, audited_currency, of_register):
             # VALE3.SA: CVM files in BRL, Yahoo reports in USD — a cell-by-cell
             # merge put BRL debt next to USD capex in one row. The audited
-            # filing stands alone; the crawl keeps only its price bars
+            # filing stands alone; the crawl keeps only its price bars and its
+            # share counts, which the filings of Brazil do not hold
             log.warning(
                 "snapshot %s: scraped and audited statements are in different currencies — audited only",
                 symbol,
             )
-            scraped = {key: frame for key, frame in scraped.items() if key[0] == "prices"}
+            scraped = _without_amounts(scraped, audited)
         quote = quotes.get(symbol)
         quote_currency = _crawled_quote_currency(scraped) or quote_currencies.get(symbol)
         if ("prices", "daily") in scraped:
@@ -998,30 +1246,40 @@ def build_symbol_rows(
         reporting = audited_currency or _reporting_currency(scraped) or statement_currencies.get(symbol)
         lent = None if reporting else (borrowed or {}).get(symbol)
         reporting = reporting or lent
-        unpriced = not reporting and foreign_quote(quote_currency, countries.get(symbol))
-        record.update(
-            quote_currency=quote_currency,
-            reporting_currency=reporting,
-            borrowed_currency=lent,
-            factor=None if unpriced else price_factor(quote_currency, reporting, rates),
-        )
-        # pass the audited frames ALWAYS (not only when scraped exists): an
-        # audited-only listing has empty scraped canonical, so build_symbol_snapshot
-        # takes the audited frames as the base AND marks their field-level
-        # provenance — otherwise audited-only symbols ship blank audited_fields (F2/c3).
-        part = build_symbol_snapshot(
+        unpriced = _unpriceable(symbol, names, quote_currency, reporting, countries)
+        build = functools.partial(
+            build_symbol_snapshot,
             symbol,
             scraped,
             provider=scraped_provider if scraped else _frames_provider(audited, "esef"),
             audited_frames=audited or None,
             price_quote=(quote["close"], quote["price_asof"]) if quote else None,
             quote_features=quote,
-            currency=(quote_currency, reporting, rates),
             splits=splits.get(symbol),
             preferred=preferred,
-            unpriced=unpriced or is_fractional_receipt(symbol, names.get(symbol)),
+            unpriced=unpriced,
             receipts=per_company,
             receipt_close=receipt_close,
+            share_census=counted,
+            class_ratio=share_census.class_ratios.get(symbol),
+            splits_until=splits_until,
+        )
+        # pass the audited frames ALWAYS (not only when scraped exists): an
+        # audited-only listing has empty scraped canonical, so build_symbol_snapshot
+        # takes the audited frames as the base AND marks their field-level
+        # provenance — otherwise audited-only symbols ship blank audited_fields (F2/c3).
+        part = build(currency=(quote_currency, reporting, rates))
+        home = None if audited_currency else _misread_currency(part, countries.get(symbol), reporting, rates)
+        if home:
+            log.warning("snapshot %s: the statements are in %s, not in %s", symbol, home, reporting)
+            reporting = home
+            part = build(currency=(quote_currency, reporting, rates))
+        record.update(
+            unpriced=unpriced,
+            quote_currency=quote_currency,
+            reporting_currency=reporting,
+            borrowed_currency=lent,
+            factor=None if unpriced else price_factor(quote_currency, reporting, rates),
         )
         if not part.empty:
             parts.append(part)
@@ -1052,6 +1310,9 @@ REFERENCE_COLUMNS = [
     "home_close",
     # the raw files its rows were built from (RawInventory.fingerprints)
     "raw",
+    "census_count",
+    "census_close",
+    "unpriced",
 ]
 # absent from the bases written before they existed: read as « not preferred »,
 # « its own currency », « no receipt » and « no American price », so that only the
@@ -1063,11 +1324,16 @@ OPTIONAL_REFERENCE_COLUMNS = {
     "receipt_close",
     "home_close",
     "raw",
+    "census_count",
+    "census_close",
+    "unpriced",
 }
 # rates move every day: a row is rebuilt once the price factor it was built
 # with is this far from today's (rebuilding every cross-currency row nightly
 # would cost a tenth of a full build for a fraction of a percent)
 FX_REBUILD_TOLERANCE = 0.01
+# the census only chooses between counts a quarter apart
+CENSUS_REBUILD_TOLERANCE = 0.05
 
 
 def _splits_key(splits: list[tuple[str, float]] | None) -> str:
@@ -1084,6 +1350,7 @@ def _reference_record(
     receipts: float,
     receipt_close: float | None,
     home_close: float | None,
+    share_census: tuple[float, float] | None,
 ) -> dict:
     """The reference inputs of one symbol; the currencies actually used and
     the resulting price factor are filled in once its frames are read."""
@@ -1097,17 +1364,19 @@ def _reference_record(
         "factor": None,
         "preferred": bool(preferred),
         "borrowed_currency": None,
+        "unpriced": None,
         "receipts": receipts,
-        # what an incomplete census is read with: no reason to build again alone
         "receipt_close": receipt_close,
         "home_close": home_close,
+        "census_count": share_census[0] if share_census else None,
+        "census_close": share_census[1] if share_census else None,
     }
 
 
-def _moved(before: float, now: float) -> bool:
+def _moved(before: float, now: float, tolerance: float = FX_REBUILD_TOLERANCE) -> bool:
     """A count moves a little every day with the buybacks, a price more: past
     the tolerance of the rates only, or from or to nothing."""
-    return abs(now - before) > FX_REBUILD_TOLERANCE * abs(before)
+    return abs(now - before) > tolerance * abs(before)
 
 
 def _reference_frame(records: dict[str, dict]) -> pd.DataFrame:
@@ -1154,7 +1423,9 @@ def _stale_reference(
     derivatives = derivative_listings(_universe_symbols(data_dir) | census)
     typed_preferred = _census_preferred(data_dir)
     receipts = load_receipts(data_dir)
+    share_census = load_share_census(data_dir, rates)
     at_home = home_closes(data_dir)
+    countries, names = _issuers(data_dir, "country"), _issuers(data_dir, "name")
     stale: set[str] = set()
     for symbol in symbols:
         was = stored.get(symbol)
@@ -1172,6 +1443,20 @@ def _stale_reference(
                 and bool(was.get("preferred")) != (typed_preferred[symbol] or is_preferred(symbol))
             )
             or _moved(was.get("receipts") or NOT_A_RECEIPT, receipts.of(symbol, was)[0])
+            or _moved(
+                was.get("census_count") or 0.0,
+                (share_census.of(symbol, was) or (0.0, 0.0))[0],
+                CENSUS_REBUILD_TOLERANCE,
+            )
+            # past what the line's own price is compared with it at: with a fresh
+            # price of its own, the row is built again anyway
+            or _moved(was.get("receipt_close") or 0.0, receipts.of(symbol, was)[1] or 0.0, SAME[1] - 1)
+            or (
+                symbol in countries
+                and was.get("unpriced") is not None
+                and bool(was["unpriced"])
+                != _unpriceable(symbol, names, was["quote_currency"], was["reporting_currency"], countries)
+            )
             # a missing price (NaN) moves nothing
             or _moved(was.get("home_close") or 0.0, at_home.get(symbol, float("nan")))
         ):
@@ -1191,6 +1476,24 @@ def _stale_reference(
     return stale
 
 
+@functools.lru_cache(maxsize=1)
+def price_columns() -> tuple[str, ...]:
+    """Every column that only a price gives, found by building one company with
+    and without. The momentum is the line's own, whatever it is a line of."""
+    years = pd.Index(["2022", "2023", "2024", "2025"])
+    fields = [*CANONICAL_FIELDS, *SHARE_FIELDS]
+    company = pd.DataFrame({field: 100.0 * (i + 2) for i, field in enumerate(fields)}, index=years)
+    # growing, on the way up: every ratio defined
+    company = company.mul(pd.Series([1.0, 1.1, 1.25, 1.45], index=years), axis=0)
+    price = pd.Series(1.0, index=years)
+    without = _period_blocks(company, None).notna().any()
+    priced = _period_blocks(company, price).notna().any()
+    return (
+        *(column for column in priced.index if priced[column] and not without.get(column, False)),
+        *TTM_RATIOS,
+    )
+
+
 def finalize_snapshot(rows: pd.DataFrame, data_dir: Path | str) -> pd.DataFrame:
     """The cross-sectional stage over ALL symbols' rows: embed the universe,
     mark each company's main listing, add the FX companions, then the
@@ -1200,12 +1503,15 @@ def finalize_snapshot(rows: pd.DataFrame, data_dir: Path | str) -> pd.DataFrame:
         return rows
     # FX companions (*_eur) attach after the universe (needs currency); a no-op
     # when no ECB rates are mirrored, so offline builds are unchanged.
-    from crible.compute.listings import main_listing
+    from crible.compute.listings import main_listing, other_securities
     from crible.compute.mohanram import attach_mohanram
     from crible.providers.fx import attach_fx
 
     listed = attach_universe(rows, data_dir)
     if "company_group" in listed:  # nothing to choose by without the universe
+        priced = listed["symbol"].isin(other_securities(listed, data_dir))
+        columns = [column for column in price_columns() if column in listed]
+        listed.loc[priced, columns] = float("nan")
         listed = listed.assign(main_listing=main_listing(listed, data_dir))
     return attach_mohanram(attach_ranks(attach_fx(listed, data_dir)))
 
@@ -1264,7 +1570,11 @@ BASE_REFERENCE_NAME = "base-reference.parquet"
 # 25: values only — no price-based figure on a Brazilian or Canadian receipt
 # 26: values only — no price in pesos on a dollar line of Santiago
 # 27: values only — an American receipt counted in receipts, or not priced
-ENGINE_SCHEMA_VERSION = 27
+# 28: values only — share counts checked against the cap census, statements in
+#     the currency and the unit they are in, no year without figures, the
+#     operating income as filed, ratios of the figures of their row and none
+#     over zero or less, no price on a line that is no share of its company
+ENGINE_SCHEMA_VERSION = 28
 
 
 def publish_incremental(

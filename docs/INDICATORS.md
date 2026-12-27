@@ -3,12 +3,17 @@
 **EN** — Every score and derived metric crible computes, with its formula (in crible's
 canonical field names), how to read it, and honest caveats. Every value is traceable to
 its inputs, and **a missing input propagates as `NaN` — never imputed**; the snapshot's
-`missing_inputs` column names the absent fields.
+`missing_inputs` column names the absent fields. The columns that describe the listing
+today (`price_asof`, `cap_eur`, `cap_rank_global`, `top10k`, the name, the sector…) are the same
+on every row of a company, whatever the fiscal year; the ratios on the price are on the latest
+row alone.
 
 **FR** — Chaque score et métrique dérivée calculés par crible, avec sa formule (dans les
 noms de champs canoniques de crible), sa lecture et ses limites assumées. Chaque valeur
 est traçable jusqu'à ses entrées, et **une entrée manquante se propage en `NaN` — jamais
-imputée** ; la colonne `missing_inputs` du snapshot nomme les champs absents.
+imputée** ; la colonne `missing_inputs` du snapshot nomme les champs absents. Les colonnes qui
+décrivent la ligne aujourd'hui (`price_asof`, `cap_eur`, `cap_rank_global`, `top10k`, le nom, le
+secteur…) sont les mêmes sur chaque exercice ; les ratios de cours ne sont que sur le dernier.
 
 > All formulas are verified two ways: hand-computed unit tests (`tests/test_fr003_compute.py`,
 > `tests/test_fr015_ranks.py`) and an independent recomputation from the published snapshot.
@@ -59,8 +64,11 @@ imputée** ; la colonne `missing_inputs` du snapshot nomme les champs absents.
 
 Direction reminder: distress and manipulation scores are **risk** measures (lower is
 safer); value and quality metrics are **opportunity** measures (higher is better).
+A margin, a multiple or a rate is **empty when what it divides by is zero or less** (a
+negative revenue, an EBITDA or a pretax loss): its sign would mean the opposite.
 Rappel : les scores de détresse/manipulation mesurent un **risque** (plus bas = plus sûr) ;
-les métriques value/qualité mesurent une **opportunité** (plus haut = meilleur).
+les métriques value/qualité mesurent une **opportunité** (plus haut = meilleur). Une marge, un
+multiple ou un taux est **vide quand son diviseur est nul ou négatif** : son signe dirait le contraire.
 
 ---
 
@@ -293,10 +301,10 @@ crible préfère l'EBITDA reporté par le fournisseur quand il existe (meilleure
 dérive sinon en `EBIT + D&A`. `ebitda_margin` est la part du chiffre d'affaires qui atteint
 l'EBITDA.
 
-> **Caveat · Nuance** — This `ebitda` field can differ slightly from the EBITDA that
-> financetoolkit uses internally for `ev_to_ebitda_ratio` (which derives its own). · Ce champ
-> `ebitda` peut légèrement différer de l'EBITDA utilisé en interne par financetoolkit pour
-> `ev_to_ebitda_ratio`.
+> **Note** — `ev_to_ebitda_ratio` and `net_debt_to_ebitda_ratio` divide by this `ebitda`, the
+> one of the row, and are empty when it is zero or less. · `ev_to_ebitda_ratio` et
+> `net_debt_to_ebitda_ratio` divisent par cet `ebitda`, celui de la ligne, et sont vides
+> quand il est nul ou négatif.
 
 ---
 
@@ -518,6 +526,8 @@ call it (a parity test locks the three paths together). **`momentum_rank` delibe
 with 6–12.5 months of price history while coverage is scaling 10×, and would churn
 `composite_rank` at the same time as the default sort. The pillar swap is a separate, explicit
 decision once 12-1 coverage catches up.
+A daily quote brings no momentum: the features stay those of the crawled bars, as of the last
+one, for up to 120 days (the crawl passes four times a year), then they are empty.
 
 **FR** — Facteurs de prix cross-sectionnels, dernière ligne fiscale uniquement (les prix ne
 sont jamais rétro-datés). `return_12_1` est le classique académique (Jegadeesh & Titman, 1993) :
@@ -741,7 +751,22 @@ recompute ships them):
 - **Prices that cannot apply are not applied.** A latest fiscal period ending more than 550
   days before the price date gets no price-based column (a 2015 year at today's close is no
   P/E). A split after the period end (crawled bars' `Stock Splits`, the dump's split events)
-  rebases the price on the statements' share count — skipped when Yahoo already restated it.
+  rebases the price on the statements' share count — skipped when Yahoo already restated it. A
+  « split » that is no plain fraction (6665:1000, 1241:1000) is the price adjustment of a spin-off
+  and makes no share.
+- **The latest row is a year with figures.** Rows after the last year with a core flow (a half-year
+  balance filed in ESEF, a year Yahoo opens with a share count) are dropped, unless that year is
+  itself past the 550 days.
+- **The cap census checks the share count of the day.** The company's market value over the
+  line's close is the number of shares it is worth. Within 25 % of the count the price is
+  multiplied by, nothing happens. Further apart, the readings of the statements' own counts are
+  tried: the average or the period end, with or without the splits since the period, in thousands,
+  in class A shares for Berkshire's B lines, and a whole split nobody recorded when the price broke
+  by as much since the last crawled bar. One that agrees is taken — the census never gives the count
+  itself, which for a company listed in Hong Kong and Shanghai mixes two prices. The price-based
+  columns are `NaN` when no reading agrees and the two are more than five times apart, when the
+  price broke by a whole number nothing explains, or when the split events are more than ten days
+  older than the price and the census is a whole number of times off.
 - **Unit and currency sanity.** EDGAR/FSDS share counts below 10,000 are a filer's scale error
   (MCD tags millions as units) and are dropped; a period more than 1,000× off the company's
   median count likewise. When a filing and Yahoo report in different currencies (CVM in BRL,
@@ -836,7 +861,8 @@ en 10 (un recalcul complet les applique) :
 tax_rate         = income_tax_expense / income_before_tax     (clipped to 0–50 %, NaN on a pretax loss)
 NOPAT            = EBIT × (1 − tax_rate)
 invested_capital = total_equity + total_debt − cash_and_equivalents   (averaged over the year)
-roic             = NOPAT / invested_capital                   (NaN when invested capital < 10 % of total assets)
+roic             = NOPAT / invested_capital                   (NaN when invested capital < 10 % of total assets,
+                                                               or when EBIT > 0 on an operating loss)
 ```
 
 **EN** — What the operating business earns, after tax, on the capital shareholders and lenders
@@ -844,7 +870,10 @@ put in. Unlike ROE it cannot be inflated by leverage; unlike ROA it ignores idle
 sustained ROIC above the cost of capital (~8–10 %) is the signature of a moat. The averaged
 capital needs a prior year, so the first period is `NaN`. Capital under a tenth of total assets
 is no denominator: when cash nearly cancels equity + debt (000858.SZ read 1,219×) or deposits
-sit outside « debt » (banks), the quotient is a rounding residue, not a return.
+sit outside « debt » (banks), the quotient is a rounding residue, not a return. Above that,
+**a ROIC over 100 % is what the formula says** of a company whose cash is most of its equity
+(Hermès in 2023, Planisware): it earns a year's capital in a year. An EBIT that is positive on an
+operating loss is a one-off gain, not a return.
 
 **FR** — Ce que l'activité gagne, après impôt, sur le capital apporté par les actionnaires et
 les prêteurs. Contrairement au ROE, le levier ne peut pas le gonfler ; contrairement au ROA, la
@@ -852,7 +881,10 @@ trésorerie dormante n'y pèse pas. Un ROIC durablement au-dessus du coût du ca
 signe un avantage concurrentiel. Le capital moyen exige l'exercice précédent : la première
 période vaut `NaN`. Un capital inférieur au dixième de l'actif n'est pas un dénominateur :
 quand la trésorerie annule presque capitaux propres + dette (000858.SZ affichait 1 219×) ou que
-les dépôts sortent de la « dette » (banques), le quotient est un résidu d'arrondi.
+les dépôts sortent de la « dette » (banques), le quotient est un résidu d'arrondi. Au-delà, **un
+ROIC supérieur à 100 % est bien ce que dit la formule** d'une société dont la trésorerie fait
+l'essentiel des capitaux propres (Hermès en 2023, Planisware). Un EBIT positif sur une perte
+d'exploitation est un gain exceptionnel, pas une rentabilité.
 
 ---
 
@@ -1122,6 +1154,10 @@ so that one line with the figures of two companies does not chain them. Listings
 an ISIN nor a name stay apart when their total assets differ in the newest year both have
 (Heineken and Heineken Holding). In doubt a company is shown twice, never hidden. A listing without a filing follows its ISIN. Share classes
 (`GOOG`, `GOOGL`), preferred shares and receipts are therefore one company with the ordinary share.
+
+**Lines that are no share of it.** A voting right, a note, a Canadian receipt or a unit is quoted
+far from the share, and the company's number of shares times that price is no market value. A line
+four times above or below the others has none, nor any ratio on the price.
 
 **Which one is the main.** In this order:
 

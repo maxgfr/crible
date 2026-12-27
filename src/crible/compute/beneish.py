@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import pandas as pd
 
-from crible.compute.canonical import prior_period
+from crible.compute.canonical import gross_margin, prior_period
 
 COEFFICIENTS = {
     "dsri": 0.920,
@@ -38,8 +38,8 @@ def beneish_components(canonical: pd.DataFrame) -> pd.DataFrame:
     receivable_to_sales = c["accounts_receivable"] / c["revenue"]
     dsri = receivable_to_sales / prev(receivable_to_sales)
 
-    gross_margin = (c["revenue"] - c["cost_of_goods_sold"]) / c["revenue"]
-    gmi = prev(gross_margin) / gross_margin
+    margin = gross_margin(c)
+    gmi = prev(margin) / margin
 
     hard_assets = (c["current_assets"] + c["net_ppe"]) / c["total_assets"]
     aqi = (1 - hard_assets) / (1 - prev(hard_assets))

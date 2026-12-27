@@ -69,8 +69,14 @@ QUARTERLY_FORMS = ("10-Q", *ANNUAL_FORMS)
 CONCEPT_MAP: dict[str, tuple[str, str]] = {
     # income statement (duration facts)
     "Revenues": ("TotalRevenue", "income"),
+    # a broker's and a utility's total come before the part of it that contracts
+    # with customers bring (Interactive Brokers: 6.2 bn dollars and 2.4)
+    "RevenuesNetOfInterestExpense": ("TotalRevenue", "income"),
+    "RegulatedAndUnregulatedOperatingRevenue": ("TotalRevenue", "income"),
     "RevenueFromContractWithCustomerExcludingAssessedTax": ("TotalRevenue", "income"),
     "SalesRevenueNet": ("TotalRevenue", "income"),
+    # the only one of 315 filers of 2025, CrowdStrike, TJX and Valero among them
+    "RevenueFromContractWithCustomerIncludingAssessedTax": ("TotalRevenue", "income"),
     "CostOfRevenue": ("CostOfRevenue", "income"),
     "CostOfGoodsAndServicesSold": ("CostOfRevenue", "income"),
     "GrossProfit": ("GrossProfit", "income"),
@@ -125,15 +131,14 @@ CONCEPT_MAP: dict[str, tuple[str, str]] = {
     ),
     # gross PPE → Montier's depreciation-rate flag on audited-only symbols
     "PropertyPlantAndEquipmentGross": ("GrossPPE", "balance"),
-    # exactly yfinance's non-current LTD → Beneish LVGI + long_term_debt;
-    # the us-gaap `LongTermDebt` tag (includes current maturities) would
-    # double-count against CurrentLiabilities, so it stays out. The lease-
-    # combined fallback mirrors yfinance's own
-    # LongTermDebtAndCapitalLeaseObligation alias in canonical.py.
+    # exactly yfinance's non-current LTD → Beneish LVGI + long_term_debt. The
+    # lease-combined fallback mirrors yfinance's own
+    # LongTermDebtAndCapitalLeaseObligation alias in canonical.py. What a filer
+    # with neither says of its debt is read by ``_debt`` below.
     "LongTermDebtNoncurrent": ("LongTermDebt", "balance"),
     "LongTermDebtAndCapitalLeaseObligations": ("LongTermDebt", "balance"),
     # the clean current-side aggregate (current LTD portion + short-term
-    # borrowings) → canonical short_term_debt → audited total_debt derivation
+    # borrowings) → canonical short_term_debt
     "DebtCurrent": ("CurrentDebt", "balance"),
     "Goodwill": ("Goodwill", "balance"),
     # short-term investments — completes Dechow's RSST/FIN inputs on
@@ -168,8 +173,125 @@ NEGATED_CONCEPTS = {
     "PaymentsOfDividends",
 }
 
+# Debt has no one tag. Most filers split it between the long-term part and its
+# current portion, some name each kind of loan, some file the total alone.
+LONG_TERM_LOANS = (
+    "SeniorLongTermNotes",
+    "ConvertibleLongTermNotesPayable",
+    "ConvertibleDebtNoncurrent",
+    "SecuredLongTermDebt",
+    "UnsecuredLongTermDebt",
+    "LongTermNotesPayable",
+    "LongTermLoansPayable",
+    "LongTermLineOfCredit",
+    "LongTermNotesAndLoans",
+)
+CURRENT_LOANS = (
+    "SeniorNotesCurrent",
+    "ConvertibleDebtCurrent",
+    "ConvertibleNotesPayableCurrent",
+    "SecuredDebtCurrent",
+    "UnsecuredDebtCurrent",
+    "NotesPayableCurrent",
+    "LoansPayableCurrent",
+    "LinesOfCreditCurrent",
+)
+CURRENT_PORTION = ("LongTermDebtCurrent", "LongTermDebtAndCapitalLeaseObligationsCurrent")
+SHORT_TERM_BORROWINGS = ("ShortTermBorrowings", "CommercialPaper", "OtherShortTermBorrowings")
+# the long-term debt with its current portion, then everything
+LONG_TERM_TOTAL = ("LongTermDebtAndCapitalLeaseObligationsIncludingCurrentMaturities", "LongTermDebt")
+WHOLE_DEBT = "DebtLongtermAndShorttermCombinedAmount"
+# one part of the debt: a total well below it is not the total
+PARTS_OF_DEBT = (
+    "SeniorNotes",
+    "NotesPayable",
+    "SubordinatedDebt",
+    "AdvancesFromFederalHomeLoanBanks",
+    "UnsecuredDebt",
+    "SecuredDebt",
+    "ConvertibleDebt",
+    "ConvertibleNotesPayable",
+    "LoansPayable",
+)
+DEBT_CONCEPTS = (
+    *LONG_TERM_LOANS,
+    *CURRENT_LOANS,
+    *CURRENT_PORTION,
+    *SHORT_TERM_BORROWINGS,
+    *LONG_TERM_TOTAL,
+    WHOLE_DEBT,
+    *PARTS_OF_DEBT,
+)
+PART_OF_DEBT_FACTOR = 1.25
+# what a bank earns: no tag of its own for the sum
+BANK_REVENUE = ("InterestIncomeExpenseNet", "NoninterestIncome")
+
+# concept → the statement it is read from
+CONCEPT_STATEMENTS: dict[str, str] = {
+    **{concept: statement for concept, (_, statement) in CONCEPT_MAP.items()},
+    **dict.fromkeys(DEBT_CONCEPTS, "balance"),
+    **dict.fromkeys(BANK_REVENUE, "income"),
+}
+
+
+def _sum_of(facts: dict[str, float], concepts: tuple[str, ...]) -> float | None:
+    held = [facts[concept] for concept in concepts if concept in facts]
+    return sum(held) if held else None
+
+
+def _first_of(facts: dict[str, float], concepts: tuple[str, ...]) -> float | None:
+    return next((facts[concept] for concept in concepts if concept in facts), None)
+
+
+def _debt(facts: dict[str, float], long_term: float | None, current: float | None) -> dict[str, float]:
+    """The three debt columns of one balance sheet, ``long_term`` and ``current``
+    being those of the plain tags. Against what Yahoo publishes for the foreign
+    lines of 1,361 of these filers at the end of 2025, nine totals in ten are
+    within 10 %, and the plain tags alone gave 182 of them."""
+    loans = long_term is None
+    if loans:
+        long_term = _sum_of(facts, LONG_TERM_LOANS)
+    if current is None:
+        portion, borrowings = _first_of(facts, CURRENT_PORTION), _first_of(facts, SHORT_TERM_BORROWINGS)
+        held = [part for part in (portion, borrowings) if part is not None]
+        current = sum(held) if held else _sum_of(facts, CURRENT_LOANS)
+    whole, repaid_later = facts.get(WHOLE_DEBT), _first_of(facts, LONG_TERM_TOTAL)
+    total = None
+    if long_term is not None and not loans:
+        # no current tag at all is no current debt, of a company that has some
+        total = long_term + (current or 0.0) if current is not None or long_term > 0 else None
+        if whole is not None and whole > (total or 0.0):
+            total = whole
+    elif repaid_later is not None and repaid_later >= (long_term or 0.0):
+        total = repaid_later + (_first_of(facts, SHORT_TERM_BORROWINGS) or 0.0)
+    elif whole is not None:
+        total = whole
+    elif long_term is not None and (current is not None or long_term > 0):
+        total = long_term + (current or 0.0)
+    known = [facts[concept] for concept in (*PARTS_OF_DEBT, *LONG_TERM_TOTAL, WHOLE_DEBT) if concept in facts]
+    if total is not None and known and max(known) > PART_OF_DEBT_FACTOR * total:
+        total = None
+    columns = {"LongTermDebt": long_term, "CurrentDebt": current, "TotalDebt": total}
+    return {column: value for column, value in columns.items() if value is not None}
+
+
+def columns_of(facts: dict[str, float]) -> dict[str, float]:
+    """us-gaap concept → value, of one period, as canonical (yfinance-vocabulary)
+    columns: the concept listed first in CONCEPT_MAP wins a column."""
+    read_from: dict[str, str] = {}
+    for concept, (column, _) in CONCEPT_MAP.items():
+        if concept in facts:
+            read_from.setdefault(column, concept)
+    columns = {column: facts[concept] for column, concept in read_from.items()}
+    # what its contracts bring a bank (cards, advice) is not its revenue
+    partial = read_from.get("TotalRevenue", "RevenueFromContract").startswith("RevenueFromContract")
+    if partial and all(concept in facts for concept in BANK_REVENUE):
+        columns["TotalRevenue"] = sum(facts[concept] for concept in BANK_REVENUE)
+    return columns | _debt(facts, columns.get("LongTermDebt"), columns.get("CurrentDebt"))
+
+
 # canonical (yfinance-vocabulary) column → statement type, for frame assembly
-STATEMENT_OF = {column: stmt for column, stmt in CONCEPT_MAP.values()}
+STATEMENT_OF = {column: stmt for column, stmt in CONCEPT_MAP.values()} | {"TotalDebt": "balance"}
 
 SHARE_COLUMNS = {"BasicAverageShares", "OrdinarySharesNumber"}
 # no listed company has fewer shares: such a value is a filer's scale error
@@ -206,33 +328,22 @@ def facts_to_frames(companyfacts: dict[str, Any]) -> dict[tuple[str, str], pd.Da
     matches to yfinance's dated periods.
     """
     gaap = companyfacts.get("facts", {}).get("us-gaap", {})
-    # sink[period][column] = (filed, value); claims pins the winning concept
+    # sink[period][concept] = (filed, value)
     values: dict[str, dict[str, tuple[str, float]]] = {}
-    claimed: dict[tuple[str, str], str] = {}
     values_q: dict[str, dict[str, tuple[str, float]]] = {}
-    claimed_q: dict[tuple[str, str], str] = {}
     # an amendment also restates the balance at quarter ends: those are not
     # fiscal years, and each would push a real one out of MAX_FISCAL_YEARS
     fiscal_ends: set[str] = set()
 
     def record(
-        sink: dict[str, dict[str, tuple[str, float]]],
-        claims: dict[tuple[str, str], str],
-        period: str,
-        column: str,
-        concept: str,
-        filed: str,
-        value: float,
+        sink: dict[str, dict[str, tuple[str, float]]], period: str, concept: str, filed: str, value: float
     ) -> None:
-        owner = claims.get((period, column))
-        if owner is not None and owner != concept:
-            return  # an earlier-listed concept already supplies this column
-        current = sink.setdefault(period, {}).get(column)
+        current = sink.setdefault(period, {}).get(concept)
         if current is None or filed >= current[0]:
-            sink[period][column] = (filed, value)
-            claims[(period, column)] = concept
+            sink[period][concept] = (filed, value)
 
-    for concept, (column, statement_type) in CONCEPT_MAP.items():
+    for concept, statement_type in CONCEPT_STATEMENTS.items():
+        column = CONCEPT_MAP.get(concept, ("",))[0]
         units = gaap.get(concept, {}).get("units", {})
         unit_key = "shares" if column in SHARE_COLUMNS else "USD"
         for entry in units.get(unit_key, []):
@@ -256,8 +367,8 @@ def facts_to_frames(companyfacts: dict[str, Any]) -> dict[tuple[str, str], pd.Da
                 and entry.get("fp") == "FY"
                 and (start is None or _full_year(start, period))
             ):
-                record(values, claimed, period, column, concept, filed, value)
-                if form == filed_as or start is not None:
+                record(values, period, concept, filed, value)
+                if concept in CONCEPT_MAP and (form == filed_as or start is not None):
                     fiscal_ends.add(period)
             if (
                 statement_type in ("income", "cashflow")
@@ -265,7 +376,7 @@ def facts_to_frames(companyfacts: dict[str, Any]) -> dict[tuple[str, str], pd.Da
                 and start is not None
                 and _quarter_duration(start, period)
             ):
-                record(values_q, claimed_q, period, column, concept, filed, value)
+                record(values_q, period, concept, filed, value)
 
     frames: dict[tuple[str, str], pd.DataFrame] = {}
 
@@ -276,12 +387,16 @@ def facts_to_frames(companyfacts: dict[str, Any]) -> dict[tuple[str, str], pd.Da
         keep: int,
     ) -> None:
         periods = sorted(sink if freq == "quarterly" else fiscal_ends)[-keep:]
+        held = {
+            period: columns_of({concept: value for concept, (_, value) in sink[period].items()})
+            for period in periods
+        }
         for statement_type in statements:
             columns = [c for c, s in STATEMENT_OF.items() if s == statement_type]
             rows = []
             for period in periods:
                 row: dict[str, Any] = {"period": period}
-                row.update({c: sink[period][c][1] for c in columns if c in sink[period]})
+                row.update({c: held[period][c] for c in columns if c in held[period]})
                 if len(row) > 1:
                     rows.append(row)
             if rows:

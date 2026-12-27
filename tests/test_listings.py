@@ -13,7 +13,7 @@ from typer.testing import CliRunner
 from crible import mcp_server
 from crible.api.main import create_app
 from crible.cli import app
-from crible.compute.listings import main_listing
+from crible.compute.listings import main_listing, other_securities
 from crible.compute.snapshot import finalize_snapshot, publish_snapshot
 
 
@@ -219,6 +219,8 @@ def test_every_reader_has_all_listings_unless_asked(screened) -> None:
         return len(answer.text.splitlines()) - 1
 
     assert (api(), api(listings="all"), api(listings="main")) == (3, 3, 1)
+    kinds = {f["name"]: f["type"] for f in client.get("/api/fields").json()}
+    assert (kinds["main_listing"], kinds["piotroski_f"], kinds["name"]) == ("boolean", "number", "string")
     assert (csv(), csv(listings="main")) == (3, 1)
     assert client.post("/api/screen", json={"query": query, "listings": "main"}).json()["listings"] == "main"
     assert client.post("/api/screen", json={"query": query, "listings": "x"}).status_code == 422
@@ -243,3 +245,52 @@ def test_a_dataset_without_the_column(tmp_path, monkeypatch) -> None:
     result = CliRunner().invoke(app, ["screen", "--listings", "main"])
     assert result.exit_code == 1 and "main one" in result.output
     assert CliRunner().invoke(app, ["screen", "--listings", "home"]).exit_code == 1
+
+
+def _others(tmp_path, *listings: dict) -> list[str]:
+    return sorted(other_securities(_rows(*listings), tmp_path))
+
+
+def test_a_price_that_is_not_one_of_a_share_gives_no_market_value(tmp_path) -> None:
+    """Robertet: 837 euros a share, 630 a certificate without the vote, and 81
+    the voting right alone, whose P/E was 1.6."""
+    robertet = [
+        {"symbol": "RBT.PA", "isin": "FR0000039091", "market_cap": 1754.0},
+        {"symbol": "CBE.PA", "isin": "FR0000045601", "market_cap": 1320.0},
+        {"symbol": "CBR.PA", "isin": "FR0000045619", "market_cap": 170.0},
+    ]
+    assert _others(tmp_path, *robertet) == ["CBR.PA"]
+    rows = finalize_snapshot(
+        _rows(*robertet)
+        .drop(columns=["isin", "company_group", "name", "country", "primary_listing"])
+        .assign(price_to_earnings_ratio=5.0, net_margin=0.1, return_6m=0.2),
+        _universe_of(tmp_path, robertet),
+    ).set_index("symbol")
+    assert rows.loc["CBR.PA", ["market_cap", "price_to_earnings_ratio"]].isna().all()
+    assert rows.loc["CBR.PA", ["net_margin", "return_6m"]].tolist() == [0.1, 0.2]
+    assert rows.loc["CBE.PA", "price_to_earnings_ratio"] == 5.0
+    # amounts in two currencies are not set side by side
+    in_kronor = [robertet[0] | {"reporting_currency": "EUR"}, robertet[2] | {"reporting_currency": "SEK"}]
+    assert _others(tmp_path, *in_kronor) == []
+
+
+def _universe_of(tmp_path, listings: list[dict]):
+    pd.DataFrame(listings).assign(name="Robertet SA", country="FR", primary_listing=False).assign(
+        company_group=lambda frame: frame["isin"]
+    ).drop(columns="market_cap").to_parquet(tmp_path / "universe.parquet")
+    return tmp_path
+
+
+def test_the_odd_line_of_an_isin_is_not_the_main_one(tmp_path) -> None:
+    """Diageo's receipt of four shares, quoted in London under the share's own
+    ISIN, was the main listing, at four times the company."""
+    lines = [
+        {"symbol": symbol, "country": "GB", "isin": "GB0002374006", "market_cap": cap}
+        for symbol, cap in (("DGED.L", 4200.0), ("DGE.L", 1000.0), ("GUI.F", 990.0), ("GUI.DE", 995.0))
+    ]
+    assert _others(tmp_path, *lines) == ["DGED.L"]
+    # two old prices in Germany do not outvote the one of the census
+    census = pd.DataFrame({"symbol": ["DGED.L"], "volume": [1.0], "close": [1.0], "currency": ["EUR"]})
+    (tmp_path / "caps").mkdir()
+    census.to_parquet(tmp_path / "caps" / "tradingview.parquet")
+    assert _others(tmp_path, *lines) == ["DGE.L", "GUI.DE", "GUI.F"]

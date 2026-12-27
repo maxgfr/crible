@@ -18,7 +18,8 @@ export function fieldsInQuery(dsl: string): string[] {
   try {
     const seen = new Set<string>();
     for (const token of tokenize(dsl)) {
-      if (token.kind === "FIELD") seen.add(token.value);
+      // true and false are values, whatever their case: no field has the name
+      if (token.kind === "FIELD" && !/^(true|false)$/i.test(token.value)) seen.add(token.value);
     }
     return [...seen];
   } catch {

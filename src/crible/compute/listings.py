@@ -158,13 +158,61 @@ def _turnover(data_dir: Path | str) -> pd.Series:
     return census["volume"] * census["close"] / census["currency"].map(rates)
 
 
+def _latest(rows: pd.DataFrame) -> pd.DataFrame:
+    return rows.sort_values("period").drop_duplicates("symbol", keep="last").set_index("symbol")
+
+
+# two lines of one company this many times apart in market value are not the
+# same share of it: Chinese companies are worth in Hong Kong a third of what
+# they are in Shanghai, and none here a quarter
+OTHER_SECURITY_FACTOR = 4.0
+
+
+def other_securities(rows: pd.DataFrame, data_dir: Path | str) -> set[str]:
+    """The symbols whose price is not that of a share of the company, next to
+    its other listings: a voting right (Robertet, a P/E of 1.6 instead of 17), a
+    note, a Canadian receipt, a unit of several shares. The number of shares of
+    the company times such a price is nobody's market value. A line is set
+    against those of its ISIN the cap census quotes, or against all of them when
+    it quotes none of three, then against the main listing of its company."""
+    if "market_cap" not in rows:
+        return set()  # not one price in the dataset
+    listings = _latest(rows)
+    company = companies(rows, listings)
+    cap = listings["market_cap"].where(listings["market_cap"] > 0)
+    currency = (
+        listings["reporting_currency"].fillna("")
+        if "reporting_currency" in listings
+        else pd.Series("", cap.index)
+    )
+
+    def apart(expected: pd.Series) -> pd.Series:
+        ratio = cap / expected
+        return ratio.notna() & ~ratio.between(1 / OTHER_SECURITY_FACTOR, OTHER_SECURITY_FACTOR)
+
+    line = [company, listings["isin"], currency]
+    quoted = cap.where(cap.index.isin(_turnover(data_dir).index)).groupby(line).transform("median")
+    every = cap.groupby(line).transform("median").where(cap.groupby(line).transform("count") >= 3)
+    odd = apart(quoted.fillna(every))
+    cap = cap.mask(odd)
+    main = _main(listings.assign(market_cap=cap), company, data_dir)
+    held = company.map(cap[main].set_axis(company[main]))
+    alike = currency == company.map(currency[main].set_axis(company[main]))
+    return set(cap.index[odd | apart(held.where(alike))])
+
+
 def main_listing(rows: pd.DataFrame, data_dir: Path | str) -> pd.Series:
     """Whether each row is of its company's main listing: exactly one symbol
     per company. In order: it has a market value; it is the share, not a
     depositary receipt; it trades in the company's country; in the country of
     its ISIN; it is the ISIN's ``primary_listing``; the largest turnover; the
     shortest symbol."""
-    listings = rows.sort_values("period").drop_duplicates("symbol", keep="last").set_index("symbol")
+    listings = _latest(rows)
+    return rows["symbol"].isin(set(_main(listings, companies(rows, listings), data_dir)))
+
+
+def _main(listings: pd.DataFrame, company: pd.Series, data_dir: Path | str) -> list[str]:
+    """The main listing of each company."""
     venue = venue_country(listings.index)
 
     def column(name: str) -> pd.Series:
@@ -172,7 +220,7 @@ def main_listing(rows: pd.DataFrame, data_dir: Path | str) -> pd.Series:
 
     order = pd.DataFrame(
         {
-            "company": companies(rows, listings),
+            "company": company,
             "priced": column("market_cap").notna(),
             "share": ~_flag(listings, "depositary_receipt"),
             "home": (venue == column("country")).fillna(False).astype(bool),
@@ -188,4 +236,4 @@ def main_listing(rows: pd.DataFrame, data_dir: Path | str) -> pd.Series:
         ["company", *best_first, "length", "symbol"],
         ascending=[True] + [False] * len(best_first) + [True, True],
     )
-    return rows["symbol"].isin(set(order.drop_duplicates("company")["symbol"]))
+    return order.drop_duplicates("company")["symbol"].tolist()

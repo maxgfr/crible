@@ -24,10 +24,12 @@ import pandas as pd
 from crible.providers.edgar import (
     ANNUAL_FORMS,
     CONCEPT_MAP,
+    CONCEPT_STATEMENTS,
     NEGATED_CONCEPTS,
     SHARE_COLUMNS,
     plausible_shares,
     STATEMENT_OF,
+    columns_of,
 )
 
 log = logging.getLogger("crible.providers.edgar_fsds")
@@ -42,11 +44,6 @@ _MEMBERS = {
 
 class FsdsError(ValueError):
     """The archive is not a whole quarter."""
-
-
-# declared precedence for column collisions — the concept listed first in
-# EDGAR's CONCEPT_MAP wins (same rule as companyfacts)
-CONCEPT_RANK = {concept: rank for rank, concept in enumerate(CONCEPT_MAP)}
 
 
 def _int(value) -> int | None:
@@ -88,14 +85,13 @@ def _wanted_adsh(sub_reader, ciks: set[int]) -> dict[str, tuple[int, str, bool, 
 
 def _accumulate(
     wanted: dict[str, tuple[int, str, bool, str | None]], num_reader
-) -> dict[int, dict[tuple[str, str], tuple[float, int, str]]]:
-    """Stream num rows → cik → (period, column) → (value, winning-concept rank,
-    filing date). One quarter can hold several reports of a company: of the
+) -> dict[int, dict[tuple[str, str], tuple[float, str]]]:
+    """Stream num rows → cik → (period, concept) → (value, filing date). One quarter can hold several reports of a company: of the
     same concept, the latest filed stands (the rule of companyfacts).
     Only full-year durations (qtrs=4) / instants (qtrs=0), USD/shares, WHOLE
     entity (coreg empty — a co-registrant value must never be booked as the
     consolidated figure, F10)."""
-    acc: dict[int, dict[tuple[str, str], tuple[float, int, str]]] = defaultdict(dict)
+    acc: dict[int, dict[tuple[str, str], tuple[float, str]]] = defaultdict(dict)
     # an amendment also restates the balance at quarter ends: not fiscal years.
     # The year it is about is one, even when it corrects the balance alone
     fiscal_ends = {(cik, end) for cik, _, _, end in wanted.values() if end}
@@ -111,10 +107,10 @@ def _accumulate(
         if row.get("coreg"):
             continue  # co-registrant, not the consolidated entity (F10)
         tag = row.get("tag")
-        mapped = CONCEPT_MAP.get(tag)
-        if mapped is None:
+        statement = CONCEPT_STATEMENTS.get(tag)
+        if statement is None:
             continue
-        column, statement = mapped
+        column = CONCEPT_MAP.get(tag, ("",))[0]
         want_uom = "shares" if column in SHARE_COLUMNS else "USD"
         if row.get("uom") != want_uom:
             continue
@@ -132,14 +128,11 @@ def _accumulate(
         period = _period(row.get("ddate"))
         if period is None:
             continue
-        if not amended or statement != "balance":
+        if tag in CONCEPT_MAP and (not amended or statement != "balance"):
             fiscal_ends.add((cik, period))
-        rank = CONCEPT_RANK[tag]
-        key = (period, column)
-        prev = acc[cik].get(key)
-        if prev is not None and (prev[1] < rank or (prev[1] == rank and prev[2] >= filed)):
-            continue  # an earlier-precedence concept, or a later filing, set this cell
-        acc[cik][key] = (value, rank, filed)
+        prev = acc[cik].get((period, tag))
+        if prev is None or prev[1] < filed:
+            acc[cik][(period, tag)] = (value, filed)
     for cik, cells in acc.items():
         for key in [key for key in cells if (cik, key[0]) not in fiscal_ends]:
             del cells[key]
@@ -149,9 +142,10 @@ def _accumulate(
 def _build_frames(acc) -> dict[int, dict[tuple[str, str], pd.DataFrame]]:
     result: dict[int, dict[tuple[str, str], pd.DataFrame]] = {}
     for cik, cells in acc.items():
-        by_period: dict[str, dict[str, float]] = defaultdict(dict)
-        for (period, column), (value, *_) in cells.items():
-            by_period[period][column] = value
+        facts: dict[str, dict[str, float]] = defaultdict(dict)
+        for (period, concept), (value, _) in cells.items():
+            facts[period][concept] = value
+        by_period = {period: columns_of(held) for period, held in facts.items()}
         frames: dict[tuple[str, str], pd.DataFrame] = {}
         for statement in ("income", "balance", "cashflow"):
             columns = [c for c, s in STATEMENT_OF.items() if s == statement]

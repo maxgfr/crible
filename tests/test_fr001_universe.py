@@ -273,3 +273,13 @@ def test_a_universe_that_collapsed_does_not_replace_the_one_held(tmp_path, monke
     bootstrap_universe(con, frame(80))
     assert maybe_refresh_universe(con, 0.0, 9e9, fetch=lambda: frame(10)) == 9e9
     assert con.execute("SELECT count(*) FROM companies").fetchone()[0] == 80 and not held.exists()
+
+
+def test_a_country_is_a_code_everywhere(con) -> None:
+    """« country = 'BM' » found nothing: 1,200 listings had « Bermuda » in full."""
+    frame = fixture_frame().head(2).assign(country=["Bermuda", "Cayman Islands"])
+    bootstrap_universe(con, frame)
+    assert con.execute("SELECT country, country_name, region FROM companies ORDER BY country").fetchall() == [
+        ("BM", "Bermuda", "world"),
+        ("KY", "Cayman Islands", "world"),
+    ]

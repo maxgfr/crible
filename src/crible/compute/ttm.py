@@ -91,9 +91,11 @@ def ttm_from_quarterly(frames: dict[tuple[str, str], pd.DataFrame]) -> dict[str,
 def _last_year(annual: pd.DataFrame | None) -> tuple[dict[str, float], pd.Timestamp | None]:
     """The latest fiscal year's flows and end date — ({}, None) without a
     dated year or with a core flow missing."""
+    from crible.compute.canonical import period_dates
+
     if annual is None or annual.empty:
         return {}, None
-    end = pd.to_datetime(str(annual.index[-1]), format="%Y-%m-%d", errors="coerce")
+    end = period_dates(annual.index[-1:]).iloc[0]
     row = annual.iloc[-1]
     if pd.isna(end) or row[_CORE].isna().any():
         return {}, None

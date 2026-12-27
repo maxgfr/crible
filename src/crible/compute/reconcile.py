@@ -12,48 +12,11 @@ from dataclasses import dataclass, field
 
 import pandas as pd
 
-from crible.compute.canonical import same_fiscal_year
+from crible.compute.canonical import align_periods as align_periods
 
 log = logging.getLogger("crible.compute.reconcile")
 
 DISCREPANCY_THRESHOLD = 0.05
-
-
-def align_periods(audited: pd.DataFrame, scraped_index: pd.Index) -> pd.DataFrame:
-    """Relabel audited periods onto the scraped label of the same fiscal year.
-
-    Providers label the same fiscal period differently — ESEF by year
-    ("2024"), EDGAR and yfinance by end date ("2024-09-28" vs "2024-09-30") —
-    and ``reconcile`` skips audited periods absent from the scraped index, so
-    without alignment the audited layer never overrides anything. Matching is
-    ``same_fiscal_year``; an audited period is left untouched when it already
-    matches, when it is ambiguous (several scraped periods), when the target
-    label is already taken, or when SEVERAL audited periods would claim it —
-    conservative by design.
-
-    That last guard is the mirror of the ambiguous-year one: an audited frame
-    carrying two annual labels inside one fiscal year (an amended filing under
-    a shifted end date, or two sources stamping the same year differently)
-    would otherwise have both renamed onto the single scraped label, and the
-    duplicated index makes ``reconcile``'s ``.loc[period, column]`` a Series —
-    "The truth value of a Series is ambiguous" killed the whole compute stage
-    on the 2026-07-29 nightly. Ambiguity in EITHER direction means no rename.
-    """
-    scraped_labels = {str(label) for label in scraped_index}
-    audited_labels = {str(label) for label in audited.index}
-    claims: dict[str, list] = {}  # scraped target → audited labels claiming it
-    for label in audited.index:
-        text = str(label)
-        if text in scraped_labels:
-            continue
-        candidates = [scraped for scraped in scraped_labels if same_fiscal_year(text, scraped)]
-        if len(candidates) != 1:
-            continue
-        target = candidates[0]
-        if target not in audited_labels:
-            claims.setdefault(target, []).append(label)
-    renames = {labels[0]: target for target, labels in claims.items() if len(labels) == 1}
-    return audited.rename(index=renames) if renames else audited
 
 
 def _one_row_per_period(frame: pd.DataFrame, symbol: str, layer: str) -> pd.DataFrame:
@@ -139,7 +102,10 @@ def reconcile(scraped: pd.DataFrame, audited: pd.DataFrame, symbol: str = "?") -
             ratio * 100,
         )
 
-    merged.loc[values.index, columns] = current.where(~mask, values)
+    # in whole columns: a column of integers takes no fraction
+    settled = merged[columns].astype(float)
+    settled.loc[values.index] = current.where(~mask, values)
+    merged[columns] = settled
     names = pd.Index(columns)
     audited_fields = {
         str(period): names[row].tolist()

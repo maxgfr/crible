@@ -265,3 +265,18 @@ def test_a_new_price_keeps_the_ratio_of_a_receipt(tmp_path) -> None:
         fetched_at=time.time(),
     )
     assert _latest(snap.publish_incremental(tmp_path), "SHEL")["market_cap"] == pytest.approx(300.0)
+
+
+def test_the_price_of_the_receipt_moves_away_from_the_line_s(tmp_path, rebuilt) -> None:  # noqa: F811
+    """The line has no newer price, so nothing else had it built again, and it
+    kept a market value a full build refuses."""
+    _company(tmp_path, "SHEL")
+    _listings(tmp_path, [SHELL])
+    _census(tmp_path, [("SHEL", "dr", "US7802593050", 50.0, 250.0)])
+    assert _latest(snap.publish_incremental(tmp_path), "SHEL")["market_cap"] == pytest.approx(250.0)
+    rebuilt.clear()
+    _census(tmp_path, [("SHEL", "dr", "US7802593050", 55.0, 275.0)])
+    assert snap.publish_incremental(tmp_path) is None
+    _census(tmp_path, [("SHEL", "dr", "US7802593050", 25.0, 125.0)])
+    assert pd.isna(_latest(snap.publish_incremental(tmp_path), "SHEL")["market_cap"])
+    assert rebuilt == [["SHEL"]]

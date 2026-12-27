@@ -540,3 +540,38 @@ def test_a_universe_without_isins_keeps_no_santiago_bar(tmp_path) -> None:
     _quotes(tmp_path, {"VZ": 48.06})
     bars = pd.DataFrame({"Close": [48.0, 46394.0]})
     assert dollar_bars(bars, "VZ.SN", home_closes(tmp_path)).empty
+
+
+def test_the_country_and_the_name_of_a_listing_say_if_it_can_be_priced(tmp_path, rebuilt) -> None:
+    """Nothing says what currency the statements are in: the home country tells
+    whether the quote can be."""
+
+    def universe(country: str | None, name: str) -> None:
+        pd.DataFrame(
+            {
+                "symbol": ["CAR.F", "FAR"],
+                "currency": ["EUR", "USD"],
+                "country": [country, "US"],
+                "name": [name, "Far"],
+            }
+        ).to_parquet(tmp_path / "universe.parquet")
+
+    for symbol in ("CAR.F", "FAR"):
+        _company(tmp_path, symbol, currency=None)
+    universe("DE", "Car")
+    assert _latest(snap.publish_incremental(tmp_path), "CAR.F")["market_cap"] == pytest.approx(500.0)
+    for country, name, cap in (
+        ("JP", "Car", None),
+        (None, "Car", None),
+        ("DE", "Car", 500.0),
+        ("DE", "Car CDR", None),
+    ):
+        rebuilt.clear()
+        universe(country, name)
+        snapshot = snap.publish_incremental(tmp_path)
+        if country is None:  # an unknown country says nothing
+            assert not rebuilt
+            continue
+        assert rebuilt == [["CAR.F"]]
+        value = _latest(snapshot, "CAR.F")["market_cap"]
+        assert pd.isna(value) if cap is None else value == pytest.approx(cap)

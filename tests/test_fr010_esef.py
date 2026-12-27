@@ -1421,3 +1421,44 @@ def test_fr010_a_year_that_closes_in_early_january_is_the_one_before() -> None:
     assert income.to_dict() == {"2022": 86_984.0, "2023": 88_649.0}
     balance = frames[("balance", "annual")].set_index("period")["TotalAssets"]
     assert balance.to_dict() == {"2022": 48_555.0, "2023": 47_821.0}
+
+
+def _dated(concept: str, value: str, period: str) -> dict:
+    return {"value": value, "dimensions": {"concept": f"ifrs-full:{concept}", "period": period}}
+
+
+def test_fr010_a_half_year_balance_is_not_a_year() -> None:
+    """Novo Nordisk's report of June 2026 gave a year « 2026 » with a balance sheet
+    alone; next to the last full year it compares with, whose own close stays."""
+    half = {
+        "a": _dated("Assets", "594941", "2026-07-01T00:00:00"),
+        "b": _dated("Assets", "542902", "2026-01-01T00:00:00"),
+        "c": _dated("Revenue", "150000", "2026-01-01T00:00:00/2026-07-01T00:00:00"),
+    }
+    assert facts_to_frames({"facts": half}) == {}
+    half["d"] = _dated("Revenue", "309064", "2025-01-01T00:00:00/2026-01-01T00:00:00")
+    frames = facts_to_frames({"facts": half})
+    assert frames[("balance", "annual")][["period", "TotalAssets"]].values.tolist() == [["2025", 542902.0]]
+
+
+def test_fr010_the_latest_year_is_one_with_figures() -> None:
+    """The half-year balances already stored, and the year Yahoo opens with a
+    share count months before the figures."""
+    years = ["2024-12-31", "2025-12-31"]
+    frames = {
+        ("income", "annual"): income_frame({"TotalRevenue": [90.0, 100.0], "NetIncome": [9.0, 10.0]}, years),
+        ("balance", "annual"): income_frame({"OrdinarySharesNumber": [10.0, 10.0]}, years),
+    }
+    half = {("balance", "annual"): income_frame({"TotalAssets": [500.0]}, ["2026"])}
+    rows = build_symbol_snapshot("X.CO", frames, price_quote=(50.0, "2026-12-25"), audited_frames=half)
+    assert rows["period"].tolist() == years
+    assert rows.iloc[-1]["price_to_earnings_ratio"] == pytest.approx(50.0)
+    opened = {
+        **frames,
+        ("balance", "annual"): income_frame({"OrdinarySharesNumber": [10.0] * 3}, [*years, "2026-12-31"]),
+    }
+    row = build_symbol_snapshot("X.CO", opened, price_quote=(50.0, "2027-02-25")).iloc[-1]
+    assert (row["period"], row["revenue"]) == ("2025-12-31", 100.0)
+    # the year before is too old for a price: the share count says more
+    row = build_symbol_snapshot("X.CO", opened, price_quote=(50.0, "2027-12-25")).iloc[-1]
+    assert (row["period"], row["market_cap"]) == ("2026-12-31", 500.0)
