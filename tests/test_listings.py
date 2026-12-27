@@ -13,7 +13,8 @@ from typer.testing import CliRunner
 from crible import mcp_server
 from crible.api.main import create_app
 from crible.cli import app
-from crible.compute.listings import main_listing, other_securities
+from crible.compute import listings
+from crible.compute.listings import companies, main_listing, other_securities
 from crible.compute.snapshot import finalize_snapshot, publish_snapshot
 
 
@@ -37,7 +38,7 @@ def _rows(*listings: dict) -> pd.DataFrame:
 
 def _mains(tmp_path, *listings: dict) -> list[str]:
     rows = _rows(*listings)
-    return sorted(rows.loc[main_listing(rows, tmp_path), "symbol"].unique())
+    return sorted(rows.loc[main_listing(rows, companies(rows), tmp_path), "symbol"].unique())
 
 
 def test_the_same_filing_is_one_company_whatever_the_isin(tmp_path) -> None:
@@ -248,7 +249,8 @@ def test_a_dataset_without_the_column(tmp_path, monkeypatch) -> None:
 
 
 def _others(tmp_path, *listings: dict) -> list[str]:
-    return sorted(other_securities(_rows(*listings), tmp_path))
+    rows = _rows(*listings)
+    return sorted(other_securities(rows, companies(rows), tmp_path))
 
 
 def test_a_price_that_is_not_one_of_a_share_gives_no_market_value(tmp_path) -> None:
@@ -294,3 +296,15 @@ def test_the_odd_line_of_an_isin_is_not_the_main_one(tmp_path) -> None:
     (tmp_path / "caps").mkdir()
     census.to_parquet(tmp_path / "caps" / "tradingview.parquet")
     assert _others(tmp_path, *lines) == ["DGE.L", "GUI.DE", "GUI.F"]
+
+
+def test_the_companies_are_told_apart_once(tmp_path, monkeypatch) -> None:
+    """Half the time of the stage every night runs again over all the rows."""
+    calls = []
+    monkeypatch.setattr(listings, "companies", lambda rows: calls.append(1) or companies(rows))
+    lines = [
+        {"symbol": symbol, "isin": "FR0000039091", "market_cap": 1754.0} for symbol in ("RBT.PA", "RBT.F")
+    ]
+    rows = _rows(*lines).drop(columns=["isin", "company_group", "name", "country", "primary_listing"])
+    assert finalize_snapshot(rows, _universe_of(tmp_path, lines))["main_listing"].tolist() == [True, False]
+    assert calls == [1]

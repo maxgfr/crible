@@ -1621,16 +1621,17 @@ def finalize_snapshot(rows: pd.DataFrame, data_dir: Path | str) -> pd.DataFrame:
         return rows
     # FX companions (*_eur) attach after the universe (needs currency); a no-op
     # when no ECB rates are mirrored, so offline builds are unchanged.
-    from crible.compute.listings import main_listing, other_securities
+    from crible.compute.listings import companies, main_listing, other_securities
     from crible.compute.mohanram import attach_mohanram
     from crible.providers.fx import attach_fx
 
     listed = attach_universe(rows, data_dir)
     if "company_group" in listed:  # nothing to choose by without the universe
-        priced = listed["symbol"].isin(other_securities(listed, data_dir))
+        company = companies(listed)  # the slow part: once for both
+        priced = listed["symbol"].isin(other_securities(listed, company, data_dir))
         columns = [column for column in price_columns() if column in listed]
         listed.loc[priced, columns] = float("nan")
-        listed = listed.assign(main_listing=main_listing(listed, data_dir))
+        listed = listed.assign(main_listing=main_listing(listed, company, data_dir))
     return attach_mohanram(attach_ranks(attach_fx(listed, data_dir)))
 
 

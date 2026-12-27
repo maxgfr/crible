@@ -48,9 +48,8 @@ class _Groups:
             self._group.update(dict.fromkeys(moved, found[0]))
 
 
-def companies(rows: pd.DataFrame, listings: pd.DataFrame) -> pd.Series:
-    """symbol → its company, named by one of its symbols. ``listings`` is one
-    row per symbol.
+def companies(rows: pd.DataFrame) -> pd.Series:
+    """symbol → its company, named by one of its symbols.
 
     Two listings are one company when a year of both has the same figures, to
     the unit: the net income with the total assets or the sales, or the total
@@ -59,6 +58,7 @@ def companies(rows: pd.DataFrame, listings: pd.DataFrame) -> pd.Series:
     (Wärtsilä and ArcelorMittal, through a line in Stuttgart). It only places a
     listing that has no filing."""
     groups = _Groups()
+    listings = _latest(rows)
     isin = listings["company_group"]
     figures = rows.reindex(columns=["net_income", "total_assets", "revenue"]).apply(pd.to_numeric)
     # a zero is no figure: every shell would be one company
@@ -168,17 +168,17 @@ def _latest(rows: pd.DataFrame) -> pd.DataFrame:
 OTHER_SECURITY_FACTOR = 4.0
 
 
-def other_securities(rows: pd.DataFrame, data_dir: Path | str) -> set[str]:
+def other_securities(rows: pd.DataFrame, company: pd.Series, data_dir: Path | str) -> set[str]:
     """The symbols whose price is not that of a share of the company, next to
     its other listings: a voting right (Robertet, a P/E of 1.6 instead of 17), a
     note, a Canadian receipt, a unit of several shares. The number of shares of
     the company times such a price is nobody's market value. A line is set
     against those of its ISIN the cap census quotes, or against all of them when
-    it quotes none of three, then against the main listing of its company."""
+    it quotes none of three, then against the main listing of its ``company``
+    (``companies``)."""
     if "market_cap" not in rows:
         return set()  # not one price in the dataset
     listings = _latest(rows)
-    company = companies(rows, listings)
     cap = listings["market_cap"].where(listings["market_cap"] > 0)
     currency = (
         listings["reporting_currency"].fillna("")
@@ -201,14 +201,13 @@ def other_securities(rows: pd.DataFrame, data_dir: Path | str) -> set[str]:
     return set(cap.index[odd | apart(held.where(alike))])
 
 
-def main_listing(rows: pd.DataFrame, data_dir: Path | str) -> pd.Series:
-    """Whether each row is of its company's main listing: exactly one symbol
+def main_listing(rows: pd.DataFrame, company: pd.Series, data_dir: Path | str) -> pd.Series:
+    """Whether each row is of its ``company``'s main listing: exactly one symbol
     per company. In order: it has a market value; it is the share, not a
     depositary receipt; it trades in the company's country; in the country of
     its ISIN; it is the ISIN's ``primary_listing``; the largest turnover; the
     shortest symbol."""
-    listings = _latest(rows)
-    return rows["symbol"].isin(set(_main(listings, companies(rows, listings), data_dir)))
+    return rows["symbol"].isin(set(_main(_latest(rows), company, data_dir)))
 
 
 def _main(listings: pd.DataFrame, company: pd.Series, data_dir: Path | str) -> list[str]:
