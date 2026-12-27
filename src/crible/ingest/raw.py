@@ -187,15 +187,12 @@ def write_raw_generation(
             out["_fetched_at"] = fetched_at
             out.to_parquet(tmp, index=False)
             paths.append(final)
-        if len(staged) == 1:  # one rename is all or nothing by itself
-            staged[0][0].rename(staged[0][1])
-    except BaseException:
+        if staged:
+            with _locked(directory, wait=True):
+                _commit(staged, directory / f"{OPEN_PREFIX}{stamp}")
+    finally:
         for tmp, _ in staged:
             tmp.unlink(missing_ok=True)
-        raise
-    if len(staged) > 1:
-        with _locked(directory, wait=True):
-            _commit(staged, directory / f"{OPEN_PREFIX}{stamp}")
     if complete:
         for file in iter_raw_files(directory):
             statement_type, freq, _ = file.stem.split("-")
@@ -205,7 +202,11 @@ def write_raw_generation(
 
 
 def _commit(staged: list[tuple[Path, Path]], marker: Path) -> None:
-    """Put the files of a generation in place: all of them, or none."""
+    """Put the files of a generation in place: all of them, or none. A name is
+    never used twice: the file there would go with a failure of this one."""
+    taken = [file for file in (marker, *(final for _, final in staged)) if file.exists()]
+    if taken:
+        raise FileExistsError(f"{taken[0]} is there already")
     placed: list[Path] = []
     try:
         marker.touch()
@@ -213,8 +214,6 @@ def _commit(staged: list[tuple[Path, Path]], marker: Path) -> None:
             tmp.rename(final)
             placed.append(final)
     except BaseException:
-        for tmp, _ in staged:
-            tmp.unlink(missing_ok=True)
         for final in placed:
             final.unlink(missing_ok=True)
         marker.unlink(missing_ok=True)

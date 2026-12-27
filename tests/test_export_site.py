@@ -343,7 +343,7 @@ def test_export_site_keeps_the_files_it_did_not_write(data_dir, tmp_path_factory
     write_yf_bars(data_dir, "AIR.PA", yf_frame(days=5, start="2026-03-02"))
     first = export_site(data_dir, out, min_symbols=2)
     publish_snapshot(make_snapshot(["AIR.PA", "SAP.DE"]), data_dir)
-    write_yf_bars(data_dir, "AIR.PA", yf_frame(days=6, start="2026-03-02"))
+    write_yf_bars(data_dir, "AIR.PA", yf_frame(days=6, start="2026-03-02"), fetched_at=2_000.0)
     second = export_site(data_dir, out, min_symbols=2)
     left = _names(out)
     assert all(left[name] == b"mine" for name in (*THEIRS, "prices-00-aaaaaaaaaaaa.parquet"))

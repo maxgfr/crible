@@ -149,7 +149,7 @@ def test_a_shard_is_named_after_its_content(tmp_path, tmp_path_factory) -> None:
 
     before = names()
     assert names() == before  # same bars, same names: browser caches stay valid
-    write_yf_bars(tmp_path, "ML.PA", yf_frame(days=11))
+    write_yf_bars(tmp_path, "ML.PA", yf_frame(days=11), fetched_at=2_000.0)
     after = names()
     assert after[0] == before[0] and after[1] != before[1]
     assert sorted(f.name for f in out.iterdir()) == after

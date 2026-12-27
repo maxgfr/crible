@@ -263,7 +263,8 @@ def test_a_prune_that_cannot_lock_cleans_no_unfinished_write(tmp_path, monkeypat
 
 def test_two_writers_of_one_millisecond_do_not_undo_each_other(tmp_path, monkeypatch) -> None:
     """They staged under the same names: the second found its files taken, and
-    took back those the first had put in place."""
+    took back those the first had put in place. A name is of one file:
+    the one that comes second is refused."""
     from pathlib import Path
 
     to_parquet, second = pd.DataFrame.to_parquet, []
@@ -275,21 +276,27 @@ def test_two_writers_of_one_millisecond_do_not_undo_each_other(tmp_path, monkeyp
             _generation(tmp_path, 1.0, income=_frame(2.0), balance=_frame(2.0))
 
     monkeypatch.setattr(pd.DataFrame, "to_parquet", write)
-    _generation(tmp_path, 1.0, income=_frame(1.0), balance=_frame(1.0))
+    with pytest.raises(FileExistsError):
+        _generation(tmp_path, 1.0, income=_frame(1.0), balance=_frame(1.0))
     directory = tmp_path / "raw/provider=yfinance/symbol=A"
     assert len(list(directory.iterdir())) == len(iter_raw_files(directory)) == 2
+    assert _revenue(tmp_path) == 2.0
 
-    # one that fails before its first file is in place takes nothing back
+    # one that fails takes nothing back, wherever it stops; nor does a file
+    # that is written alone take the place of one
     monkeypatch.undo()
     before = {file: file.read_bytes() for file in iter_raw_files(directory)}
     rename = Path.rename
 
-    def fail(self, target):
-        if ".tmp-" in self.name and "income" in self.name:
-            raise OSError("disk error")
-        return rename(self, target)
+    for stop in ("income", "balance", "nowhere"):
 
-    monkeypatch.setattr(Path, "rename", fail)
-    with pytest.raises(OSError, match="disk error"):
-        _generation(tmp_path, 1.0, income=_frame(3.0), balance=_frame(3.0))
-    assert {file: file.read_bytes() for file in directory.iterdir()} == before
+        def fail(self, target, stop=stop):
+            if ".tmp-" in self.name and stop in self.name:
+                raise OSError("disk error")
+            return rename(self, target)
+
+        monkeypatch.setattr(Path, "rename", fail)
+        for frames in ({"income": _frame(3.0), "balance": _frame(3.0)}, {"income": _frame(3.0)}):
+            with pytest.raises(OSError, match="disk error|already"):
+                _generation(tmp_path, 1.0, **frames)
+            assert {file: file.read_bytes() for file in directory.iterdir()} == before, stop
