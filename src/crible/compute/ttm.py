@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import pandas as pd
 
-from crible.compute.common_stock import INCOME, with_common_stock
+from crible.compute.common_stock import INCOME, income_for_all_shares, with_common_stock
 
 TTM_FLOWS = ["ttm_revenue", "ttm_net_income", "ttm_operating_cashflow", "ttm_free_cash_flow"]
 TTM_RATIOS = ["price_to_earnings_ttm", "price_to_sales_ttm", "ttm_fcf_yield"]
@@ -74,14 +74,14 @@ def ttm_window(
     if not pd.Series(dates).diff().dropna().dt.days.between(MIN_QUARTER_DAYS, MAX_QUARTER_DAYS).all():
         return {}, None
     fcf = last4["free_cash_flow"]
-    common = with_common_stock(quarterly, frames, freq="quarterly").reindex(columns=[INCOME])
+    common = income_for_all_shares(with_common_stock(quarterly, frames, freq="quarterly"))
     flows = {
         "ttm_revenue": float(last4["revenue"].sum()),
         "ttm_net_income": float(last4["net_income"].sum()),
         "ttm_operating_cashflow": float(last4["operating_cashflow"].sum()),
         # a single missing quarter nulls the FCF sum — never fabricated
         "ttm_free_cash_flow": float(fcf.sum()) if fcf.notna().all() else float("nan"),
-        INCOME: float(common.loc[last4.index, INCOME].sum(min_count=4)),
+        INCOME: float(common[last4.index].sum(min_count=4)),
     }
     return flows, dates.max()
 
@@ -105,7 +105,7 @@ def _last_year(annual: pd.DataFrame | None) -> tuple[dict[str, float], pd.Timest
     if pd.isna(end) or row[_CORE].isna().any():
         return {}, None
     flows = {f"ttm_{flow}": float(row[flow]) for flow in (*_CORE, "free_cash_flow")}
-    return flows | {INCOME: float(row.get(INCOME, float("nan")))}, end
+    return flows | {INCOME: float(income_for_all_shares(annual).iloc[-1])}, end
 
 
 def select_ttm(

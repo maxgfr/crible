@@ -19,6 +19,7 @@ def _row(
     price: float = 100.0,
     audited: dict | None = None,
     quarters: list[dict] | None = None,
+    quarter_end: float | None = None,
     ends: tuple[str, ...] = ("2025-03-31", "2025-06-30", "2025-09-30", "2025-12-31"),
 ) -> pd.Series:
     """The latest year of a company that earned 100 million in each one before."""
@@ -45,6 +46,9 @@ def _row(
         frames[("income", "quarterly")] = pd.DataFrame(
             [{"period": p, "TotalRevenue": 1e9, **q} for p, q in zip(ends, quarters, strict=True)]
         )
+        if quarter_end:
+            counts = {"period": list(ends), "OrdinarySharesNumber": quarter_end}
+            frames[("balance", "quarterly")] = pd.DataFrame(counts)
         frames[("cashflow", "quarterly")] = pd.DataFrame({"period": list(ends), "OperatingCashFlow": 1e9})
     filed = {("income", "annual"): pd.DataFrame([{"period": "2025-12-31", **audited}])} if audited else None
     return build_symbol_snapshot("XYZ", frames, audited_frames=filed).iloc[-1]
@@ -103,6 +107,24 @@ def test_a_class_has_its_own_part_of_the_profit() -> None:
     assert row["dividend_payout_ratio"] == pytest.approx(584 / 2651)
     # and a share has its own: it had a yield of 11 %
     assert row["weighted_dividend_yield"] == pytest.approx(584 / 306.25 / 34.6)
+
+
+def test_the_quarters_may_count_other_shares_than_the_year() -> None:
+    """In billions of pesos, Cibest: the average of the year is of both classes, and
+    that of a quarter of the ordinary ones. Santander Brasil is the other way round."""
+    both = {"NetIncome": 4000 * M, "BasicEPS": 4.0, "BasicAverageShares": 1000 * M}
+    one = {"NetIncome": 4000 * M, "BasicEPS": 4.0, "BasicAverageShares": 500 * M}
+    one |= {"NetIncomeCommonStockholders": 2000 * M}
+
+    def quarter(year: dict) -> dict:
+        return {c: v if c == "BasicAverageShares" else v / 4 for c, v in year.items()}
+
+    for year, quarters in ((both, one), (one, both), (one, one)):
+        held = {"NetIncomeCommonStockholders": 2000 * M} | year
+        said = {"NetIncomeCommonStockholders": 4000 * M} | quarters
+        row = _row(held, price=40.0, end=1000 * M, quarters=[quarter(said)] * 4, quarter_end=1000 * M)
+        assert row["price_to_earnings_ratio"] == pytest.approx(10.0)
+        assert row["price_to_earnings_ttm"] == pytest.approx(10.0)
 
 
 @pytest.mark.parametrize(
@@ -187,6 +209,19 @@ def test_the_last_four_quarters_too() -> None:
     said = quarter | {"BasicEPS": None}
     row = _row(BOEING, price=248.0, **(later | {"quarters": [quarter, quarter, said, quarter]}))
     assert row["price_to_earnings_ttm"] == pytest.approx(248 * 761.7 / (4 * 472))
+    # Bradesco: worked out from the income of one class over the year, less that of all
+    # of them in the other quarters
+    whole = {"NetIncome": 5500 * M, "NetIncomeCommonStockholders": 5500 * M, "BasicEPS": 0.52}
+    whole |= {"BasicAverageShares": 10578 * M}
+    derived = {"NetIncome": 6500 * M, "NetIncomeCommonStockholders": -5899 * M}
+    bradesco = {
+        "NetIncome": 23673 * M,
+        "NetIncomeCommonStockholders": 11273 * M,
+        "BasicEPS": 2.13,
+        "BasicAverageShares": 10578 * M,
+    }
+    row = _row(bradesco, price=14.0, **(later | {"quarters": [whole, whole, derived, whole]}))
+    assert row["price_to_earnings_ttm"] == pytest.approx(14 * 10578 / 23000)
     # one quarter that tells is not enough for the three others
     row = _row(BOEING, price=248.0, **(later | {"quarters": [said, said, said, quarter]}))
     assert pd.isna(row["price_to_earnings_ttm"])

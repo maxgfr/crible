@@ -58,10 +58,11 @@ def with_common_stock(canonical: pd.DataFrame, *sources: Frames | None, freq: st
     for own in reported("income", "NetIncomeCommonStockholders"):
         for per_share in reported("income", "BasicEPS"):
             earned = earned.fillna(_told_by(per_share * shares, shares, own, income))
-        # a quarter that Yahoo worked out has no EPS: it is as in the others
+        # a quarter that Yahoo worked out has no EPS: it is as the others, which may
+        # leave all of the profit to the shares
         told = earned.notna()
         if told.sum() >= MIN_TOLD and (earned == own)[told].all():
-            earned = earned.fillna(own)
+            earned = earned.fillna(income if (own == income)[told].all() else own)
     if earned.isna().all():
         return canonical
 
@@ -99,6 +100,14 @@ def common_income(canonical: pd.DataFrame) -> pd.Series:
     """The income that the average share count divides."""
     income = canonical["net_income"]
     return canonical[INCOME].fillna(income) if INCOME in canonical else income
+
+
+def income_for_all_shares(canonical: pd.DataFrame) -> pd.Series:
+    """The income that the count of all the shares divides, NaN where nothing says:
+    that of the common stock, or of every class where it is known of one."""
+    if INCOME not in canonical:
+        return pd.Series(float("nan"), index=canonical.index)
+    return canonical[INCOME].mask(_of_one_class(canonical), canonical["net_income"])
 
 
 def common_dividends(canonical: pd.DataFrame) -> pd.Series:

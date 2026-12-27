@@ -599,15 +599,13 @@ def _overlay_latest(
     # average counts that class alone, this year and the one before
     average = canonical["shares_outstanding"]
     one_class = len(canonical) > 1 and (shares / average).tail(2).gt(END_SHARES_MAX_FACTOR).all()
+    # or that of both, when the part of one is known apart
+    in_part = of_one_class(canonical)
+    earning = average if one_class and not in_part else shares
     earned = ttm.pop(COMMON_INCOME, float("nan"))
-    if in_part := of_one_class(canonical):
-        # it has its own part of the profit, or else that of all of them is known
-        one_class = pd.notna(earned)
-    if pd.isna(earned):
-        # quarters that do not say what the preferred take, which is not nothing
-        silent = in_part or income_gap(canonical) <= MAX_SILENT_GAP
-        earned = ttm.get("ttm_net_income", float("nan")) if silent else float("nan")
-    earning = average if one_class else shares
+    # quarters may not say what the preferred take, when it is next to nothing
+    if in_part or (pd.isna(earned) and income_gap(canonical) <= MAX_SILENT_GAP):
+        earned = ttm.get("ttm_net_income", float("nan"))
     ratios = ttm_ratios(ttm, latest_price * shares.iloc[-1], latest_price * earning.iloc[-1], earned)
     for col, value in {**ttm, **ratios}.items():
         out.iloc[last, out.columns.get_loc(col)] = value
