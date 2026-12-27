@@ -41,7 +41,7 @@ def run_cvm(
 
     from crible.compute.snapshot import latest_raw_frames
     from crible.ingest.mirror import fetch_if_stale
-    from crible.providers.audited import merge_audited, write_audited_frames
+    from crible.providers.audited import merge_audited, merge_filings, write_audited_frames
     from crible.providers.cvm import DFP_URL, FCA_URL, FIRST_DFP_YEAR, parse_dfp, resolve_cvm, statements_in
 
     data = config.data_dir()
@@ -168,7 +168,8 @@ def run_cvm(
                 data,
                 symbol=symbol,
                 provider_id="cvm",
-                frames=merge_audited(frames, unread(symbol)),
+                # by figure: of a year that came without its liabilities, they stay
+                frames=merge_filings(frames, unread(symbol)),
                 fetched_at=fetched_at,
                 skip_identical=not issuers.is_moved("cvm", symbol),
                 complete=True,  # with the years not read: a statement in neither was withdrawn

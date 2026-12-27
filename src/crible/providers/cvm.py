@@ -200,12 +200,24 @@ def parse_dfp(zip_path: Path | str, wanted: set[str]) -> dict[str, dict[tuple[st
     return frames
 
 
+# the files of each statement; every archive of CVM has the ten of them
+_STATEMENT_MEMBERS = {
+    "income": ("DRE",),
+    "balance": ("BPA", "BPP"),
+    "cashflow": ("DFC_MD", "DFC_MI"),
+}
+
+
 def statements_in(zip_path: Path | str) -> set[tuple[str, str]]:
-    """The statements a DFP ZIP carries, whoever filed them: one whose file is
-    not in it was not withdrawn by anybody."""
+    """The statements a DFP ZIP has every file of, consolidated and
+    individual: what a company has in no line of them, it withdrew."""
     with zipfile.ZipFile(zip_path) as bundle:
-        kinds = [kind for kind in map(_member_kind, bundle.namelist()) if kind]
-    return {(_MEMBER_STATEMENTS[member], "annual") for member, _ in kinds}
+        stems = {name.rsplit("/", 1)[-1].rsplit("_", 1)[0] for name in bundle.namelist()}
+    return {
+        (statement, "annual")
+        for statement, members in _STATEMENT_MEMBERS.items()
+        if {f"dfp_cia_aberta_{member}_{scope}" for member in members for scope in ("con", "ind")} <= stems
+    }
 
 
 def resolve_cvm(symbols: list[str], fca_zip: Path | str) -> tuple[dict[str, str], list[str]]:

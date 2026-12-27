@@ -46,6 +46,12 @@ def _zip(members: dict[str, str]) -> io.BytesIO:
     return buf
 
 
+def _no_lines(year) -> dict[str, str]:
+    """The ten files every archive of CVM has, without a company in them."""
+    members = ("BPA", "BPP", "DRE", "DFC_MD", "DFC_MI")
+    return {f"dfp_cia_aberta_{m}_{s}_{year}.csv": DFP_HEADER for m in members for s in ("con", "ind")}
+
+
 def _dfp_zip(year=2024) -> io.BytesIO:
     dre_con = "\n".join(
         [
@@ -73,7 +79,8 @@ def _dfp_zip(year=2024) -> io.BytesIO:
         ]
     )
     return _zip(
-        {
+        _no_lines(year)
+        | {
             f"dfp_cia_aberta_DRE_con_{year}.csv": dre_con,
             f"dfp_cia_aberta_DRE_ind_{year}.csv": dre_ind,
             f"dfp_cia_aberta_BPA_con_{year}.csv": bpa_con,
@@ -520,11 +527,9 @@ def test_run_cvm_keeps_the_years_whose_archive_was_not_read(tmp_path, monkeypatc
     # took its report back does not keep the figures of the run before
     line = _dfp_line(CNPJ_BB, "ÚLTIMO", f"{year - 1}-12-31", "3.01", "2000")
     bodies[f"dfp_cia_aberta_{year - 1}"] = _zip(
-        {f"dfp_cia_aberta_DRE_con_{year - 1}.csv": f"{DFP_HEADER}\n{line}"}
+        _no_lines(year - 1) | {f"dfp_cia_aberta_DRE_con_{year - 1}.csv": f"{DFP_HEADER}\n{line}"}
     ).getvalue()
-    bodies[f"dfp_cia_aberta_{year - 2}"] = _zip(
-        {f"dfp_cia_aberta_DRE_con_{year - 2}.csv": DFP_HEADER}
-    ).getvalue()
+    bodies[f"dfp_cia_aberta_{year - 2}"] = _zip(_no_lines(year - 2)).getvalue()
     assert night(**bodies) == {ends[0]: 1_000_000.0, ends[2]: 2_000_000.0}
 
 
@@ -574,9 +579,48 @@ def test_run_cvm_retires_a_statement_that_was_withdrawn(tmp_path, monkeypatch) -
         return {kind for kind, _ in RawInventory.scan(tmp_path).files("cvm", "BBAS3.SA")}
 
     assert night(_dfp_zip(year).getvalue()) == {"income", "balance"}
-    # an archive that came without that file altogether withdraws nothing
-    assert night(_zip({names["DRE"]: income}).getvalue()) == {"income", "balance"}
-    assert night(_zip({names["DRE"]: income, names["BPA"]: DFP_HEADER}).getvalue()) == {"income"}
+    # an archive that came without one of the files withdraws nothing of them
+    whole = _no_lines(year) | {names["DRE"]: income}
+    for member in ("BPA_con", "BPP_con", "BPP_ind"):
+        cut = {name: body for name, body in whole.items() if member not in name}
+        assert night(_zip(cut).getvalue()) == {"income", "balance"}, member
+    assert night(_zip(whole).getvalue()) == {"income"}
+
+
+def test_run_cvm_keeps_the_liabilities_an_archive_came_without(tmp_path, monkeypatch) -> None:
+    """The assets and the liabilities are two files of one statement: with the
+    first alone the balance sheet passed for read, and lost its equity."""
+    import shutil
+    from datetime import date
+
+    from crible.compute.snapshot import latest_raw_frames
+    from crible.ingest.enrichment import run_cvm
+
+    _seed_br_universe(tmp_path, monkeypatch)
+    year = date.today().year - 1
+
+    def line(code: str, label: str, value: str) -> str:
+        return _dfp_line(CNPJ_BB, "ÚLTIMO", f"{year}-12-31", code, value, label=label)
+
+    assets = f"{DFP_HEADER}\n{line('1', 'Ativo Total', '9000')}"
+    equity = f"{DFP_HEADER}\n{line('2.03', 'Patrimônio Líquido', '4000')}"
+    whole = _no_lines(year) | {
+        f"dfp_cia_aberta_BPA_con_{year}.csv": assets,
+        f"dfp_cia_aberta_BPP_con_{year}.csv": equity,
+    }
+    cut = {name: body for name, body in whole.items() if "BPP" not in name}
+    for archive in (whole, cut):
+        shutil.rmtree(tmp_path / "mirror", ignore_errors=True)
+        body = _zip(archive).getvalue()
+        run_cvm(
+            years=1,
+            limit=10,
+            http=_MultiHttp({f"dfp_cia_aberta_{year}": body, "fca_cia_aberta": _fca_zip().getvalue()}),
+        )
+        (row,) = latest_raw_frames(tmp_path, "BBAS3.SA", provider="cvm")[("balance", "annual")].to_dict(
+            "records"
+        )
+        assert row["TotalAssets"] == 9e6 and row["StockholdersEquity"] == 4e6
 
 
 def test_run_cvm_a_new_company_that_filed_nothing_leaves_none_of_the_former(tmp_path, monkeypatch) -> None:
