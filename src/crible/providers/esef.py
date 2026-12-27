@@ -11,11 +11,12 @@ from __future__ import annotations
 
 import logging
 import time
+from datetime import date, timedelta
 from typing import Any
 
 import pandas as pd
 
-from crible.compute.canonical import fiscal_year
+from crible.compute.canonical import SAME_PERIOD_DAYS, fiscal_year
 from crible.providers.audited import full_year as _full_year
 
 log = logging.getLogger("crible.providers.esef")
@@ -166,6 +167,7 @@ def facts_to_frames(xbrl_json: dict[str, Any]) -> dict[tuple[str, str], pd.DataF
     """
     facts = xbrl_json.get("facts", {})
     reporting_unit = _reporting_unit(facts)
+    closes = _year_ends(facts)
     values: dict[str, dict[str, float]] = {}
     claimed: dict[tuple[str, str], int] = {}  # (year, column) → winning concept rank
     for fact in facts.values():
@@ -191,7 +193,7 @@ def facts_to_frames(xbrl_json: dict[str, Any]) -> dict[tuple[str, str], pd.DataF
             rank = CONCEPT_RANK[concept]
         period = dimensions.get("period", "")
         year = _fiscal_year(period)
-        if year is None:
+        if year is None or ("/" not in period and closes is not None and period[:10] not in closes):
             continue
         try:
             value = float(fact.get("value"))
@@ -225,6 +227,32 @@ def facts_to_frames(xbrl_json: dict[str, Any]) -> dict[tuple[str, str], pd.DataF
                 frame["_currency"] = reporting_unit.split(":", 1)[1]
             frames[(statement_type, "annual")] = frame
     return frames
+
+
+def _year_ends(facts: dict[str, Any]) -> set[str] | None:
+    """The days a fiscal year of the filing starts or ends, a few around them
+    included; None when it reports no duration at all.
+
+    A half-year report states a balance too, of the end of June: booked as the
+    year it falls in, « 2026 » hid the last real year of Novo Nordisk, DSV and
+    a hundred others, without a revenue or a P/E."""
+    durations = {
+        str(fact.get("dimensions", {}).get("period", "")) for fact in facts.values() if fact.get("dimensions")
+    }
+    durations = {period for period in durations if "/" in period}
+    if not durations:
+        return None
+    days: set[str] = set()
+    for period in durations:
+        start, end = period.split("/", 1)
+        if _full_year(start, end):
+            for edge in (start, end):
+                middle = date.fromisoformat(edge[:10])
+                days |= {
+                    str(middle + timedelta(days=shift))
+                    for shift in range(-SAME_PERIOD_DAYS, SAME_PERIOD_DAYS + 1)
+                }
+    return days
 
 
 def _fiscal_year(period: str) -> str | None:

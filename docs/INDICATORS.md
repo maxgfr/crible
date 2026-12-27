@@ -746,6 +746,9 @@ recompute ships them):
   rebases the price on the statements' share count — skipped when Yahoo already restated it. A
   « split » that is no plain fraction (6665:1000, 1241:1000) is the price adjustment of a spin-off
   and makes no share.
+- **The latest row is a year with figures.** Rows after the last year with a core flow (a half-year
+  balance filed in ESEF, a year Yahoo opens with a share count) are dropped, unless that year is
+  itself past the 550 days.
 - **The cap census checks the share count of the day.** The company's market value over the
   line's close is the number of shares it is worth. Within 25 % of the count the price is
   multiplied by, nothing happens. Further apart, the readings of the statements' own counts are

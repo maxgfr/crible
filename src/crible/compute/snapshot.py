@@ -20,6 +20,7 @@ import pandas as pd
 
 from crible.compute.canonical import (
     CANONICAL_FIELDS,
+    CORE_FLOWS,
     FIELD_CANDIDATES,
     OUTFLOW_FIELDS,
     SHARE_FIELDS,
@@ -137,6 +138,11 @@ def build_symbol_snapshot(
         features = bars_features(frames.get(("prices", "daily")))
         if quote_features is not None:
             features = _fill_features(features, quote_features)
+    closed = _last_year_with_flows(canonical, price_asof)
+    if len(closed) < len(canonical):
+        canonical = closed
+        if price is not None:
+            price = price.iloc[-len(canonical) :].set_axis(canonical.index)
     if price is not None and price_asof and _stale_period(canonical.index[-1], price_asof):
         # a 2015 fiscal year priced at today's close is no P/E at all
         price = pd.Series(float("nan"), index=price.index)
@@ -435,6 +441,19 @@ def _load_splits(data_dir: Path | str) -> dict[str, list[tuple[str, float]]]:
 # months after year end, the next one 12 months later — 18 months is the
 # outer edge of "the latest accounts")
 MAX_PRICED_PERIOD_AGE_DAYS = 550
+
+
+def _last_year_with_flows(canonical: pd.DataFrame, price_asof: str | None) -> pd.DataFrame:
+    """``canonical`` without the rows that follow its last year with a core flow:
+    a half-year balance booked under its year, a year Yahoo has opened with a
+    share count and nothing else. As the latest row, one of them left the company
+    without revenue, P/E or score. They stay when the year before is too old to be
+    priced: it would say less."""
+    has_flow = canonical[list(CORE_FLOWS)].notna().any(axis=1).to_numpy()
+    if has_flow[-1] or not has_flow.any():
+        return canonical
+    closed = canonical.iloc[: int(np.flatnonzero(has_flow)[-1]) + 1]
+    return canonical if price_asof and _stale_period(closed.index[-1], price_asof) else closed
 
 
 def _stale_period(period, price_asof: str) -> bool:
