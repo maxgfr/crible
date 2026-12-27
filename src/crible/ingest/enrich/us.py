@@ -408,9 +408,16 @@ def run_fsds(
                 outcome["outage"] = f"{year}q{quarter}: {exc}"
                 log.warning("fsds: %s — skipping quarter", outcome["outage"])
                 continue
+            try:
+                found = list(iter_fsds(result.path, set(by_cik)))
+            except Exception as exc:  # noqa: BLE001 — incomplete, like one that did not come down
+                outcome["outage"] = f"{year}q{quarter}: {exc}"
+                log.warning("fsds: %s — not a whole quarter, asked again next run", outcome["outage"])
+                result.path.unlink(missing_ok=True)
+                continue
             count = 0
             read = older if outcome["outage"] else accumulated
-            for cik, frames in iter_fsds(result.path, set(by_cik)):
+            for cik, frames in found:
                 read[cik] = merge_filings(read[cik], frames) if cik in read else frames
                 count += 1
                 outcome["enriched"] += 1
