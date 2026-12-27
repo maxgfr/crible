@@ -578,7 +578,6 @@ EUR = ("cap_eur", "revenue_eur")
 @pytest.mark.parametrize(
     ("live", "new", "refusal"),
     [
-        ({"universe_rows": 1000}, {"universe_rows": 799}, "universe_rows would shrink 1000 -> 799"),
         ({"universe_rows": 1000}, {"universe_rows": 800}, None),
         # the manifest of a release from before the counts has the names alone
         (
@@ -603,21 +602,22 @@ EUR = ("cap_eur", "revenue_eur")
 def test_a_dataset_that_lost_a_part_is_refused(release, live, new, refusal) -> None:
     """The companies were all there: a run without the exchange rates, or on
     code that did not know a store, published over the one that had them."""
-    (online,) = [a for a in release.state["assets"] if a["name"] == "manifest.json"]
-    body = json.dumps(json.loads(_manifest("old")) | live).encode()
-    (release.home / str(online["id"])).write_bytes(body)
-    online["size"] = len(body)
-    release.save()
-    site = release.repo / "site-data"
-    (site / "manifest.json").write_text(json.dumps(json.loads(_manifest("new")) | new))
-    write_inventory(site)
-
+    _two_manifests(release, live, new)
     done = release.run()
     if refusal is None:
         assert done.returncode == 0, done.stderr
         return
     assert done.returncode == 1 and refusal in done.stderr
     assert release.state["calls"] == 0 and release.generations() == OLD
+    # to accept fewer companies is not to accept this
+    assert release.run(CRIBLE_ALLOW_SHRINK="1").returncode == 1
+    assert release.run(CRIBLE_ALLOW_LOSS="1").returncode == 0
+
+
+def test_a_universe_that_shrinks_is_refused(release) -> None:
+    _two_manifests(release, {"universe_rows": 1000}, {"universe_rows": 799})
+    done = release.run(CRIBLE_ALLOW_LOSS="1")
+    assert done.returncode == 1 and "universe_rows would shrink 1000 -> 799" in done.stderr
     assert release.run(CRIBLE_ALLOW_SHRINK="1").returncode == 0
 
 
@@ -631,6 +631,18 @@ def test_a_dataset_without_a_reference_is_refused(release, reference) -> None:
     assert done.returncode == 1 and f"no {reference} in data" in done.stderr
     assert release.state["calls"] == 0 and release.generations() == OLD
     assert release.run(CRIBLE_ALLOW_LOSS="1").returncode == 0
+
+
+def _two_manifests(release: Release, live: dict, new: dict) -> None:
+    """The release and the dataset, each with these fields in its manifest."""
+    (online,) = [a for a in release.state["assets"] if a["name"] == "manifest.json"]
+    body = json.dumps(json.loads(_manifest("old")) | live).encode()
+    (release.home / str(online["id"])).write_bytes(body)
+    online["size"] = len(body)
+    release.save()
+    site = release.repo / "site-data"
+    (site / "manifest.json").write_text(json.dumps(json.loads(_manifest("new")) | new))
+    write_inventory(site)
 
 
 def test_an_empty_export_is_refused(release) -> None:

@@ -150,7 +150,7 @@ record_path = Path(sys.argv[3])
 failed = False
 
 
-def refuse(msg, override="CRIBLE_ALLOW_SHRINK"):
+def refuse(msg, override):
     global failed
     if os.environ.get(override) == "1":
         print(f"WARNING ({override}=1): {msg}", file=sys.stderr)
@@ -179,11 +179,11 @@ else:
 live_n = int(live.get("snapshot_symbols") or 0)
 new_n = int(new.get("snapshot_symbols") or 0)
 if live_n and new_n < 0.9 * live_n:
-    refuse(f"snapshot_symbols would shrink {live_n} -> {new_n} (< 90% of the live release)")
+    refuse(f"snapshot_symbols would shrink {live_n} -> {new_n} (< 90% of the live release)", "CRIBLE_ALLOW_SHRINK")
 
 rows, new_rows = int(live.get("universe_rows") or 0), int(new.get("universe_rows") or 0)
 if new_rows < 0.8 * rows:
-    refuse(f"universe_rows would shrink {rows} -> {new_rows} (< 80% of the live release)")
+    refuse(f"universe_rows would shrink {rows} -> {new_rows} (< 80% of the live release)", "CRIBLE_ALLOW_SHRINK")
 
 filled = live.get("eur_filled")
 if filled is None:  # published before the export counted them: only the names are known
@@ -194,12 +194,12 @@ else:
 in_euros = new.get("eur_filled") or {}
 lost = [f"{c} ({in_euros.get(c, 0)} rows)" for c, floor in floors.items() if in_euros.get(c, 0) < floor]
 if lost:
-    refuse(f"the amounts in euros would be gone: {', '.join(sorted(lost))} — no exchange rates?")
+    refuse(f"the amounts in euros would be gone: {', '.join(sorted(lost))} — no exchange rates?", "CRIBLE_ALLOW_LOSS")
 
 packed = Path(sys.argv[4]).read_text().splitlines()
 gone = [s for s in live.get("stores") or () if not any(f == s or f.startswith(f"{s}/") for f in packed)]
 if gone:
-    refuse(f"the archive would lose {', '.join(gone)}, which the live one has")
+    refuse(f"the archive would lose {', '.join(gone)}, which the live one has", "CRIBLE_ALLOW_LOSS")
 print(f"guards: live snapshot_symbols={live_n}, new={new_n}")
 sys.exit(1 if failed else 0)
 PY
