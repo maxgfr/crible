@@ -1,0 +1,126 @@
+"""What a US company owes and earns, whatever it calls it.
+
+2025 year ends as filed, in millions of dollars. Before, only a filer of both
+LongTermDebtNoncurrent and DebtCurrent had a total debt: 299 of the 4,370 that
+file some debt."""
+
+from __future__ import annotations
+
+import pytest
+
+from crible.providers.edgar import columns_of, facts_to_frames
+from crible.providers.edgar_fsds import frames_from_fsds
+
+
+def _debts(**facts: float) -> tuple[float | None, ...]:
+    columns = columns_of(facts)
+    return tuple(columns.get(name) for name in ("LongTermDebt", "CurrentDebt", "TotalDebt"))
+
+
+def test_the_long_term_debt_and_its_current_portion() -> None:
+    # Lucid and CoreWeave
+    assert _debts(LongTermDebtNoncurrent=2047, LongTermDebtCurrent=672, LongTermDebt=2718) == (
+        2047,
+        672,
+        2719,
+    )
+    assert _debts(LongTermDebtNoncurrent=14665, LongTermDebtCurrent=6708) == (14665, 6708, 21373)
+    # NextEra: the notes due in the year, next to what matures of the bonds
+    assert _debts(LongTermDebtNoncurrent=89556, LongTermDebtCurrent=4000, CommercialPaper=1455) == (
+        89556,
+        5455,
+        95011,
+    )
+    # DebtCurrent holds both
+    assert _debts(LongTermDebtNoncurrent=100, DebtCurrent=30, LongTermDebtCurrent=20) == (100, 30, 130)
+    # CrowdStrike has nothing to repay this year; the zero of a company that files
+    # no other line says nothing (BioCryst owes 427)
+    assert _debts(LongTermDebtNoncurrent=745) == (745, None, 745)
+    assert _debts(LongTermDebtNoncurrent=0) == (0, None, None)
+
+
+def test_loans_named_one_by_one() -> None:
+    # VeriSign, Plug Power, ImmunityBio
+    assert _debts(SeniorLongTermNotes=1788, SeniorNotesCurrent=0) == (1788, 0, 1788)
+    plug = {"ConvertibleLongTermNotesPayable": 431, "ConvertibleNotesPayableCurrent": 3}
+    assert _debts(**plug) == (431, 3, 434)
+    assert _debts(SecuredLongTermDebt=325, DebtCurrent=2) == (325, 2, 327)
+    # a « LongTermDebt » smaller than them is a part of it (Plug Power in 2023)
+    assert _debts(**plug, LongTermDebt=4) == (431, 3, 434)
+
+
+def test_a_total_alone() -> None:
+    assert _debts(LongTermDebt=13589, ShortTermBorrowings=926) == (None, 926, 14515)  # Fifth Third
+    assert _debts(DebtLongtermAndShorttermCombinedAmount=500) == (None, None, 500)
+    # short-term borrowings alone are not all of a bank's debt
+    assert _debts(ShortTermBorrowings=926) == (None, 926, None)
+
+
+def test_a_total_smaller_than_one_of_its_parts_is_none() -> None:
+    # East West Bank: leases of 36 next to 3,000 of advances
+    assert _debts(LongTermDebtAndCapitalLeaseObligations=36, AdvancesFromFederalHomeLoanBanks=3000)[2] is None
+    assert _debts(LongTermDebt=44, SeniorNotes=1584)[2] is None
+
+
+@pytest.mark.parametrize(
+    ("facts", "revenue"),
+    [
+        ({"RevenueFromContractWithCustomerIncludingAssessedTax": 60372}, 60372),  # TJX
+        ({"RevenuesNetOfInterestExpense": 70645}, 70645),  # Morgan Stanley
+        (
+            {
+                "RegulatedAndUnregulatedOperatingRevenue": 27412,
+                "RevenueFromContractWithCustomerIncludingAssessedTax": 25800,
+            },
+            27412,  # NextEra
+        ),
+        ({"InterestIncomeExpenseNet": 6000, "NoninterestIncome": 3017}, 9017),  # Fifth Third
+        # a bank's contracts are its cards and its advice
+        (
+            {
+                "InterestIncomeExpenseNet": 6000,
+                "NoninterestIncome": 3017,
+                "RevenueFromContractWithCustomerExcludingAssessedTax": 1200,
+            },
+            9017,
+        ),
+        ({"Revenues": 100, "InterestIncomeExpenseNet": 60, "NoninterestIncome": 30}, 100),
+    ],
+)
+def test_the_revenue(facts: dict[str, float], revenue: float) -> None:
+    assert columns_of(facts)["TotalRevenue"] == revenue
+
+
+def test_both_files_of_the_sec_are_read_the_same_way() -> None:
+    tags = {"LongTermDebtNoncurrent": 14665e6, "LongTermDebtCurrent": 6708e6, "Assets": 49e9}
+
+    def fact(value: float) -> dict:
+        return {"end": "2025-12-31", "val": value, "form": "10-K", "fp": "FY", "filed": "2026-02-27"}
+
+    gaap = {tag: {"units": {"USD": [fact(value)]}} for tag, value in tags.items()}
+    balance = facts_to_frames({"facts": {"us-gaap": gaap}})[("balance", "annual")]
+    assert balance[["LongTermDebt", "CurrentDebt", "TotalDebt"]].iloc[0].tolist() == [
+        14665e6,
+        6708e6,
+        21373e6,
+    ]
+
+    sub = "adsh\tcik\tform\tfp\tfiled\tperiod\na\t1769628\t10-K\tFY\t20260227\t20251231\n"
+    num = "adsh\ttag\tcoreg\tsegments\tddate\tqtrs\tuom\tvalue\n" + "".join(
+        f"a\t{tag}\t\t\t20251231\t0\tUSD\t{value}\n" for tag, value in tags.items()
+    )
+    filed = frames_from_fsds(sub, num, {1769628})[1769628][("balance", "annual")]
+    assert filed[balance.columns].iloc[0].tolist() == balance.iloc[0].tolist()
+
+
+def test_a_debt_at_a_quarter_end_is_no_fiscal_year() -> None:
+    def fact(end: str, value: float) -> dict:
+        return {"end": end, "val": value, "form": "10-K", "fp": "FY", "filed": "2026-02-27"}
+
+    gaap = {
+        "Assets": {"units": {"USD": [fact("2025-12-31", 100.0)]}},
+        "NotesPayable": {"units": {"USD": [fact("2025-06-30", 7.0), fact("2025-12-31", 5.0)]}},
+    }
+    assert facts_to_frames({"facts": {"us-gaap": gaap}})[("balance", "annual")]["period"].tolist() == [
+        "2025-12-31"
+    ]
