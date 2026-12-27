@@ -498,3 +498,40 @@ def test_a_missing_document_says_nothing_of_a_new_issuer(tmp_path, monkeypatch) 
                 run(limit=10, client=client, mapping={ISIN: NEXT}, history=2)
                 assert client.asked == [NEXT], (run.__name__, status)
                 assert _sources(data, "ABN.AS") == ["esef", "yfinance"], (run.__name__, status)
+
+
+def test_an_issuer_that_fails_does_not_keep_the_others_waiting(tmp_path, monkeypatch) -> None:
+    """It is asked first, and it ended the run: every night the same."""
+    other = "FR0000120073"
+
+    class Unreachable(_DeadDocument):
+        def filings_for_lei(self, lei):
+            if lei == NEXT:
+                raise _Refusal(500)
+            return super().filings_for_lei(lei)
+
+    for run in (run_esef_cycle, run_esef_sweep):
+        for client in (_DeadDocument(500), Unreachable(500)):
+            data = tmp_path / f"{run.__name__}-{type(client).__name__}"
+            data.mkdir()
+            _seed_sweep_universe(data, monkeypatch)
+            run(limit=10, client=_Filers(), mapping={ISIN: FORMER}, history=2)
+            con = duckdb.connect(str(data / "crible.duckdb"))
+            con.execute("UPDATE companies SET isin = ? WHERE symbol = 'AIR.PA'", [other])
+            con.close()
+            outcome = run(limit=10, client=client, mapping={ISIN: NEXT, other: FORMER}, history=2)
+            assert "AIR.PA" in outcome["enriched"], (run.__name__, client)
+            assert "HTTP 500" in outcome["outage"]
+
+    # the same for the SEC: the new CIK is the first one due, every time
+    class Half(_Sec):
+        def companyfacts(self, cik):
+            self.error = _Refusal(500) if cik == 2 else None
+            return super().companyfacts(cik)
+
+    _us_night(tmp_path, monkeypatch)
+    run_edgar_cycle(limit=5, client=_Sec(), ticker_map={"ABC": 1})
+    (tmp_path / "crible.duckdb").unlink()
+    _us_universe(tmp_path, ["ABC", "XYZ"])
+    outcome = run_edgar_cycle(limit=5, client=Half(), ticker_map={"ABC": 2, "XYZ": 3})
+    assert outcome["enriched"] == ["XYZ"] and "HTTP 500" in outcome["outage"]

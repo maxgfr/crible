@@ -157,6 +157,9 @@ def run_edgar_cycle(limit: int = 5, client=None, ticker_map: dict[str, int] | No
                     issuers.check("edgar", symbol, cik, skipped_at)
                     continue
                 outcome["outage"] = f"{symbol}: {exc}"
+                if issuers.is_moved("edgar", symbol):  # at the head of every run until it answers
+                    log.warning("edgar: %s — going on", outcome["outage"])
+                    continue
                 log.warning("edgar: outage on %s: %s — resuming next cycle", symbol, exc)
                 break
         return outcome

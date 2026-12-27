@@ -11,7 +11,6 @@ from crible.ingest.enrich._base import (
     ESEF_REFRESH_SECONDS,
     IssuerLog,
     _connect,
-    about_nothing,
     config,
     ensure_esef_schema,
     entry_error,
@@ -245,6 +244,9 @@ def run_esef_cycle(
                     stamp(lei, settled, time.time(), history)
                     continue
                 outcome["outage"] = f"{symbols[0]}: {exc}"
+                if len(settled) < len(symbols):  # at the head of every run until it answers
+                    log.warning("esef: %s — going on", outcome["outage"])
+                    continue
                 log.warning("esef: outage on %s: %s — resuming next cycle", symbols, exc)
                 break
         return outcome
@@ -368,7 +370,9 @@ def run_esef_sweep(
 
         # a listing that changed hands shows another company until its new
         # issuer has answered: asked by name, before the index and wherever
-        # that has it. A few requests, on the nights there is one
+        # that has it. A few requests, on the nights there is one. Only a filer
+        # without any filing is an answer; one that fails is asked again
+        # tomorrow, and does not keep the others waiting
         named: dict[str, list[dict]] = {}
         moved = [lei for lei, symbols in by_lei.items() if any(issuers.is_moved("esef", s) for s in symbols)]
         for lei in moved if hasattr(client, "filings_for_lei") else ():
@@ -377,14 +381,9 @@ def run_esef_sweep(
             try:
                 named[lei] = client.filings_for_lei(lei)
             except Exception as exc:  # noqa: BLE001
-                if not entry_error(exc):
-                    outcome["outage"] = f"{lei}: {exc}"
-                    log.warning("esef sweep: outage on %s: %s — resuming next run", lei, exc)
-                    return outcome
-                log.warning("esef sweep: skipping %s: %s", lei, exc)
-                if not about_nothing(exc):
-                    continue
-                named[lei] = []
+                outcome["outage"] = f"{lei}: {exc}"
+                log.warning("esef sweep: %s — going on", outcome["outage"])
+                continue
             if not named[lei]:
                 for symbol in filter(lambda s: issuers.is_moved("esef", s), by_lei[lei]):
                     stamp(symbol, lei, time.time(), history)
@@ -446,6 +445,8 @@ def run_esef_sweep(
                         continue
                     outcome["outage"] = f"{lei}: {exc}"
                     log.warning("esef sweep: outage on %s: %s — resuming next run", lei, exc)
+                    if lei in named:
+                        continue
                     return outcome
                 fetched_at = time.time()
                 for symbol in due:
