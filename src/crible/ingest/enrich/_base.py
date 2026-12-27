@@ -16,6 +16,7 @@ __all__ = [
     "log",
     "IssuerLog",
     "about_nothing",
+    "next_due",
     "settle_tasks",
     "ESEF_REFRESH_SECONDS",
     "ESEF_SCHEMA",
@@ -98,6 +99,15 @@ def about_nothing(exc: BaseException) -> bool:
     """The source has no such company (404, 410): an answer. A body that
     cannot be read is none, and says nothing of who the listing is."""
     return getattr(getattr(exc, "response", None), "status_code", None) in (404, 410)
+
+
+def next_due(due: list, is_moved, limit: int) -> list:
+    """The ``limit`` first of the ``due``. Those of a new issuer come before
+    the others, and take half of the places at most while others are due: the
+    ones that fail are due again on every run."""
+    moved = [task for task in due if is_moved(task)]
+    others = [task for task in due if not is_moved(task)]
+    return (moved[: max(limit // 2, limit - len(others))] + others)[:limit]
 
 
 def settle_tasks(

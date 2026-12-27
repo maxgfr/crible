@@ -15,6 +15,7 @@ from crible.ingest.enrich._base import (
     ensure_esef_schema,
     entry_error,
     log,
+    next_due,
     settle_tasks,
     update_heartbeat,
 )
@@ -216,7 +217,10 @@ def run_esef_cycle(
                 )
                 issuers.check("esef", symbol, lei, fetched_at, depth)
 
-        for lei, symbols in list(by_lei.items())[:limit]:
+        filers = next_due(
+            list(by_lei.items()), lambda filer: any(issuers.is_moved("esef", s) for s in filer[1]), limit
+        )
+        for lei, symbols in filers:
             settled = [s for s in symbols if not issuers.is_moved("esef", s)]
             try:
                 filings = client.filings_for_lei(lei)

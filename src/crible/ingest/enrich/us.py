@@ -15,6 +15,7 @@ from crible.ingest.enrich._base import (
     EDGAR_BULK_MAX_AGE,
     entry_error,
     log,
+    next_due,
     settle_tasks,
     update_heartbeat,
 )
@@ -104,7 +105,8 @@ def run_edgar_cycle(
             [time.time() - EDGAR_REFRESH_SECONDS],
         ).fetchall()
         # a listing that left the directory has no issuer to ask about
-        due = [task for task in due if task[0] in resolved][:limit]
+        due = [task for task in due if task[0] in resolved]
+        due = next_due(due, lambda task: issuers.is_moved("edgar", task[0]), limit)
         if not due:
             return outcome
 

@@ -614,3 +614,40 @@ def test_a_bulk_with_no_listing_of_the_universe_ends_well(tmp_path, monkeypatch)
     _us_night(tmp_path, monkeypatch)
     outcome = run_edgar_bulk(zip_path=_bulk_zip(tmp_path, {}), ticker_map={"OTHER": 2}, download=False)
     assert outcome["enriched"] == 0 and outcome["unmatched"] == 1 and outcome["outage"] is None
+
+
+def test_issuers_that_fail_leave_room_for_the_others(tmp_path, monkeypatch) -> None:
+    """Five of them took the five places of the hour, and of every hour."""
+    symbols = ["S1", "S2", "S3", "S4", "S5"]
+    other = "FR0000120073"
+
+    class Sec(_Sec):
+        def companyfacts(self, cik):
+            self.error = _Refusal(500) if cik < 100 else None
+            return super().companyfacts(cik)
+
+    monkeypatch.setenv("CRIBLE_DATA_DIR", str(tmp_path))
+    _us_universe(tmp_path, symbols)
+    run_edgar_cycle(limit=5, client=_Sec(), ticker_map={s: n for n, s in enumerate(symbols, 101)})
+    (tmp_path / "crible.duckdb").unlink()
+    _us_universe(tmp_path, [*symbols, "ZZZ"])
+    mapping = {s: n for n, s in enumerate(symbols, 1)} | {"ZZZ": 999}
+    sec = Sec()
+    assert run_edgar_cycle(limit=5, client=sec, ticker_map=mapping)["enriched"] == ["ZZZ"]
+    assert len(sec.asked) == 5  # the places nobody else needs are theirs
+
+    class Filers(_Filers):
+        def filings_for_lei(self, lei):
+            if lei == NEXT:
+                raise _Refusal(500)
+            return super().filings_for_lei(lei)
+
+    data = tmp_path / "esef"
+    data.mkdir()
+    _seed_sweep_universe(data, monkeypatch)
+    run_esef_cycle(limit=1, client=_Filers(), mapping={ISIN: FORMER}, history=1)
+    con = duckdb.connect(str(data / "crible.duckdb"))
+    con.execute("UPDATE companies SET isin = ? WHERE symbol = 'AIR.PA'", [other])
+    con.close()
+    outcome = run_esef_cycle(limit=1, client=Filers(), mapping={ISIN: NEXT, other: FORMER}, history=1)
+    assert outcome["enriched"] == ["AIR.PA"]
