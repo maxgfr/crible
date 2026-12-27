@@ -85,13 +85,6 @@ jobs:
       - run: uv python install 3.12
       - run: uv sync --locked
 
-      - name: Download the GLEIF ISIN→LEI mapping (never committed)
-        continue-on-error: true # the ESEF cycle self-skips without it
-        run: |
-          mkdir -p data
-          curl -fsSL --retry 3 -o data/isin-lei.zip \
-            https://mapping.gleif.org/api/v2/isin-lei/latest/download
-
       # the worldwide price series come from the yfinance crawl below (Europe-
       # first) + the optional Stooq worldwide dump (import-prices workflow); US
       # listings are topped up from the defeatbeta dump (the paperswithbacktest

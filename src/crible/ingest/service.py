@@ -601,7 +601,7 @@ def _heal_gleif(data):
     from crible.providers.gleif import fetch_gleif
 
     if (data / "isin-lei.csv").exists() or (data / "isin-lei.zip").exists():
-        return "operator file"
+        return {"skipped": "operator file"}  # GLEIF was not asked
     return _served(data, "gleif", "isin-lei.zip", str(fetch_gleif(data)))
 
 
@@ -725,7 +725,7 @@ def _provider_statuses(result: dict, crawl_provider: str | None = None, crawl: s
         stage = result[key] if isinstance(result[key], dict) else {}
         if stage.get("outage") or stage.get("last_good"):
             statuses[provider] = "outage"
-        elif _enriched(stage) == 0 and (stage.get("skipped") or stage.get("stopped") or provider in known):
+        elif stage.get("skipped") or (_enriched(stage) == 0 and (stage.get("stopped") or provider in known)):
             continue
         else:
             statuses.setdefault(provider, "healthy")

@@ -53,21 +53,16 @@ else
   exit 1
 fi
 
-# 2. fresh GLEIF ISIN→LEI mapping (best-effort — the ESEF cycle self-skips without it)
-curl -fsSL --retry 3 -o "$CRIBLE_DATA_DIR/isin-lei.zip" \
-  https://mapping.gleif.org/api/v2/isin-lei/latest/download \
-  || echo "GLEIF download failed — ESEF enrichment will be skipped this run"
-
-# 3. bounded keyless refresh: crawl (sample first) → ESEF → prices → prune → compute
+# 2. bounded keyless refresh: crawl (sample first) → ESEF → prices → prune → compute
 uv run crible refresh --deadline "$DEADLINE"
 
-# 4. the never-publish-empty gate
+# 3. the never-publish-empty gate
 uv run crible export-site --out site-data --min-symbols "$MIN_SYMBOLS"
 
-# 5. publish the data-latest release assets (the only distribution channel)
+# 4. publish the data-latest release assets (the only distribution channel)
 bash scripts/publish-data-release.sh
 
-# 6. a release upload does NOT trigger pages.yml (it only listens to main +
+# 5. a release upload does NOT trigger pages.yml (it only listens to main +
 #    refresh-data/import-prices runs) — kick the deploy explicitly
 gh workflow run pages.yml \
   || echo "could not trigger the deploy — run: gh workflow run pages.yml"
