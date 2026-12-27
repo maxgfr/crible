@@ -55,6 +55,8 @@ SIGNED = (
     "OperatingCashFlow",
     "CommonStockIssuance",
 )
+# a mark on the debt, a figure per share: in no unit of the statement
+NO_AMOUNTS = {"DebtUnsettled", "BasicEPS"}
 SHARE_COUNTS = {column for field in SHARE_FIELDS for column in FIELD_CANDIDATES[field]}
 UNITS = (1e3, 1e-3, 1e6, 1e-6)
 # two sources of one figure, or the two sides of a sum: roundings apart
@@ -78,7 +80,7 @@ def as_meant(
         for rows in crawl.values()
         for row in rows
         for c in SHARE_COUNTS
-        if _known(row.get(c))
+        if _known(row.get(c)) and row[c] > 0
     ]
     out = {}
     for provider, frames in per_provider.items():
@@ -101,7 +103,8 @@ def as_meant(
 def _side_by_side(row: dict, crawled: list[dict]) -> tuple[dict[str, float], dict[str, float]]:
     """The figures of a year as filed, and those of them that the crawl has."""
     year = str(row["period"])
-    held = {c: float(v) for c, v in row.items() if c != "period" and not c.startswith("_") and _known(v)}
+    figures = (c for c in row if c != "period" and not c.startswith("_") and c not in NO_AMOUNTS)
+    held = {c: float(row[c]) for c in figures if _known(row[c])}
     same = next((r for r in crawled if same_fiscal_year(year, str(r["period"]))), {})
     return held, {c: float(same[c]) for c in held if _known(same.get(c))}
 

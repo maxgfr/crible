@@ -103,6 +103,26 @@ def test_a_statement_in_thousands_is_put_in_units_whole() -> None:
     assert _meant(filed, crawled) == pytest.approx({c: v * 1e3 for c, v in filed.items()})
 
 
+def test_what_is_no_amount_has_no_unit() -> None:
+    """The mark on a debt that is not all there became 1,000 with the statement in
+    thousands, and the total it refuses was worked out: 60,000 of 360,000."""
+    filed = {"TotalAssets": 500.0, "StockholdersEquity": 90.0, "LongTermDebt": 50.0, "CurrentDebt": 10.0}
+    crawled = {column: value * 1e3 for column, value in filed.items()}
+    meant = _meant(filed | {"DebtUnsettled": 1.0}, crawled, provider="edgar", statement="balance")
+    assert meant == crawled | {"DebtUnsettled": 1.0}
+    earned = {"TotalRevenue": 615.8, "NetIncome": 29.8, "OperatingIncome": 46.4}
+    filed = earned | {"BasicEPS": 2.98, "BasicAverageShares": 1e7}
+    meant = _meant(filed, {column: value * 1e3 for column, value in earned.items()})
+    assert (meant["NetIncome"], meant["BasicEPS"], meant["BasicAverageShares"]) == (29.8e3, 2.98, 1e7)
+
+
+def test_a_share_count_of_the_crawl_below_zero_is_none() -> None:
+    crawled = {"BasicAverageShares": -1.0, "OrdinarySharesNumber": 56.95844e6}
+    filed = {"BasicAverageShares": 56.80896e6}
+    assert _meant(filed, crawled) == filed
+    assert _meant(filed, {"BasicAverageShares": -1.0}) == filed
+
+
 def test_every_statement_of_a_filing_is_in_its_unit() -> None:
     """Zest: the balance sheet and the results of the crawl, a thousand times over,
     and a revenue of 11,230 million where the crawl has one of 8.4."""
