@@ -623,6 +623,35 @@ def test_run_cvm_keeps_the_liabilities_an_archive_came_without(tmp_path, monkeyp
         assert row["TotalAssets"] == 9e6 and row["StockholdersEquity"] == 4e6
 
 
+def test_run_cvm_an_archive_without_the_consolidated_accounts_replaces_none(tmp_path, monkeypatch) -> None:
+    """The individual ones of the same archive took their place: a revenue of
+    45 billion for one of 88, and nothing said."""
+    import shutil
+    from datetime import date
+
+    from crible.compute.snapshot import latest_raw_frames
+    from crible.ingest.enrichment import run_cvm
+
+    _seed_br_universe(tmp_path, monkeypatch)
+    year = date.today().year - 1
+
+    def night(cut: str) -> tuple[dict, list]:
+        shutil.rmtree(tmp_path / "mirror", ignore_errors=True)
+        with zipfile.ZipFile(_dfp_zip(year)) as archive:
+            body = _zip({n: archive.read(n).decode("latin-1") for n in archive.namelist() if cut not in n})
+        http = _MultiHttp(
+            {f"dfp_cia_aberta_{year}": body.getvalue(), "fca_cia_aberta": _fca_zip().getvalue()}
+        )
+        outcome = run_cvm(years=1, limit=10, http=http)
+        frame = latest_raw_frames(tmp_path, "BBAS3.SA", provider="cvm")[("income", "annual")]
+        return outcome, frame["TotalRevenue"].tolist()
+
+    outcome, revenue = night("no file")
+    assert outcome["outage"] is None and revenue == [1e6]
+    outcome, revenue = night("DRE_con")
+    assert revenue == [1e6] and str(year) in outcome["outage"]
+
+
 def test_run_cvm_a_new_company_that_filed_nothing_leaves_none_of_the_former(tmp_path, monkeypatch) -> None:
     import shutil
     from datetime import date

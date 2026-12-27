@@ -40,7 +40,7 @@ def run_cvm(
 
     from crible.compute.snapshot import latest_raw_frames
     from crible.ingest.mirror import fetch_if_stale
-    from crible.providers.audited import merge_audited, merge_filings, write_audited_frames
+    from crible.providers.audited import merge_audited, write_audited_frames
     from crible.providers.cvm import DFP_URL, FCA_URL, FIRST_DFP_YEAR, parse_dfp, resolve_cvm, statements_in
 
     data = config.data_dir()
@@ -119,11 +119,14 @@ def run_cvm(
             outcome["outage"] = f"dfp {year}: {exc}"
             log.warning("cvm: %s — continuing", outcome["outage"])
             continue
-        year_frames = parse_dfp(result.path, wanted)
-        for cnpj, frames in year_frames.items():
+        whole = carried[str(year)] = statements_in(result.path)
+        if len(whole) < 3:
+            outcome["outage"] = f"dfp {year}: {len(whole)} of the 3 statements are whole"
+            log.warning("cvm: %s — continuing", outcome["outage"])
+        for cnpj, frames in parse_dfp(result.path, wanted).items():
+            frames = {key: frame for key, frame in frames.items() if key in whole}
             accumulated[cnpj] = merge_audited(accumulated.get(cnpj, {}), frames)
         fetched_years.append(year)
-        carried[str(year)] = statements_in(result.path)
     outcome["years"] = fetched_years
 
     issuers = IssuerLog(data)
@@ -163,8 +166,7 @@ def run_cvm(
                 data,
                 symbol=symbol,
                 provider_id="cvm",
-                # by figure: of a year that came without its liabilities, they stay
-                frames=merge_filings(frames, unread(symbol)),
+                frames=merge_audited(frames, unread(symbol)),
                 fetched_at=fetched_at,
                 skip_identical=not issuers.is_moved("cvm", symbol),
                 complete=True,  # with the years not read: a statement in neither was withdrawn
