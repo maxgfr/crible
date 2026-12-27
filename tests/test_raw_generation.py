@@ -7,6 +7,8 @@ its stamp told the next night that the company had just been crawled.
 
 from __future__ import annotations
 
+import time
+
 import pandas as pd
 import pytest
 
@@ -106,3 +108,77 @@ def test_a_process_killed_between_two_files_leaves_nothing_to_read(tmp_path) -> 
 
     prune_raw(tmp_path)  # takes away what nobody reads, never the last good file
     assert [f.name for f in directory.iterdir()] == ["income-annual-000000000001000.parquet"]
+
+
+# ------------------------------------------------- what the incremental compute sees
+
+
+def _income(data_dir, revenue: float, fetched_at: float) -> None:
+    write_raw_statement(
+        data_dir,
+        symbol="A",
+        provider="yfinance",
+        statement_type="income",
+        freq="annual",
+        frame=_frame(revenue),
+        fetched_at=fetched_at,
+    )
+
+
+def test_a_file_stamped_before_the_last_compute_but_written_after_it_is_read(tmp_path) -> None:
+    """The stamp is the time of the fetch. A compute that started between the
+    fetch and the write never saw the file, and no later one looked for it."""
+    before = time.time() - 60
+    _income(tmp_path, 1.0, before - 1000)
+    assert snap.publish_incremental(tmp_path)["revenue"].tolist() == [1.0]
+    _income(tmp_path, 2.0, before)
+    again = snap.publish_incremental(tmp_path)
+    assert again is not None and again["revenue"].tolist() == [2.0]
+    assert snap.publish_incremental(tmp_path) is None  # and only once
+
+
+def test_raw_files_taken_away_are_a_change_too(tmp_path) -> None:
+    _income(tmp_path, 1.0, 1.0)
+    write_raw_statement(
+        tmp_path,
+        symbol="A",
+        provider="edgar",
+        statement_type="income",
+        freq="annual",
+        frame=_frame(9.0),
+        fetched_at=1.0,
+    )
+    assert snap.publish_incremental(tmp_path)["revenue"].tolist() == [9.0]
+    for file in (tmp_path / "raw" / "provider=edgar" / "symbol=A").iterdir():
+        file.unlink()
+    assert snap.publish_incremental(tmp_path)["revenue"].tolist() == [1.0]
+
+
+def test_a_base_without_the_list_of_files_is_not_built_again(tmp_path, monkeypatch) -> None:
+    """The published base predates the list: the stamps decide, once, and the
+    first compute that rebuilds anything writes it."""
+    _income(tmp_path, 1.0, 1.0)
+    snap.publish_incremental(tmp_path)
+    path = tmp_path / "snapshot" / snap.BASE_REFERENCE_NAME
+    pd.read_parquet(path).drop(columns="raw").to_parquet(path)
+    assert snap.publish_incremental(tmp_path) is None
+
+    write_raw_statement(
+        tmp_path,
+        symbol="B",
+        provider="yfinance",
+        statement_type="income",
+        freq="annual",
+        frame=_frame(5.0),
+        fetched_at=time.time(),
+    )
+    calls: list[list[str]] = []
+    original = snap.build_symbol_rows
+    monkeypatch.setattr(
+        snap,
+        "build_symbol_rows",
+        lambda data_dir, symbols, **kw: (calls.append(list(symbols)), original(data_dir, symbols, **kw))[1],
+    )
+    snap.publish_incremental(tmp_path)
+    assert calls == [["B"]]
+    assert pd.read_parquet(path)["raw"].notna().all()

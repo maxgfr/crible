@@ -1039,11 +1039,20 @@ REFERENCE_COLUMNS = [
     "receipts",
     "receipt_close",
     "home_close",
+    # the raw files its rows were built from (RawInventory.fingerprints)
+    "raw",
 ]
 # absent from the bases written before they existed: read as « not preferred »,
 # « its own currency », « no receipt » and « no American price », so that only the
-# shares they concern are rebuilt
-OPTIONAL_REFERENCE_COLUMNS = {"preferred", "borrowed_currency", "receipts", "receipt_close", "home_close"}
+# shares they concern are rebuilt; without « raw », the stamps of the files decide
+OPTIONAL_REFERENCE_COLUMNS = {
+    "preferred",
+    "borrowed_currency",
+    "receipts",
+    "receipt_close",
+    "home_close",
+    "raw",
+}
 # rates move every day: a row is rebuilt once the price factor it was built
 # with is this far from today's (rebuilding every cross-currency row nightly
 # would cost a tenth of a full build for a fraction of a percent)
@@ -1318,6 +1327,7 @@ def _incremental_rows(
     symbols = crawled_symbols(data_dir, inventory=inventory)
     stored = _load_reference(data_dir)
     census = set(symbols)
+    fingerprints = inventory.fingerprints()
     # no cache, a cache built by a different engine schema (the nightly
     # restores base.parquet from the last release), or one that predates the
     # reference record → full rebuild
@@ -1332,14 +1342,25 @@ def _incremental_rows(
             census=census,
             borrowed=_borrowed(stored),
         )
-        return _settle_currencies(rows, records, data_dir, inventory, should_stop, census), records
+        rows = _settle_currencies(rows, records, data_dir, inventory, should_stop, census)
+        return rows, _with_raw(records, fingerprints)
 
     watermark = _base_watermark(data_dir)
+
     # a refreshed price distillate changes the price_quote / return_6m baked into
     # base rows (F8): the symbols whose distillate row moved are dirty — all of
     # them when the base predates that record (a 14-symbol Stooq import used to
     # cost a 36 min full rebuild)
-    dirty = [s for s in symbols if inventory.newest_stamp(s) > watermark]
+    # raw files: what is there against what the rows were built from. A stamp is
+    # the time of the fetch, and a file written after a compute began can carry
+    # an older one: it was never read
+    def raw_moved(symbol: str) -> bool:
+        built_from = (stored.get(symbol) or {}).get("raw")
+        if built_from is None:  # a base from before the record
+            return inventory.newest_stamp(symbol) > watermark
+        return built_from != fingerprints[symbol]
+
+    dirty = [s for s in symbols if raw_moved(s)]
     price_file = data_dir / "prices-latest.parquet"
     if price_file.exists() and price_file.stat().st_mtime > watermark:
         moved = _changed_quote_symbols(data_dir, quotes)
@@ -1383,7 +1404,14 @@ def _incremental_rows(
         else pd.DataFrame()
     )
     rows = pd.concat([kept, fresh], ignore_index=True) if not fresh.empty else kept.reset_index(drop=True)
-    return _settle_currencies(rows, records, data_dir, inventory, should_stop, census), records
+    rows = _settle_currencies(rows, records, data_dir, inventory, should_stop, census)
+    return rows, _with_raw(records, fingerprints)
+
+
+def _with_raw(records: dict[str, dict], fingerprints: dict[str, str]) -> dict[str, dict]:
+    """The records with the raw files that were there when the compute began:
+    a symbol that is not dirty was built from the same ones."""
+    return {symbol: {**record, "raw": fingerprints.get(symbol)} for symbol, record in records.items()}
 
 
 def _borrowed(records: dict[str, dict] | None) -> dict[str, str]:

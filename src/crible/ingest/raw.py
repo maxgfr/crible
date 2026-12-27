@@ -8,8 +8,10 @@ readers see all of them or none (``write_raw_generation``).
 
 from __future__ import annotations
 
+import hashlib
 import os
 import re
+from collections import defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -232,6 +234,17 @@ class RawInventory:
         """The newest raw file per (statement_type, freq) for one listing."""
         found = self.entries.get((provider, symbol.replace("/", "_")), {})
         return {key: path for key, (_, path) in found.items()}
+
+    def fingerprints(self) -> dict[str, str]:
+        """symbol → a hash of the names of its newest files, over its
+        providers. A name is never used twice: another hash, another content."""
+        names: dict[str, list[str]] = defaultdict(list)
+        for (provider, symbol), found in self.entries.items():
+            names[symbol] += [f"{provider}/{path.name}" for _, path in found.values()]
+        return {
+            symbol: hashlib.blake2b("\n".join(sorted(files)).encode(), digest_size=8).hexdigest()
+            for symbol, files in names.items()
+        }
 
     def newest_stamp(
         self, symbol: str, types: tuple[str, ...] | None = None, provider: str | None = None
