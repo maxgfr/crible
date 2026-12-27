@@ -189,11 +189,11 @@ def _rows(archive: zipfile.ZipFile, name: str) -> Iterator[dict]:
         missing = _MEMBERS[name].difference(reader.fieldnames or ())
         if missing:
             raise FsdsError(f"{name} has no column {', '.join(sorted(missing))}")
-        count = 0
-        for count, row in enumerate(reader, 1):
+        row = None
+        for row in reader:
             yield row
-        if not count:
-            raise FsdsError(f"{name} has no row")
+        if row is None or None in row.values():
+            raise FsdsError(f"{name} has no row" if row is None else f"{name} is cut in its last line")
 
 
 def iter_fsds(
