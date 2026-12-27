@@ -65,6 +65,8 @@ def test_a_loan_under_two_names_counts_once() -> None:
 
 def test_a_total_that_includes_the_parts_goes_before_the_part() -> None:
     assert _debts(LongTermDebtNoncurrent=90, LongTermDebt=100) == (90, None, 100)
+    # Rocket Lab: 1.7 of loans, and 151 of convertible notes on a line of their own
+    assert _debts(LongTermDebtNoncurrent=2, LongTermDebtCurrent=0, LongTermDebt=152) == (2, 0, 152)
     # the two sides are the whole, and a rounded total is not above them
     assert _debts(LongTermDebtNoncurrent=90, LongTermDebtCurrent=10, LongTermDebt=99)[2] == 100
 

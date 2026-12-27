@@ -306,6 +306,8 @@ def _debt(facts: dict[str, float], long_term: float | None, current: float | Non
     total = None
     if plain and sided:
         total = long_term + current
+        if repaid_later and repaid_later > PART_OF_DEBT_FACTOR * total:
+            total = repaid_later  # Rocket Lab's convertible notes, on a line of their own
     elif plain and (current is not None or long_term > 0 or repaid_later):
         # no current tag at all is no current debt, of a company that has some;
         # the long-term total may hold it all already
