@@ -317,6 +317,7 @@ def build_canonical(
     def derive(field: str, value: pd.Series) -> None:
         out[field] = out[field].fillna(value)
 
+    derive("revenue", out["gross_profit"] + out["cost_of_goods_sold"])
     derive("gross_profit", out["revenue"] - out["cost_of_goods_sold"])
     derive("cost_of_goods_sold", out["revenue"] - out["gross_profit"])
     derive("working_capital", out["current_assets"] - out["current_liabilities"])

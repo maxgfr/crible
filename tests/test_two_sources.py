@@ -97,6 +97,9 @@ def test_a_name_missing_in_one_year_is_read_from_the_next_name() -> None:
     assert canonical["revenue"].tolist() == [90.0, 100.0]
     assert canonical["gross_profit"].tolist() == [30.0, 35.0]
     assert canonical["total_debt"].tolist() == [70.0, 62.0]
+    # Nestlé India in March 2026: no revenue, and the two figures it splits into
+    frames[("income", "annual")].loc[1, ["TotalRevenue", "OperatingRevenue"]] = None
+    assert build_canonical(frames)["revenue"].iloc[1] == 100.0
     # a debt with the leases in it is another figure than one without
     frames[("balance", "annual")]["LongTermDebt"] = [50.0, None]
     assert pd.isna(build_canonical(frames)["long_term_debt"].iloc[-1])
