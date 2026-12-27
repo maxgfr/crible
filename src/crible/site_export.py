@@ -56,6 +56,12 @@ FIRST_SCREEN_COLUMNS = (
 )
 
 
+# the screen the site opens on (ui/src/App.tsx: no query, DEFAULT_SORT,
+# PAGE_SIZE, main listings)
+FIRST_SCREEN_SORT = "-composite_rank"
+FIRST_SCREEN_ROWS = 500
+
+
 class SiteExportError(RuntimeError):
     """The export was refused — publishing would break the hosted site."""
 
@@ -177,7 +183,7 @@ def _previous_export(out: Path) -> set[str]:
 def _inventoried(out: Path) -> set[str]:
     try:
         names = json.loads((out / INVENTORY).read_text())
-        return {name for name in names if re.fullmatch(r"[\w-]+\.parquet", name)}
+        return {name for name in names if re.fullmatch(r"[\w-]+\.parquet|first-\w+\.json", name)}
     except (OSError, ValueError, TypeError):
         return set()
 
@@ -289,10 +295,31 @@ def _write_browser_files(out: Path, universe: Path, snapshot: Path) -> dict:
     }
 
 
+def _write_first_screen(out: Path, runtime: Runtime, snapshot_id: str) -> str | None:
+    """The rows the site opens on, ready to show: the query engine is 8 MB to
+    download, and everybody waited for it to see the same table. None on a
+    dataset without the columns it takes."""
+    have = {field["name"] for field in runtime.fields()}
+    if not {"main_listing", "composite_rank"} <= have:
+        return None
+    columns = [c for c in FIRST_SCREEN_COLUMNS if c in have]
+    rows, total = runtime.screen(
+        "", sort=FIRST_SCREEN_SORT, limit=FIRST_SCREEN_ROWS, main_only=True, columns=columns
+    )
+    table = json.loads(rows.to_json(orient="split", index=False, double_precision=15))
+    name = f"first-{snapshot_id}.json"
+    screen = {"sort": FIRST_SCREEN_SORT, "page_size": FIRST_SCREEN_ROWS, "total": total}
+    (out / name).write_text(
+        json.dumps({**screen, "columns": table["columns"], "rows": table["data"]}, separators=(",", ":"))
+    )
+    return name
+
+
 def _write_artifacts(data: Path, out: Path, runtime: Runtime, universe: Path, snapshot: Path) -> dict:
     shutil.copyfile(universe, out / "universe.parquet")
     shutil.copyfile(snapshot, out / "snapshot.parquet")
     browser = _write_browser_files(out, universe, snapshot)
+    browser["first"] = _write_first_screen(out, runtime, content_id(snapshot))
     # the OHLCV series shards (ADR-0007) — None when no series exist yet;
     # prices are an enrichment, never a gate
     prices = export_price_shards(data, out)

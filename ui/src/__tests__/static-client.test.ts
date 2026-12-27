@@ -155,6 +155,53 @@ describe("static client — screen", () => {
   });
 });
 
+describe("static client — the table the page opens on", () => {
+  const FIRST = {
+    sort: "-piotroski_f", page_size: 500, total: 43_485,
+    columns: ["symbol", "name", "piotroski_f"], rows: [["AIR.PA", "Airbus", 8], ["SAP.DE", "SAP", null]],
+  };
+  const files = {
+    ...FILES,
+    "manifest.json": { ...FILES["manifest.json"], browser: { ...BROWSER, first: "first-ab.json" } },
+    "first-ab.json": FIRST,
+  };
+  const columns = ["symbol", "piotroski_f"];
+
+  it("comes ready made, without the engine", async () => {
+    const { runner, calls } = scriptedRunner();
+    const result = await makeClient(runner, files).screen("", "-piotroski_f", 1, 500, columns, true);
+    expect(result).toMatchObject({ total: 43_485, page: 1, listings: "main" });
+    expect(result.rows).toEqual([
+      { symbol: "AIR.PA", name: "Airbus", piotroski_f: 8 },
+      { symbol: "SAP.DE", name: "SAP", piotroski_f: null },
+    ]);
+    expect(calls).toEqual([]);
+  });
+
+  it("is the answer to that screen only: the engine runs any other", async () => {
+    type Screen = Parameters<ReturnType<typeof makeClient>["screen"]>;
+    const others: Screen[] = [
+      ["piotroski_f >= 7", "-piotroski_f", 1, 500, columns, true],
+      ["", "piotroski_f", 1, 500, columns, true],
+      ["", "-piotroski_f", 2, 500, columns, true],
+      ["", "-piotroski_f", 1, 100, columns, true],
+      ["", "-piotroski_f", 1, 500, [...columns, "altman_z"], true],
+      ["", "-piotroski_f", 1, 500, undefined, true],
+      ["", "-piotroski_f", 1, 500, columns, false],
+    ];
+    for (const other of others) {
+      const { runner } = scriptedRunner();
+      expect((await makeClient(runner, files).screen(...other)).total).toBe(2);
+    }
+  });
+
+  it("falls back to the engine when the file does not come", async () => {
+    const { "first-ab.json": _gone, ...rest } = files;
+    const { runner } = scriptedRunner();
+    expect((await makeClient(runner, rest).screen("", "-piotroski_f", 1, 500, columns, true)).total).toBe(2);
+  });
+});
+
 describe("static client — company / search", () => {
   it("returns profile + periods DESC for a crawled symbol", async () => {
     const { runner, calls } = scriptedRunner();

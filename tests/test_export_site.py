@@ -14,6 +14,7 @@ import signal
 import subprocess
 import sys
 import textwrap
+from pathlib import Path
 
 import duckdb
 import pandas as pd
@@ -22,6 +23,7 @@ from typer.testing import CliRunner
 
 from crible.cli import app
 from crible.compute.snapshot import publish_snapshot
+from crible.dataset import site_files
 from crible.site_export import SiteExportError, export_site
 from crible.universe import bootstrap_universe, export_universe_parquet
 
@@ -275,6 +277,43 @@ def test_export_site_puts_the_first_screen_first(browser_export) -> None:
     present = [c for c in FIRST_SCREEN_COLUMNS if c in browser["columns"]]
     assert written[: len(present)] == present
     assert sorted(written) == sorted(browser["columns"])
+
+
+def test_export_site_gives_the_table_the_page_opens_on(data_dir, tmp_path) -> None:
+    """The page shows it before its engine is there: the same rows as the
+    engine would give, for the screen App.tsx asks for."""
+    from crible.runtime import Runtime
+    from crible.site_export import FIRST_SCREEN_ROWS, FIRST_SCREEN_SORT
+
+    app = (Path(__file__).parents[1] / "ui" / "src" / "App.tsx").read_text()
+    assert f'DEFAULT_SORT = "{FIRST_SCREEN_SORT}"' in app
+    assert f"PAGE_SIZE = {FIRST_SCREEN_ROWS};" in app
+    count = 600
+    frame = pd.DataFrame(
+        {
+            "symbol": [f"S{i:04d}" for i in range(count)],
+            "period": ["2025"] * count,
+            "name": ["Été & Co"] * count,
+            "composite_rank": [None if i % 3 == 0 else i / 7 for i in range(count)],
+            "main_listing": [i % 10 != 0 for i in range(count)],
+        }
+    )
+    publish_snapshot(frame, data_dir)
+    out = tmp_path / "site"
+    manifest = export_site(data_dir, out, min_symbols=2)
+    first = json.loads((out / manifest["browser"]["first"]).read_text())
+    rows, total = Runtime(data_dir).screen(
+        "", sort=FIRST_SCREEN_SORT, limit=FIRST_SCREEN_ROWS, main_only=True, columns=first["columns"]
+    )
+    assert first["total"] == total == 540 and len(first["rows"]) == 500
+    assert [row[0] for row in first["rows"]] == list(rows["symbol"])
+    ranks = [row[first["columns"].index("composite_rank")] for row in first["rows"]]
+    assert ranks[0] == max(r for r in ranks if r is not None) and ranks[-1] is None
+    # it is a file of the export: published with it, and replaced with it
+    assert manifest["browser"]["first"] in site_files(manifest)
+    publish_snapshot(frame.head(300), data_dir)
+    after = export_site(data_dir, out, min_symbols=2)["browser"]["first"]
+    assert [f.name for f in out.glob("first-*.json")] == [after] != [manifest["browser"]["first"]]
 
 
 def test_export_site_history_shards_hold_whole_companies(browser_export) -> None:

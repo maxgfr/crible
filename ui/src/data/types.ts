@@ -105,6 +105,17 @@ export interface BrowserFiles {
   columns: string[];
   universe: string;
   history: { prefix: string; first_symbols: string[] };
+  /** the rows the site opens on (FirstScreen) — absent on an older dataset */
+  first?: string | null;
+}
+
+/** The answer to the screen nobody typed: no query, one row per company. */
+export interface FirstScreen {
+  sort: string;
+  page_size: number;
+  total: number;
+  columns: string[];
+  rows: unknown[][];
 }
 
 export interface SiteManifest {

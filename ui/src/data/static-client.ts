@@ -16,6 +16,7 @@ import {
   type DataClient,
   type SiteManifest,
   type FieldInfo,
+  type FirstScreen,
   type FunnelCount,
   type PriceBar,
   type Preset,
@@ -143,6 +144,7 @@ export function createStaticClient(options: StaticClientOptions = {}): DataClien
     init = { cache: "no-cache" };
     loadManifest.forget();
     schema.forget();
+    loadFirst.forget();
     companies.clear();
   });
 
@@ -273,6 +275,29 @@ export function createStaticClient(options: StaticClientOptions = {}): DataClien
     }
   };
 
+  // The table the page opens on is the same for everybody: it comes ready made,
+  // and the engine (8 MB) loads behind it. Any doubt — another screen, an older
+  // dataset, a file that does not come — and the engine answers.
+  const loadFirst = retryable(async (): Promise<FirstScreen | null> => {
+    const name = (await loadManifest())?.browser?.first;
+    return name ? read<FirstScreen>(await fetchImpl(`${base}data/${name}`)) : null;
+  });
+  const firstScreen = async (
+    query: string,
+    sort: string | null,
+    page: number,
+    pageSize: number,
+    columns?: string[],
+    mainOnly?: boolean,
+  ): Promise<{ rows: Record<string, unknown>[]; total: number; listings: "main" } | null> => {
+    if (query.trim() || page !== 1 || !mainOnly || !columns?.length) return null;
+    const first = await loadFirst().catch(() => null);
+    if (!first || first.sort !== sort || first.page_size !== pageSize) return null;
+    if (!columns.every((c) => first.columns.includes(c))) return null;
+    const rows = first.rows.map((row) => Object.fromEntries(first.columns.map((c, i) => [c, row[i]])));
+    return { rows, total: first.total, listings: "main" };
+  };
+
   const companies = new Map<string, Promise<CompanyDetail | null>>();
   // the manifest check lives in company(), before the cache
   const loadCompany = async (symbol: string): Promise<CompanyDetail | null> => {
@@ -309,9 +334,9 @@ export function createStaticClient(options: StaticClientOptions = {}): DataClien
       }
       const started = performance.now();
       const limit = Math.min(pageSize, MAX_LIMIT);
-      const { rows, total, listings } = await engine.attempt(() =>
-        runScreen(query, sort, limit, (page - 1) * pageSize, columns, mainOnly),
-      );
+      const { rows, total, listings } =
+        (await firstScreen(query, sort, page, pageSize, columns, mainOnly)) ??
+        (await engine.attempt(() => runScreen(query, sort, limit, (page - 1) * pageSize, columns, mainOnly)));
       const tookMs = Math.round((performance.now() - started) * 100) / 100;
       return { rows, total, page, tookMs, listings };
     },

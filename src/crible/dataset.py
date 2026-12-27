@@ -168,9 +168,10 @@ def site_files(manifest: dict) -> list[str]:
         *(shard.get("file") for shard in (manifest.get("prices") or {}).get("shards") or ()),
         browser.get("latest"),
         browser.get("universe"),
+        browser.get("first"),
         *(f"{history.get('prefix')}{i:03d}.parquet" for i in range(len(history.get("first_symbols") or ()))),
     ]
-    return [*SITE_FILES, *(n for n in named if n and re.fullmatch(r"[\w-]+\.parquet", n))]
+    return [*SITE_FILES, *(n for n in named if n and re.fullmatch(r"[\w-]+\.(parquet|json)", n))]
 
 
 def content(file: Path) -> str:
