@@ -10,6 +10,7 @@ import time
 
 import duckdb
 import pandas as pd
+import pytest
 
 from crible.ingest.raw import RawInventory, write_raw_statement
 from crible.ingest.service import run_edgar_bulk, run_edgar_cycle, run_esef_cycle, run_esef_sweep
@@ -651,3 +652,31 @@ def test_issuers_that_fail_leave_room_for_the_others(tmp_path, monkeypatch) -> N
     con.close()
     outcome = run_esef_cycle(limit=1, client=Filers(), mapping={ISIN: NEXT, other: FORMER}, history=1)
     assert outcome["enriched"] == ["AIR.PA"]
+
+
+def test_an_error_page_of_the_index_is_no_answer(tmp_path, monkeypatch) -> None:
+    """« 200, errors: maintenance » read as « this filer has no filing »: the
+    files of the former issuer went, and the new one was not asked again."""
+    import json
+
+    import httpx
+
+    from crible.providers.esef import EsefClient
+
+    pages = [{"errors": [{"title": "maintenance"}]}, {"data": None}, ["maintenance"]]
+    for run in (run_esef_cycle, run_esef_sweep):
+        for n, page in enumerate(pages):
+            data = tmp_path / f"{run.__name__}-{n}"
+            data.mkdir()
+            _seed_sweep_universe(data, monkeypatch)
+            run(limit=10, client=_Filers(), mapping={ISIN: FORMER}, history=2)
+            before = pd.read_parquet(data / "issuers.parquet")
+            transport = httpx.MockTransport(lambda request: httpx.Response(200, text=json.dumps(page)))  # noqa: B023
+            with httpx.Client(transport=transport) as http:
+                client = EsefClient(http=http, min_interval=0)
+                outcome = run(limit=10, client=client, mapping={ISIN: NEXT}, history=2)
+                with pytest.raises(RuntimeError, match="without a list"):
+                    client.entities_index()
+            assert "without a list" in outcome["outage"], (run.__name__, page)
+            assert _esef_revenue(data) == {"2024": 100.0}
+            assert pd.read_parquet(data / "issuers.parquet").equals(before)
