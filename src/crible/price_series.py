@@ -81,7 +81,7 @@ def normalize_yf_bars(frame: pd.DataFrame, symbol: str) -> pd.DataFrame:
     out = pd.DataFrame(
         {
             "symbol": symbol,
-            "date": pd.to_datetime(pd.to_datetime(frame[date_col]).dt.date),
+            "date": pd.to_datetime(pd.to_datetime(frame[date_col], errors="coerce").dt.date),
             "open": pd.to_numeric(frame.get("Open"), errors="coerce"),
             "high": pd.to_numeric(frame.get("High"), errors="coerce"),
             "low": pd.to_numeric(frame.get("Low"), errors="coerce"),
@@ -91,7 +91,7 @@ def normalize_yf_bars(frame: pd.DataFrame, symbol: str) -> pd.DataFrame:
             "source": "yfinance",
         }
     )
-    return out.dropna(subset=["close"]).reset_index(drop=True)
+    return out.dropna(subset=["date", "close"]).reset_index(drop=True)
 
 
 def _load_yf_series(data_dir: Path | str, symbol: str | None = None) -> pd.DataFrame:

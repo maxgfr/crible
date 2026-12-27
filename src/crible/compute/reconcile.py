@@ -139,7 +139,10 @@ def reconcile(scraped: pd.DataFrame, audited: pd.DataFrame, symbol: str = "?") -
             ratio * 100,
         )
 
-    merged.loc[values.index, columns] = current.where(~mask, values)
+    # in whole columns: a column of integers takes no fraction
+    settled = merged[columns].astype(float)
+    settled.loc[values.index] = current.where(~mask, values)
+    merged[columns] = settled
     names = pd.Index(columns)
     audited_fields = {
         str(period): names[row].tolist()

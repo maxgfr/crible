@@ -35,7 +35,7 @@ def _legacy_reconcile(scraped: pd.DataFrame, audited: pd.DataFrame, symbol: str 
                             "period": str(period),
                             "scraped": float(scraped_value),
                             "audited": float(audited_value),
-                            "relative": round(relative, 4),
+                            "relative": round(float(relative), 4),  # numpy rounds a tie its own way
                         }
                     )
             merged.loc[period, column] = audited_value
@@ -91,3 +91,10 @@ def test_reconcile_is_faster_than_the_cell_by_cell_walk() -> None:
         return time.perf_counter() - started
 
     assert clock(reconcile) * 3 < clock(_legacy_reconcile)
+
+
+def test_an_audited_fraction_over_a_column_of_integers() -> None:
+    scraped = pd.DataFrame({"revenue": [200], "net_income": [20]}, index=["2025-12-31"])
+    audited = pd.DataFrame({"revenue": [205.3], "net_income": [None]}, index=["2025-12-31"])
+    merged = reconcile(scraped, audited).merged
+    assert merged.loc["2025-12-31"].tolist() == [205.3, 20.0]
