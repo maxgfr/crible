@@ -24,6 +24,10 @@ describe("fieldsInQuery", () => {
     ]);
   });
 
+  it("does not take true and false for fields", () => {
+    expect(fieldsInQuery("top10k = true AND NOT main_listing = FALSE")).toEqual(["top10k", "main_listing"]);
+  });
+
   it("returns [] for empty or malformed DSL", () => {
     expect(fieldsInQuery("")).toEqual([]);
     expect(fieldsInQuery("piotroski_f >= ###")).toEqual([]);
