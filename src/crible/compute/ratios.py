@@ -19,6 +19,7 @@ from types import ModuleType
 import pandas as pd
 
 from crible.compute.canonical import average, price_shares
+from crible.compute.common_stock import common_income, counted_dividends, distributed
 
 log = logging.getLogger(__name__)
 
@@ -75,18 +76,24 @@ def _gross_margin(gross_profit: pd.Series, revenue: pd.Series) -> pd.Series:
     return gross_profit / revenue
 
 
+def _dividend_payout(distributed: pd.Series, distributable: pd.Series) -> pd.Series:
+    return distributed / distributable
+
+
 # Published by financetoolkit under the right name with the wrong formula, or
 # with one that does not meet the figures published next to it. Its receivables
 # turnover is receivables over sales, the inverse of a turnover (and of its own
 # inventory and payables ones), so « > 10 » matched nobody. Its EBITDA is the
 # operating income plus D&A, not the ``ebitda`` of the row: a net debt of -1.0
 # time the one was -33.6 times the other. Its gross margin is net of the cost of
-# revenue, which is not always what the gross profit is net of.
+# revenue, which is not always what the gross profit is net of. Its payout sets the
+# dividends of the preferred shares against the profit too.
 OWN_FORMULAS: dict[str, Callable[..., pd.Series]] = {
     "receivables_turnover": _receivables_turnover,
     "net_debt_to_ebitda_ratio": _net_debt_to_ebitda,
     "ev_to_ebitda_ratio": _ev_to_ebitda,
     "gross_margin": _gross_margin,
+    "dividend_payout_ratio": _dividend_payout,
 }
 
 # A multiple over a non-positive denominator sign-flips: a loss gives a
@@ -125,7 +132,7 @@ POSITIVE_DENOMINATORS: dict[str, tuple[str, ...]] = {
     "ev_to_ebit": ("earnings_before_interest_and_taxes",),
     "ev_to_ebitda_ratio": ("ebitda",),
     "net_debt_to_ebitda_ratio": ("ebitda",),
-    "dividend_payout_ratio": ("net_income",),
+    "dividend_payout_ratio": ("distributable",),
     "income_quality_ratio": ("net_income",),
     "tax_burden_ratio": ("income_before_tax",),
     "effective_tax_rate": ("income_before_tax",),
@@ -199,7 +206,8 @@ def build_inputs(canonical: pd.DataFrame, price: pd.Series | None = None) -> dic
     alias(["capital_expenditure", "capital_expenditures"], c["capital_expenditure"].abs())
     # weighted_dividend_yield expects a positive magnitude; abs() tolerates
     # either sign convention for the reported outflow
-    alias(["dividends_paid"], c["dividends_paid"].abs())
+    alias(["dividends_paid"], counted_dividends(c))
+    inputs["distributed"], inputs["distributable"] = distributed(c)
     # per-share flows use the weighted average (like EPS); a share count
     # that prices the whole company uses the period-end count
     alias(["shares_outstanding", "average_outstanding_shares"], c["shares_outstanding"])
@@ -246,10 +254,9 @@ def build_inputs(canonical: pd.DataFrame, price: pd.Series | None = None) -> dic
 
     if price is not None:
         market_cap = price * price_shares(c)
-        eps = c["net_income"] / c["shares_outstanding"]
         alias(["stock_price", "share_price", "market_price_per_share", "price_per_share"], price)
         alias(["market_cap", "market_capitalization"], market_cap)
-        inputs["earnings_per_share"] = eps
+        inputs["earnings_per_share"] = common_income(c) / c["shares_outstanding"]
         inputs["book_value_per_share"] = c["total_equity"] / price_shares(c)
         inputs["enterprise_value"] = market_cap + c["total_debt"] - c["cash_and_equivalents"]
 

@@ -47,6 +47,7 @@ OUTFLOWS = ("CapitalExpenditure", "CashDividendsPaid")
 RESULT = ("PretaxIncome", "TaxProvision", "NetIncome")
 SIGNED = (
     *RESULT,
+    "NetIncomeCommonStockholders",
     "OperatingIncome",
     "GrossProfit",
     "InterestExpense",

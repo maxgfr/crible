@@ -14,6 +14,7 @@ import numpy as np
 import pandas as pd
 
 from crible.compute.canonical import average, gross_margin, price_shares, prior_period, yoy_growth
+from crible.compute.common_stock import common_dividends, common_income, distributed
 
 
 def _cagr_3y(series: pd.Series) -> pd.Series:
@@ -63,7 +64,8 @@ def compute_extras(canonical: pd.DataFrame, price: pd.Series | None = None) -> p
     out["fcf_conversion"] = c["free_cash_flow"] / c["net_income"].where(c["net_income"] > 0)
     # abs() tolerates either sign convention for the reported outflow; 0 → NaN
     # (a non-payer has undefined coverage, not infinite)
-    out["dividend_coverage"] = c["net_income"] / c["dividends_paid"].abs().replace(0, float("nan"))
+    paid, paid_from = distributed(c)
+    out["dividend_coverage"] = paid_from / paid.replace(0, float("nan"))
     # Rule of 40 (Feld): YoY revenue growth + FCF margin. Computes its own
     # revenue growth with the same yoy_growth the snapshot's *_growth block
     # runs later — the two always agree.
@@ -169,7 +171,7 @@ def compute_extras(canonical: pd.DataFrame, price: pd.Series | None = None) -> p
         shares = price_shares(c)
         market_cap = price * shares
         enterprise_value = market_cap + c["total_debt"] - c["cash_and_equivalents"]
-        eps = c["net_income"] / c["shares_outstanding"]
+        eps = common_income(c) / c["shares_outstanding"]
         bvps = c["total_equity"] / shares
         # Graham number √(22.5·EPS·BVPS): only defined for positive EPS AND BVPS
         graham_base = 22.5 * eps * bvps
@@ -182,7 +184,7 @@ def compute_extras(canonical: pd.DataFrame, price: pd.Series | None = None) -> p
         # (PEG 1 ⇔ P/E equals the growth rate) — the SAME published
         # net_income_cagr_3y column, one definition. A shrinking company has
         # no PEG.
-        pe = market_cap / c["net_income"].where(c["net_income"] > 0)
+        pe = price / eps.where(eps > 0)
         ni_cagr = out["net_income_cagr_3y"]
         out["peg_ratio"] = pe / (ni_cagr * 100).where(ni_cagr > 0)
         # total shareholder yield: dividends + net buybacks over market cap.
@@ -194,7 +196,7 @@ def compute_extras(canonical: pd.DataFrame, price: pd.Series | None = None) -> p
         # the same split / unit-change bound as net_share_issuance: an
         # unrestated 1:10 reverse split is not a 900 % buyback
         buyback_value = ((prior_period(shares) - shares) * price).where(plausible_count_change)
-        out["shareholder_yield"] = (dividends + buyback_value) / market_cap
+        out["shareholder_yield"] = (common_dividends(c).fillna(dividends) + buyback_value) / market_cap
         # net cash over market cap: the share of the price that is cash net of
         # ALL debt (negative = net debt). Next to NCAV it is the deep-value
         # reading that survives inventories and receivables nobody can sell.

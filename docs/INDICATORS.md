@@ -35,12 +35,12 @@ secteur…) sont les mêmes sur chaque exercice ; les ratios de cours ne sont qu
 | `ebitda_margin` | EBITDA / revenue | ~unbounded | higher · plus haut | — |
 | `fcf_margin` | FCF / revenue | ~unbounded | higher · plus haut | — |
 | `fcf_conversion` | FCF / net income | ~unbounded | higher · plus haut | `< 1` → weak cash conversion |
-| `dividend_coverage` | net income / dividends | ~unbounded | higher · plus haut | `< 1` → dividend not covered |
+| `dividend_coverage` | earnings / dividends | ~unbounded | higher · plus haut | `< 1` → dividend not covered |
 | `cash_conversion_cycle` | DIO + DSO − DPO (days) | ~unbounded | lower · plus bas | — |
-| `dividend_payout_ratio` | dividends / net income | ≥ 0 | context | — |
+| `dividend_payout_ratio` | dividends / earnings | ≥ 0 | context | — |
 | `rule_of_40` | revenue growth + FCF margin | ~unbounded | higher · plus haut | `>= 0.4` → passes the rule |
 | `sloan_accruals` | (NI − OCF) / avg assets | ~unbounded | lower · plus bas | — |
-| `peg_ratio` | P/E ÷ 3y EPS CAGR (%) | > 0 | lower · plus bas | `<= 1` → growth at a reasonable price |
+| `peg_ratio` | P/E ÷ 3y net-income CAGR (%) | > 0 | lower · plus bas | `<= 1` → growth at a reasonable price |
 | `shareholder_yield` | (dividends + net buybacks) / mkt cap | ~unbounded | higher · plus haut | — |
 | `mohanram_g` | Mohanram G (partial 6/8) | 0–6 | higher · plus haut | — (partial score, no published cutoff) |
 | `dechow_f` | Dechow F (Model 1) | ≥ 0 | lower · plus bas | `>= 1` above-normal · `>= 1.85` substantial |
@@ -230,7 +230,7 @@ sociétés, sinon tout le snapshot). Plus haut = meilleur ; `>= 80` est le quint
 **Formula**
 
 ```
-EPS  = net_income / shares_outstanding            (weighted average)
+EPS  = common_earnings / shares_outstanding       (weighted average; common_earnings: §21)
 BVPS = total_equity / shares_outstanding_end      (period-end count, average as fallback)
 graham_number = √( 22.5 · EPS · BVPS )        only when EPS > 0 AND BVPS > 0, else NaN
 graham_margin_of_safety = graham_number / price − 1
@@ -340,6 +340,7 @@ adossés à du cash.
 
 ```
 dividend_coverage = net_income / |dividends_paid|        (NaN when no dividend is paid)
+                    both of the common stock alone when the source tells them apart (§21)
 ```
 
 **EN** — How many times net income covers the dividend. `> 1` means earnings comfortably fund
@@ -392,6 +393,7 @@ entrées affichées.
 
 ```
 dividend_payout_ratio = |dividends_paid| / net_income
+                        both of the common stock alone when the source tells them apart (§21)
 ```
 
 **EN** — The payout ratio is the inverse view of `dividend_coverage` (a payout of 0.5 = coverage
@@ -459,8 +461,8 @@ de clôture (les deux sont publiés ; ils répondent à des granularités diffé
 **Formula**
 
 ```
-peg_ratio = (market_cap / net_income) / (3-year net-income CAGR × 100)
-            defined only when net_income > 0 at both endpoints and the CAGR > 0
+peg_ratio = (price / EPS) / (3-year net-income CAGR × 100)        (EPS: §5)
+            defined only when EPS > 0, net_income > 0 at both endpoints and the CAGR > 0
 ```
 
 **EN** — Lynch's growth-at-a-reasonable-price yardstick: a P/E is cheap or dear relative to the
@@ -636,6 +638,7 @@ compte aussi les émissions de dette).
 ```
 ttm_<flow> = Σ last 4 quarterly figures      (period-ends must span 240–300 days)
 price_to_earnings_ttm = market_cap / ttm_net_income      (NaN when NI ≤ 0)
+                        over the four quarters' common_earnings when they are known (§21)
 price_to_sales_ttm    = market_cap / ttm_revenue
 ttm_fcf_yield         = ttm_free_cash_flow / market_cap
 ```
@@ -716,7 +719,20 @@ recompute ships them):
   / EDGAR `CommonStockSharesOutstanding`, the weighted average as a per-period fallback — also
   when the two are more than 2× apart, i.e. in different share units, as Yahoo's BRK-B), and so
   do EV, P/B, Graham's BVPS, NCAV/market cap and the shareholder-yield buyback term. EPS stays on
-  the weighted average. London, Johannesburg and Tel Aviv listings in GBP/ZAR/ILS are priced in
+  the weighted average.
+- **Earnings of a share are those of the common stock** (`common_earnings`). What the preferred
+  shares take, or the profit of another class, is not in the EPS, P/E, earnings yield, PEG,
+  Graham number and P/E (TTM): Fannie Mae made 14.4 billion dollars in 2025, 9 million of them
+  for its shareholders. The source's income of the common stock is used when the EPS it reports,
+  times the share count here, comes within 5 % of it and closer to it than to `net_income`;
+  otherwise the whole `net_income` is, as when the average counts the shares of every class
+  (Bradesco). Payout, coverage and the dividend yields leave out the preferred's dividends on the
+  same condition. The P/E (TTM) is `NaN` when the quarters do not say and the last year has more
+  than 10 % going elsewhere. ROE, margins, scores and `net_income` itself are the company's. ·
+  **Le bénéfice d'une action est celui des actions ordinaires** : ni la part des actions de
+  préférence, ni celle d'une autre classe, quand le BPA publié par la source le confirme ; sinon
+  `net_income` entier. ROE, marges et scores restent ceux de la société.
+- **Quotes in minor units.** London, Johannesburg and Tel Aviv listings in GBP/ZAR/ILS are priced in
   pence/cents/agorot by every price source and converted accordingly; the crawl records the
   currency Yahoo actually quotes in, which wins over the listed one (CCEP.L is listed in EUR, the
   currency it reports in, and trades in pence).

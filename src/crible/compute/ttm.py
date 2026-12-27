@@ -20,6 +20,8 @@ from __future__ import annotations
 
 import pandas as pd
 
+from crible.compute.common_stock import INCOME, with_common_stock
+
 TTM_FLOWS = ["ttm_revenue", "ttm_net_income", "ttm_operating_cashflow", "ttm_free_cash_flow"]
 TTM_RATIOS = ["price_to_earnings_ttm", "price_to_sales_ttm", "ttm_fcf_yield"]
 TTM_COLUMNS = [*TTM_FLOWS, *TTM_RATIOS]
@@ -48,8 +50,9 @@ LATER_PERIOD_DAYS = 45
 def ttm_window(
     frames: dict[tuple[str, str], pd.DataFrame] | None,
 ) -> tuple[dict[str, float], pd.Timestamp | None]:
-    """The TTM flows (see ``ttm_from_quarterly``) plus the end date of the
-    window's last quarter — ({}, None) when no clean window exists."""
+    """The TTM flows (see ``ttm_from_quarterly``) and what the common stock had of
+    the profit (``INCOME``, never published), plus the end date of the window's last
+    quarter — ({}, None) when no clean window exists."""
     from crible.compute.canonical import build_canonical
 
     if not frames:
@@ -71,12 +74,14 @@ def ttm_window(
     if not pd.Series(dates).diff().dropna().dt.days.between(MIN_QUARTER_DAYS, MAX_QUARTER_DAYS).all():
         return {}, None
     fcf = last4["free_cash_flow"]
+    common = with_common_stock(quarterly, frames, freq="quarterly").reindex(columns=[INCOME])
     flows = {
         "ttm_revenue": float(last4["revenue"].sum()),
         "ttm_net_income": float(last4["net_income"].sum()),
         "ttm_operating_cashflow": float(last4["operating_cashflow"].sum()),
         # a single missing quarter nulls the FCF sum — never fabricated
         "ttm_free_cash_flow": float(fcf.sum()) if fcf.notna().all() else float("nan"),
+        INCOME: float(common.loc[last4.index, INCOME].sum(min_count=4)),
     }
     return flows, dates.max()
 
@@ -85,7 +90,7 @@ def ttm_from_quarterly(frames: dict[tuple[str, str], pd.DataFrame]) -> dict[str,
     """{ttm_revenue, ttm_net_income, ttm_operating_cashflow,
     ttm_free_cash_flow} from the quarterly raw frames — {} when fewer than
     four clean, properly spaced quarters exist (NaN beats a wrong sum)."""
-    return ttm_window(frames)[0]
+    return {flow: value for flow, value in ttm_window(frames)[0].items() if flow != INCOME}
 
 
 def _last_year(annual: pd.DataFrame | None) -> tuple[dict[str, float], pd.Timestamp | None]:
@@ -99,7 +104,8 @@ def _last_year(annual: pd.DataFrame | None) -> tuple[dict[str, float], pd.Timest
     row = annual.iloc[-1]
     if pd.isna(end) or row[_CORE].isna().any():
         return {}, None
-    return {f"ttm_{flow}": float(row[flow]) for flow in (*_CORE, "free_cash_flow")}, end
+    flows = {f"ttm_{flow}": float(row[flow]) for flow in (*_CORE, "free_cash_flow")}
+    return flows | {INCOME: float(row.get(INCOME, float("nan")))}, end
 
 
 def select_ttm(
@@ -131,17 +137,20 @@ def select_ttm(
 
 
 def ttm_ratios(
-    ttm: dict[str, float], market_cap: float, earning_cap: float | None = None
+    ttm: dict[str, float],
+    market_cap: float,
+    earning_cap: float | None = None,
+    earned: float | None = None,
 ) -> dict[str, float]:
     """The curated price ratios over the TTM flows (latest row only; the
     price is never back-dated). No reflection re-run — three ratios, spelled
     out, negative-earnings P/E undefined like everywhere else. ``earning_cap``:
     the market value of the shares the net income is that of, when they are not
-    all of them."""
+    all of them. ``earned``: what they earned, when it is not the net income."""
     out = {col: float("nan") for col in TTM_RATIOS}
     if pd.isna(market_cap) or market_cap <= 0 or not ttm:
         return out
-    net_income = ttm.get("ttm_net_income", float("nan"))
+    net_income = ttm.get("ttm_net_income", float("nan")) if earned is None else earned
     if pd.notna(net_income) and net_income > 0:
         out["price_to_earnings_ttm"] = (market_cap if earning_cap is None else earning_cap) / net_income
     revenue = ttm.get("ttm_revenue", float("nan"))
