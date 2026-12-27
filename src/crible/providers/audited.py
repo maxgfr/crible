@@ -99,6 +99,11 @@ def merge_filings(
                         )
                     )
                 figures = figures[~figures.index.duplicated()]
+                if "DebtUnsettled" in held and "TotalDebt" in figures:
+                    # the parts that the newer one names are not the debt, and this
+                    # total is of other parts
+                    rejected = figures.index.isin(held.index[held["DebtUnsettled"].eq(1.0)])
+                    figures["TotalDebt"] = figures["TotalDebt"].mask(rejected)
                 rows = [*held.index, *(label for label in figures.index if label not in held.index)]
                 columns = [*held.columns, *(c for c in figures.columns if c not in held.columns)]
                 figures = held.combine_first(figures).loc[rows, columns]

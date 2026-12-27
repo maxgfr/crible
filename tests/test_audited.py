@@ -84,3 +84,20 @@ def test_merge_filings_takes_each_figure_from_the_newest_filing_that_has_it() ->
         merge_filings(both, both).values(), merge_audited(both, both).values(), strict=True
     ):
         pd.testing.assert_frame_equal(frame, same)
+
+
+def test_a_debt_that_the_newest_filing_rejects_does_not_come_back() -> None:
+    """Sparc: its last report names loans that do not make its debt, and the total of
+    the one before it was of other loans."""
+
+    def balance(**figures: float) -> dict:
+        return {("balance", "annual"): pd.DataFrame([{"period": "2025-12-31", **figures}])}
+
+    newest = balance(LongTermDebt=40.0, DebtUnsettled=1.0)
+    older = balance(TotalDebt=12.0, DebtUnsettled=0.0, TotalAssets=900.0)
+    held = merge_filings(newest, older)[("balance", "annual")].iloc[0]
+    assert pd.isna(held.get("TotalDebt"))
+    assert (held["DebtUnsettled"], held["TotalAssets"]) == (1.0, 900.0)
+    # one that names no loan at all rejects nothing
+    held = merge_filings(balance(TotalAssets=900.0), older)[("balance", "annual")].iloc[0]
+    assert (held["TotalDebt"], held["DebtUnsettled"]) == (12.0, 0.0)
