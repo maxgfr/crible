@@ -462,3 +462,44 @@ def test_an_amendment_of_a_later_quarter_keeps_the_figures_it_does_not_correct(t
     assert blank(figures([(2024, 2), (2024, 1)])) == expected
     # the night the older archive leaves the window, the raw layer has the rest
     assert blank(figures([(2024, 2)])) == expected
+
+
+def test_an_amendment_stays_when_its_archive_does_not_come_down(tmp_path, monkeypatch) -> None:
+    """The 10-K/A of the second quarter had corrected 1000 to 980. One night
+    that archive answered an error, the one of the first quarter came down,
+    and the figure went back to 1000."""
+    from crible.compute.snapshot import latest_raw_frames
+    from crible.ingest.enrichment import run_fsds
+
+    class Http(_QuarterHttp):
+        def stream(self, method, url, headers=None):
+            name = url.rsplit("/", 1)[-1].removesuffix(".zip")
+            if name not in self.bodies:
+                raise ConnectionError(f"{name} did not come down")
+            return super().stream(method, url, headers)
+
+    monkeypatch.setenv("CRIBLE_DATA_DIR", str(tmp_path))
+    _us_universe(tmp_path, ["X"])
+    first = _fsds_zip(["20231231", "20221231"], cik="77", revenue0=1000.0)
+    amended = _fsds_zip(["20231231"], cik="77", revenue0=980.0)
+
+    def night(quarters, **bodies) -> dict[str, float]:
+        import shutil
+
+        shutil.rmtree(tmp_path / "mirror", ignore_errors=True)
+        run_fsds(quarters, ticker_map={"X": 77}, http=Http(bodies))
+        income = latest_raw_frames(tmp_path, "X", provider="edgar-fsds")[("income", "annual")]
+        return dict(zip(income["period"], income["TotalRevenue"]))
+
+    window = [(2024, 2), (2024, 1)]
+    good = {"2023-12-31": 980.0, "2022-12-31": 1001.0}
+    assert night(window, **{"2024q1": first, "2024q2": amended}) == good
+    assert night(window, **{"2024q1": first}) == good
+    # a quarter newer than the lost one still corrects what is published
+    third = _fsds_zip(["20231231"], cik="77", revenue0=970.0)
+    window = [(2024, 3), *window]
+    assert night(window, **{"2024q1": first, "2024q3": third}) == good | {"2023-12-31": 970.0}
+    # and a company with nothing published yet takes what did come down
+    for file in tmp_path.glob("raw/provider=edgar-fsds/symbol=X/*"):
+        file.unlink()
+    assert night([(2024, 2), (2024, 1)], **{"2024q1": first})["2023-12-31"] == 1000.0

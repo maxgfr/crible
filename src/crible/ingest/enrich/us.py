@@ -354,6 +354,9 @@ def run_fsds(
         # symbol at the end; one write per quarter used to replace the deeper
         # history the previous quarter had just written
         accumulated: dict[int, dict] = {}
+        # the quarters read after a newer one that did not come down: what an
+        # earlier run read in that one may be in the raw layer, and is newer
+        older: dict[int, dict] = {}
         for year, quarter in quarters:
             if stage_deadline is not None and time.monotonic() >= stage_deadline:
                 outcome["stopped"] = "budget"
@@ -373,8 +376,9 @@ def run_fsds(
                 log.warning("fsds: %s — skipping quarter", outcome["outage"])
                 continue
             count = 0
+            read = older if outcome["outage"] else accumulated
             for cik, frames in iter_fsds(result.path, set(by_cik)):
-                accumulated[cik] = merge_filings(accumulated[cik], frames) if cik in accumulated else frames
+                read[cik] = merge_filings(read[cik], frames) if cik in read else frames
                 count += 1
                 outcome["enriched"] += 1
                 if limit is not None and outcome["enriched"] >= limit:
@@ -382,11 +386,15 @@ def run_fsds(
             outcome["quarters"].append(f"{year}q{quarter} ({count})")
             if limit is not None and outcome["enriched"] >= limit:
                 break
-        for cik, frames in accumulated.items():
+        for cik in accumulated | older:
             for symbol in by_cik[cik]:
                 # this run's quarters win the figures they have; the raw layer keeps
                 # the history earlier runs reached (deep pre-8-year backfill)
-                merged = merge_filings(frames, latest_raw_frames(data, symbol, provider="edgar-fsds"))
+                merged = merge_filings(
+                    accumulated.get(cik, {}),
+                    latest_raw_frames(data, symbol, provider="edgar-fsds"),
+                    older.get(cik, {}),
+                )
                 fetched_at = time.time()  # per listing: see run_edgar_bulk
                 write_audited_frames(
                     data,
