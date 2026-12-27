@@ -11,7 +11,6 @@ from crible.ingest.enrich._base import (
     _connect,
     config,
     log,
-    settle,
     update_heartbeat,
 )
 
@@ -93,6 +92,12 @@ def run_cvm(
         outcome["skipped"] = "no CVM trading-code matches"
         return outcome
 
+    # written down before the reports are asked for: see uk.py
+    issuers = IssuerLog(data, run_started)
+    mapping = issuers.settle("cvm", mapping)
+    outcome["left_out"] = issuers.left_out.get("cvm")
+    issuers.save()
+
     wanted = set(mapping.values())
     accumulated: dict[str, dict] = {}
     fetched_years: list[int] = []
@@ -131,19 +136,14 @@ def run_cvm(
         fetched_years.append(year)
     outcome["years"] = fetched_years
 
-    issuers = IssuerLog(data, run_started)
-    mapping = settle(issuers, "cvm", mapping)
-    outcome["left_out"] = issuers.left_out.get("cvm")
-
-    def unread(symbol: str) -> dict:
+    def unread(symbol: str, frames: dict) -> dict:
         """The published years whose file did not come down this time (out of
         time, an archive in error, out of the window). A year that was read says
         all there is to say about it, a report taken back included. The years
         of a former issuer are nobody's."""
-        if issuers.is_moved("cvm", symbol):
-            return {}
+        held = latest_raw_frames(data, symbol, provider="cvm")
         kept = {}
-        for key, frame in latest_raw_frames(data, symbol, provider="cvm").items():
+        for key, frame in issuers.history("cvm", symbol, held, frames).items():
             frame = frame[[c for c in frame.columns if not str(c).startswith("_")]]
             read = [year for year, statements in carried.items() if key in statements]
             kept[key] = frame[~frame["period"].astype(str).str[:4].isin(read)]
@@ -168,7 +168,7 @@ def run_cvm(
                 data,
                 symbol=symbol,
                 provider_id="cvm",
-                frames=merge_audited(frames, unread(symbol)),
+                frames=merge_audited(frames, unread(symbol, frames)),
                 fetched_at=fetched_at,
                 skip_identical=not issuers.is_moved("cvm", symbol),
                 complete=True,  # with the years not read: a statement in neither was withdrawn

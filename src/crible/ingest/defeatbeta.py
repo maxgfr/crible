@@ -27,6 +27,7 @@ from crible.compute.momentum import momentum_features
 from crible.ingest.price_import import DumpSourceError, ImportReport, _merge_and_publish, universe_symbols
 from crible.ingest.raw import write_raw_generation
 from crible.price_series import SERIES_WINDOW_DAYS, write_series
+from crible.tenure import tenures
 
 log = logging.getLogger("crible.ingest.defeatbeta")
 
@@ -42,6 +43,9 @@ DB_TABLES = {
 }
 
 EVENTS_DIR = "events"
+# its statements say no company: those of a ticker are of the one it has now once the
+# dump, scraped about weekly, has had time to see it
+DUMP_DELAY = 30 * 86400.0
 # a split does not go away, but for the few the source corrects (none of 7,890
 # in the five days before 2026-12-27; those of one quarter are 3%). Bars
 # rebased on a split the table lost are read against the share count from
@@ -179,7 +183,8 @@ def fundamentals_gap_symbols(data_dir: Path | str) -> list[str]:
     last-resort-only enforcement, done at import time so the ~10k
     EDGAR-covered issuers never get a defeatbeta raw file. Prior defeatbeta
     raw is excluded so re-imports refresh previously imported symbols."""
-    known = universe_symbols(data_dir)
+    since = tenures(data_dir)
+    known = {s for s in universe_symbols(data_dir) if since.get(s, 0.0) < time.time() - DUMP_DELAY}
     return sorted(known - statement_served_symbols(data_dir, exclude=("defeatbeta",)))
 
 

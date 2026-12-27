@@ -116,7 +116,7 @@ def _existing_esef_frames(data, symbol: str) -> tuple[dict, int]:
 
 
 def _write_history_frames(
-    data, symbol: str, frames: dict, fetched_at: float, history: int, former: bool = False
+    data, symbol: str, frames: dict, fetched_at: float, history: int, issuers: IssuerLog | None = None
 ) -> int:
     """Persist multi-filing frames as provider='esef' raw and return the
     recorded depth. The fetched frames merge cell-wise OVER the newest
@@ -124,13 +124,16 @@ def _write_history_frames(
     survive a shallower or routine refresh; the stamped depth is monotone
     ("backfilled to N or exhausted", never regressing) and participates in
     the identity check so a deeper request re-stamps once and filers with
-    fewer filings than N never re-queue forever. The files there are left out
-    of it when they are of a ``former`` issuer."""
+    fewer filings than N never re-queue forever. The ``issuers`` say whether the
+    files there are of the same one."""
     from crible.ingest.raw import write_raw_generation
     from crible.providers.esef import merge_filing_frames
 
-    existing, existing_depth = ({}, 1) if former else _existing_esef_frames(data, symbol)
-    depth = max(history, existing_depth)
+    existing, existing_depth = _existing_esef_frames(data, symbol)
+    former = issuers is not None and issuers.is_moved("esef", symbol)
+    if issuers is not None and frames:
+        existing = issuers.history("esef", symbol, existing, frames)
+    depth = max(history, 1 if former else existing_depth)
     merged = merge_filing_frames([frames, existing]) if existing else frames
     write_raw_generation(
         data,
@@ -237,8 +240,7 @@ def run_esef_cycle(
                 frames = fetch_history_frames(client, filings, history)
                 fetched_at = time.time()
                 for symbol in symbols if frames else settled:
-                    former = issuers.is_moved("esef", symbol)
-                    depth = _write_history_frames(data, symbol, frames, fetched_at, history, former)
+                    depth = _write_history_frames(data, symbol, frames, fetched_at, history, issuers)
                     stamp(lei, [symbol], fetched_at, depth)
                 if frames:
                     outcome["enriched"].extend(symbols)
@@ -469,10 +471,9 @@ def run_esef_sweep(
                     return outcome
                 fetched_at = time.time()
                 for symbol in due:
-                    former = issuers.is_moved("esef", symbol)
-                    if former and not frames:
+                    if issuers.is_moved("esef", symbol) and not frames:
                         continue  # it has filings, and not one figure of them was read
-                    depth = _write_history_frames(data, symbol, frames, fetched_at, history, former)
+                    depth = _write_history_frames(data, symbol, frames, fetched_at, history, issuers)
                     stamp(symbol, lei, fetched_at, depth)
                     if frames:
                         outcome["enriched"].append(symbol)

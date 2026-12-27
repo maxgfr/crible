@@ -656,9 +656,9 @@ def test_run_cvm_a_new_company_that_filed_nothing_leaves_none_of_the_former(tmp_
     import shutil
     from datetime import date
 
-    from crible.compute.snapshot import pending_issuers
     from crible.ingest.enrichment import run_cvm
     from crible.ingest.raw import RawInventory
+    from crible.tenure import read_issuers
 
     _seed_br_universe(tmp_path, monkeypatch)
     year = date.today().year
@@ -675,6 +675,7 @@ def test_run_cvm_a_new_company_that_filed_nothing_leaves_none_of_the_former(tmp_
     ):
         shutil.rmtree(tmp_path / "mirror")
         run_cvm(years=2, limit=10, http=_MultiHttp(served))
-        assert bool(RawInventory.scan(tmp_path).files("cvm", "BBAS3.SA")) is kept
-        # until then the compute leaves them out of what Yahoo has of the new one
-        assert pending_issuers(tmp_path) == ({"BBAS3.SA"} if kept else set())
+        assert any(tmp_path.glob("raw/provider=cvm/symbol=BBAS3.SA/*.parquet")) is kept
+        # nobody reads them until then
+        assert not RawInventory.scan(tmp_path).files("cvm", "BBAS3.SA")
+        assert read_issuers(tmp_path)["next_issuer"].notna().any() == kept

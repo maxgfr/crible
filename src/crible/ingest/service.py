@@ -292,7 +292,6 @@ def _top10k_stats(con: duckdb.DuckDBPyConnection, data_dir, inventory=None) -> d
     and the price distillate answer. Empty dict while the slice doesn't exist
     yet."""
     from datetime import date, timedelta
-    from pathlib import Path
 
     import pandas as pd
 
@@ -326,9 +325,10 @@ def _top10k_stats(con: duckdb.DuckDBPyConnection, data_dir, inventory=None) -> d
     fresh: set[str] = set()
     cutoff = (date.today() - timedelta(days=7)).isoformat()
     rows = _latest_rows(data_dir)
-    latest = Path(data_dir) / "prices-latest.parquet"
-    if rows is None and latest.exists():
-        quotes = pd.read_parquet(latest, columns=["symbol", "close", "price_asof"])
+    if rows is None:
+        from crible.ingest.price_import import load_prices_latest
+
+        quotes = load_prices_latest(data_dir)
         quotes = quotes[quotes["close"].notna()]
         priced |= set(quotes["symbol"])
         fresh = set(quotes.loc[quotes["price_asof"].astype(str) >= cutoff, "symbol"])

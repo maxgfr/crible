@@ -726,12 +726,18 @@ recompute ships them):
   for its shareholders. The source's income of the common stock is used when the EPS it reports,
   times the share count here, comes within 5 % of it and closer to it than to `net_income`;
   otherwise the whole `net_income` is, as when the average counts the shares of every class
-  (Bradesco). Payout, coverage and the dividend yields leave out the preferred's dividends on the
+  (Bradesco). When the reported EPS makes neither, it is believed if something else says the
+  same: it is within 25 % of the income of the common stock (Brookfield Infrastructure Partners:
+  0.90 dollar a unit), it is the income over the shares of the year end, or the shares have had the
+  same part of the profit for years (the certificates of a Norwegian savings bank). An EPS that is
+  the source's own income over its own shares is of before a split or in another currency, and
+  changes nothing. More than 25 % apart with none of these, nobody knows what a share earned: EPS,
+  P/E, earnings yield, PEG and the Graham number are `NaN`. Payout, coverage and the dividend yields leave out the preferred's dividends on the
   same condition. The P/E (TTM) is `NaN` when the quarters do not say and the last year has more
   than 10 % going elsewhere. ROE, margins, scores and `net_income` itself are the company's. ·
   **Le bénéfice d'une action est celui des actions ordinaires** : ni la part des actions de
   préférence, ni celle d'une autre classe, quand le BPA publié par la source le confirme ; sinon
-  `net_income` entier. ROE, marges et scores restent ceux de la société.
+  `net_income` entier, ou `NaN` quand ce BPA dit tout autre chose et que rien ne l'explique. ROE, marges et scores restent ceux de la société.
 - **The debt of a US filer is what it borrowed.** `total_debt` adds up the loans of its balance
   sheet, without its operating leases (Amazon: 69 billion dollars). Where only the crawl gives it, it is
   Yahoo's total, which has the leases in it (153 billion).

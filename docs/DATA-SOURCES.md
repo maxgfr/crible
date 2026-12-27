@@ -121,10 +121,13 @@ parser of today would not give.
 `data/issuers.parquet`, published with the raw layer, says for every audited
 listing which issuer (LEI, CIK, CNPJ, company number) its raw files are of, and
 when its source was last asked. A ticker that changes hands starts again from
-nothing: neither the figures nor the freshness of the former company pass to the
-next one. An unchanged filing keeps its raw file, and is asked for again after 90
+nothing: the file dates the change (`since`), and no reader takes anything of before
+that day (`src/crible/tenure.py`), whoever it came from: raw files, imported quotes and
+bars, splits, cap census. The files themselves go once the source has answered for the
+next company; until then the ticker may still go back to the former one. An unchanged filing keeps its raw file, and is asked for again after 90
 days, not every night. An archive published before the file existed is read as it
-was: its files are those of today's issuer, as fresh as their stamp.
+was: its files are those of today's issuer, as fresh as their stamp, but their
+history is only merged with a new report when the two have figures in common.
 
 All audited sources write through the same helpers (`src/crible/providers/audited.py`)
 and keep only full-year figures with deterministic concept

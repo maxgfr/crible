@@ -160,6 +160,7 @@ def price_gap_symbols(data_dir: Path | str, limit: int | None = None, inventory=
     companies with audited ESEF statements that Stooq's bulk dumps (no
     French dump exists) and the budget-bound crawl never reach.
     """
+    from crible.ingest.price_import import load_prices_latest
     from crible.ingest.raw import RawInventory
 
     inventory = inventory if inventory is not None else RawInventory.scan(data_dir)
@@ -168,11 +169,8 @@ def price_gap_symbols(data_dir: Path | str, limit: int | None = None, inventory=
     with_fundamentals = inventory.statement_symbols()
     with_raw_prices = inventory.priced_symbols()
 
-    dumped: set[str] = set()
-    latest = Path(data_dir) / "prices-latest.parquet"
-    if latest.exists():
-        quotes = pd.read_parquet(latest, columns=["symbol", "close"])
-        dumped = set(quotes.loc[quotes["close"].notna(), "symbol"])
+    quotes = load_prices_latest(data_dir)
+    dumped = set(quotes.loc[quotes["close"].notna(), "symbol"])
 
     gaps = sorted(with_fundamentals - with_raw_prices - dumped)
 

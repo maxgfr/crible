@@ -38,6 +38,7 @@ from crible.compute.canonical import (
 )
 from crible.compute.common_stock import of_one_class
 from crible.compute.receipts import NOT_A_RECEIPT, receipt_ratios, whole_ratio
+from crible.tenure import of_the_company
 
 # as far apart as two dates of one count: buybacks, an average over the year
 SAME = math.log(1.25)
@@ -92,6 +93,8 @@ def load_share_census(data_dir: Path | str, rates: dict[str, float] | None) -> S
         census = pd.read_parquet(Path(data_dir) / "caps" / "tradingview.parquet")
     except (OSError, ValueError):
         census = pd.DataFrame()
+    if {"symbol", "asof"} <= set(census.columns):
+        census = census[of_the_company(census, data_dir, "asof")]
     wanted = {"symbol", "type", "subtype", "market_cap", "cap_currency", "currency", "close"}
     counts: dict[str, tuple[float, float]] = {}
     if wanted <= set(census.columns):

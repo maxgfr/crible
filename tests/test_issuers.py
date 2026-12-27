@@ -12,7 +12,7 @@ import duckdb
 import pandas as pd
 import pytest
 
-from crible.ingest.raw import RawInventory, write_raw_statement
+from crible.ingest.raw import RawInventory, newest_raw_file, write_raw_statement
 from crible.ingest.service import run_edgar_bulk, run_edgar_cycle, run_esef_cycle, run_esef_sweep
 
 from tests.test_fr010_esef import _DeepClient, _seed_sweep_universe
@@ -57,7 +57,8 @@ def _fresh_database(tmp_path, monkeypatch) -> None:
 
 
 def _esef_revenue(tmp_path) -> dict[str, float]:
-    path = RawInventory.scan(tmp_path).files("esef", "ABN.AS")[("income", "annual")]
+    """What the raw layer keeps, whoever it is of."""
+    path = newest_raw_file(tmp_path / "raw" / "provider=esef" / "symbol=ABN.AS", "income", "annual")
     frame = pd.read_parquet(path)
     return dict(zip(frame["period"], frame["TotalRevenue"]))
 
@@ -248,6 +249,13 @@ def _raw(data, provider: str, symbol: str = "ABC", revenue: float = 5.0, at: flo
 
 
 def _sources(data, symbol: str = "ABC") -> list[str]:
+    """The sources that the raw layer keeps files of, whoever they are of."""
+    files = data.glob(f"raw/provider=*/symbol={symbol}/*.parquet")
+    return sorted({file.parts[-3].removeprefix("provider=") for file in files})
+
+
+def _read(data, symbol: str = "ABC") -> list[str]:
+    """Those that a reader has."""
     return sorted(p for p, s in RawInventory.scan(data).entries if s == symbol)
 
 
@@ -307,7 +315,7 @@ def test_a_reassigned_ticker_loses_the_price_imported_for_the_former_company(tmp
     quotes = pd.DataFrame({"symbol": ["ABC", "XYZ"], "close": [3.0, 4.0], "price_asof": ["2026-12-01"] * 2})
     quotes.to_parquet(prices_latest_path(tmp_path), index=False)
     run_edgar_cycle(limit=5, client=_Sec(ConnectionError("down")), ticker_map={"ABC": 2})
-    assert set(load_prices_latest(tmp_path)["symbol"]) == {"ABC", "XYZ"}  # not before the answer
+    assert set(load_prices_latest(tmp_path)["symbol"]) == {"XYZ"}  # already before the answer
     run_edgar_cycle(limit=5, client=_Sec(), ticker_map={"ABC": 2})
     assert set(load_prices_latest(tmp_path)["symbol"]) == {"XYZ"}
     assert price_gap_symbols(tmp_path) == ["ABC"]
@@ -323,6 +331,7 @@ def test_nothing_goes_before_the_source_has_answered(tmp_path, monkeypatch) -> N
             sec = _Sec(error)
             run_edgar_cycle(limit=5, client=sec, ticker_map={"ABC": 2})
             assert sec.asked == [2] and _sources(tmp_path) == kept, (error, fresh)
+            assert _read(tmp_path) == [], (error, fresh)
     # the bulk, out of time before its first company
     _us_night(tmp_path, monkeypatch)
     archive = _bulk_zip(tmp_path, {"CIK0000000002.json": _edgar(2, 7.0)})
@@ -695,8 +704,9 @@ def test_an_error_page_of_the_index_is_no_answer(tmp_path, monkeypatch) -> None:
             assert "without a list" in outcome["outage"], (run.__name__, page)
             assert _esef_revenue(data) == {"2024": 100.0}
             after = pd.read_parquet(data / "issuers.parquet")
-            assert after["checked_at"].tolist() == [0.0]  # nothing of the new one is known
-            assert after.assign(checked_at=before["checked_at"]).equals(before)
+            assert after["next_issuer"].tolist() == [NEXT]  # nothing of the new one is known
+            known = ["issuer", "checked_at", "history_depth", "since"]
+            assert after[known].equals(before[known])
 
 
 def test_a_company_left_out_does_not_use_up_the_limit_of_fsds(tmp_path, monkeypatch) -> None:
@@ -748,16 +758,17 @@ def test_two_companies_are_not_merged_while_the_new_one_does_not_answer(tmp_path
             revenue |= {"start": "2024-01-01", "end": "2024-12-31"}
             return {"facts": {"us-gaap": {"Revenues": {"units": {"USD": [revenue]}}}}}
 
-    def night(cik: int, down: bool = False) -> dict[str, float]:
+    def night(cik: int, down: bool = False, started: float | None = None) -> dict[str, float]:
         (tmp_path / "crible.duckdb").unlink(missing_ok=True)
         _us_universe(tmp_path, ["XYZ"])
-        run_edgar_cycle(limit=5, client=Sec(down), ticker_map={"XYZ": cik})
+        run_edgar_cycle(limit=5, client=Sec(down), ticker_map={"XYZ": cik}, run_started=started)
         snapshot = publish_incremental(tmp_path)
         snapshot = pd.read_parquet(tmp_path / "snapshot/snapshot.parquet") if snapshot is None else snapshot
         return {p[:4]: r for p, r in zip(snapshot["period"], snapshot["revenue"], strict=True)}
 
     monkeypatch.setenv("CRIBLE_DATA_DIR", str(tmp_path))
     assert night(1) == {"2024": 100.0}
+    started = time.time()
     write_raw_statement(
         tmp_path,
         symbol="XYZ",
@@ -767,8 +778,9 @@ def test_two_companies_are_not_merged_while_the_new_one_does_not_answer(tmp_path
         frame=pd.DataFrame([{"period": "2025-12-31", "TotalRevenue": 1000.0}]),
         fetched_at=time.time(),
     )
-    assert night(2, down=True) == {"2025": 1000.0}
+    assert night(2, down=True, started=started) == {"2025": 1000.0}
     # and back again, with nothing of its own that moved: the raw files are the same
     assert night(1) == {"2024": 100.0, "2025": 1000.0}
-    assert night(2, down=True) == {"2025": 1000.0}
-    assert night(2) == {"2024": 100.0}  # its own; the crawl of before the answer went
+    assert night(2, down=True, started=started) == {"2025": 1000.0}
+    # its own, with what was crawled since it has the ticker
+    assert night(2) == {"2024": 100.0, "2025": 1000.0}

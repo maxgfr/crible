@@ -31,7 +31,6 @@ __all__ = [
     "TWSE_MAX_AGE",
     "entry_error",
     "parser_error",
-    "settle",
 ]
 
 log = logging.getLogger("crible.ingest.enrichment")
@@ -119,23 +118,6 @@ def next_due(due: list, is_moved, limit: int) -> list:
     return (moved[: max(limit // 2, limit - len(others))] + others)[:limit]
 
 
-def settle(issuers: IssuerLog, provider: str, mapping: dict, known: dict | None = None) -> dict:
-    """``IssuerLog.settle``, with a word in the log for the compute: a listing that
-    changed hands was never checked, until its source has answered for the new
-    issuer. What the crawl brings meanwhile is of that one, and the files there of
-    the former (``pending_issuers``)."""
-    from crible.compute.snapshot import NEVER_CHECKED
-
-    mapping = issuers.settle(provider, mapping, known)
-    for symbol in mapping:
-        row = issuers.rows.get((provider, symbol))
-        if issuers.is_moved(provider, symbol):
-            row["checked_at"] = NEVER_CHECKED
-        elif row and row["checked_at"] == NEVER_CHECKED:
-            del issuers.rows[provider, symbol]  # back to its issuer, which has no file
-    return mapping
-
-
 def settle_tasks(
     con, issuers: IssuerLog, *, provider: str, table: str, key_column: str, keys: dict, history: bool = False
 ) -> dict:
@@ -153,7 +135,7 @@ def settle_tasks(
     if not keys:
         return keys
     known = dict(con.execute(f"SELECT symbol, {key_column} FROM {table}").fetchall())
-    keys = settle(issuers, provider, keys, known)
+    keys = issuers.settle(provider, keys, known)
     if not keys:
         return keys
     moved = issuers.moved[provider]

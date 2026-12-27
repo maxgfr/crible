@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import time
 
-from crible.ingest.enrich._base import CH_MAX_AGE, IssuerLog, config, log, settle
+from crible.ingest.enrich._base import CH_MAX_AGE, IssuerLog, config, log
 
 
 def load_uk_company_numbers(data_dir) -> dict[str, str]:
@@ -56,6 +56,12 @@ def run_companies_house(
         return outcome
 
     by_number = {str(n).zfill(8): sym for sym, n in mapping.items()}
+    # written down before the source is asked: a night when it is down, the accounts of the
+    # company that had the ticker before are not those of the next one either
+    issuers = IssuerLog(data, run_started)
+    settled = issuers.settle("companies-house", {symbol: number for number, symbol in by_number.items()})
+    outcome["left_out"] = issuers.left_out.get("companies-house")
+    issuers.save()
     try:
         result = fetch_if_stale(data, "companies-house", name, url, http=http, max_age_seconds=CH_MAX_AGE)
     except Exception as exc:  # noqa: BLE001 — outage: record, resume next run
@@ -68,17 +74,14 @@ def run_companies_house(
     accumulated: dict[str, dict] = {}
     for number, frames in iter_accounts(result.path, set(by_number)):
         accumulated[number] = merge_filings(accumulated[number], frames) if number in accumulated else frames
-    issuers = IssuerLog(data, run_started)
-    settled = settle(issuers, "companies-house", {symbol: number for number, symbol in by_number.items()})
-    outcome["left_out"] = issuers.left_out.get("companies-house")
     for number, frames in accumulated.items():
         symbol = by_number[number]
         if symbol not in settled:
             continue
         # the product is monthly: filings that left it stay in the raw layer
         former = issuers.is_moved("companies-house", symbol)
-        held = {} if former else latest_raw_frames(data, symbol, provider="companies-house")
-        merged = merge_filings(frames, held)
+        held = latest_raw_frames(data, symbol, provider="companies-house")
+        merged = merge_filings(frames, issuers.history("companies-house", symbol, held, frames))
         fetched_at = time.time()  # per listing: see run_edgar_bulk
         write_audited_frames(
             data,

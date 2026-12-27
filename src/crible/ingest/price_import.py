@@ -34,6 +34,7 @@ import pandas as pd
 
 from crible.compute.momentum import FEATURE_COLUMNS, momentum_features
 from crible.price_series import SERIES_WINDOW_DAYS, write_series
+from crible.tenure import of_the_company
 
 log = logging.getLogger("crible.ingest.price_import")
 
@@ -148,6 +149,8 @@ def _stamp_momentum_provenance(table: pd.DataFrame) -> pd.DataFrame:
 
 
 def load_prices_latest(data_dir: Path | str) -> pd.DataFrame:
+    """The imported quotes. That of a former company of the ticker is none, and the
+    listing is a price gap; its bars leave no momentum to the next one for a year."""
     path = prices_latest_path(data_dir)
     if not path.exists():
         return pd.DataFrame(
@@ -166,7 +169,13 @@ def load_prices_latest(data_dir: Path | str) -> pd.DataFrame:
     for col in FEATURE_COLUMNS:
         if col not in table.columns:
             table[col] = float("nan")
-    return _stamp_momentum_provenance(table)
+    table = _stamp_momentum_provenance(table)
+    table = table[of_the_company(table, data_dir, "price_asof")].reset_index(drop=True)
+    of_former = ~of_the_company(table, data_dir, "momentum_asof", after_days=SERIES_WINDOW_DAYS)
+    if of_former.any():
+        table.loc[of_former, FEATURE_COLUMNS] = float("nan")
+        table.loc[of_former, MOMENTUM_META] = None
+    return table
 
 
 def latest_import_age_days(data_dir: Path | str, source: str | None = None) -> float | None:
@@ -196,21 +205,6 @@ def universe_symbols(data_dir: Path | str) -> set[str]:
     if not path.exists():
         return set()
     return set(pd.read_parquet(path, columns=["symbol"])["symbol"])
-
-
-def forget_quotes(data_dir: Path | str, symbols: set[str]) -> None:
-    """Drop the imported price of tickers that changed hands: it is of a share
-    of the former company. Without one they are a price gap, asked for first."""
-    path = prices_latest_path(data_dir)
-    if not path.exists():
-        return
-    current = pd.read_parquet(path)
-    kept = current[~current["symbol"].isin(symbols)]
-    if len(kept) == len(current):
-        return
-    tmp = path.with_suffix(".parquet.tmp")
-    kept.to_parquet(tmp, index=False)
-    tmp.rename(path)
 
 
 def _merge_and_publish(data_dir: Path | str, fresh: pd.DataFrame, misquoted: set[str] | None = None) -> None:

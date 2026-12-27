@@ -10,6 +10,13 @@
   Graham number, payout, coverage, dividend yields and P/E (TTM) no longer count what goes to
   the preferred shares or to another class, when the source tells them and its own EPS agrees
   (`docs/INDICATORS.md` §21). Fannie Mae had a P/E of 1.5. ROE, margins and scores do not change.
+- **The reported EPS is believed when something else says the same** (Norwegian savings banks,
+  Brookfield Infrastructure Partners), and there is no P/E where it contradicts every income
+  that is known. American dividends are the year's total, not a distribution declared after it
+  (Annaly), and those of the common stock are set against its own income.
+- **Nothing of the company that had a ticker before** is read for the next one from the day it
+  changes hands: statements, quotes, bars, splits and cap census (`docs/DATA-SOURCES.md`).
+  `issuers.parquet` has three new columns; an older file is still read. Engine schema 29.
 - **The SEC files of an older parser are read again** by the next nightly run
   (`docs/DATA-SOURCES.md`).
 

@@ -20,7 +20,6 @@ from crible.ingest.enrich._base import (
     log,
     next_due,
     parser_error,
-    settle,
     settle_tasks,
     update_heartbeat,
 )
@@ -308,6 +307,14 @@ def run_edgar_bulk(
         outcome["unmatched"] = len(unmatched)
         update_heartbeat(edgar_unmatched=len(unmatched), edgar_resolved=len(resolved))
 
+        # before the archive is asked for: see uk.py
+        by_cik = symbols_by_cik(resolved)
+        resolved = settle_tasks(
+            con, issuers, provider="edgar", table="edgar_tasks", key_column="cik", keys=resolved
+        )
+        outcome["left_out"] = issuers.left_out.get("edgar")
+        by_cik = _those_of(by_cik, resolved)
+
         archive = Path(zip_path) if zip_path is not None else data / "companyfacts.zip"
         # the kept copy is a cache, a caller's zip_path is not ours to replace
         stale = (
@@ -328,13 +335,6 @@ def run_edgar_bulk(
                 # an old copy was ingested when it was new; reading it again
                 # would stamp every issuer as fetched today
                 return outcome
-
-        by_cik = symbols_by_cik(resolved)
-        resolved = settle_tasks(
-            con, issuers, provider="edgar", table="edgar_tasks", key_column="cik", keys=resolved
-        )
-        outcome["left_out"] = issuers.left_out.get("edgar")
-        by_cik = _those_of(by_cik, resolved)
 
         def stamp(symbol: str, cik: int, at: float) -> None:
             con.execute(
@@ -458,7 +458,7 @@ def run_fsds(
         resolved, unmatched = resolve_ciks(companies, ticker_map)
         outcome["unmatched"] = len(unmatched)
         by_cik = symbols_by_cik(resolved)
-        resolved = settle(issuers, "edgar-fsds", resolved)
+        resolved = issuers.settle("edgar-fsds", resolved)
         outcome["left_out"] = issuers.left_out.get("edgar-fsds")
         by_cik = _those_of(by_cik, resolved)
         headers = {"User-Agent": config.sec_user_agent()}
@@ -539,11 +539,11 @@ def run_fsds(
                 # this run's quarters win the figures they have; the raw layer keeps
                 # the history earlier runs reached (deep pre-8-year backfill)
                 former = issuers.is_moved("edgar-fsds", symbol)
-                merged = merge_filings(
-                    accumulated.get(cik, {}),
-                    {} if former else _held(data, "edgar-fsds", symbol),
-                    older.get(cik, {}),
-                )
+                filed = accumulated.get(cik) or older.get(cik) or {}
+                held = _held(data, "edgar-fsds", symbol)
+                if filed:
+                    held = issuers.history("edgar-fsds", symbol, held, filed)
+                merged = merge_filings(accumulated.get(cik, {}), held, older.get(cik, {}))
                 fetched_at = time.time()  # per listing: see run_edgar_bulk
                 _write(
                     data,

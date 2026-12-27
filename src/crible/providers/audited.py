@@ -10,6 +10,8 @@ frames and writing provider-tagged raw is identical, and lives here (F4).
 from __future__ import annotations
 
 from pathlib import Path
+
+import numpy as np
 import pandas as pd
 
 from crible.ingest.raw import write_raw_generation
@@ -29,6 +31,43 @@ def full_year(start: str, end: str) -> bool:
     except ValueError:
         return False
     return FULL_YEAR_DAYS[0] <= span <= FULL_YEAR_DAYS[1]
+
+
+# two reports of one company have nine figures in ten in common for the years that both
+# have; out of enough of them, a fifth at most is not one company
+ALIKE = 1.05
+ENOUGH_FIGURES = 6
+OF_ANOTHER = 0.2
+OF_CURRENCY = 0.5
+
+
+def of_one_company(
+    one: dict[tuple[str, str], pd.DataFrame], other: dict[tuple[str, str], pd.DataFrame]
+) -> bool | None:
+    """Whether two filings of one source are of the same company, by the figures of the
+    years that both have, in one currency or two. None when that is too few to tell."""
+    ratios = []
+    for key in one.keys() & other.keys():
+        a, b = _by_period(one[key]), _by_period(other[key])
+        if key[1] == "annual":
+            b = _labelled_as(b, a.index)
+        a, b = (frame[~frame.index.duplicated()].select_dtypes("number") for frame in (a, b))
+        columns = [c for c in a.columns.intersection(b.columns) if not str(c).startswith("_")]
+        both = a.index.intersection(b.index)
+        ratio = (
+            (a.loc[both, columns] / b.loc[both, columns]).to_numpy(dtype="float64", na_value=np.nan).ravel()
+        )
+        ratios.append(ratio[np.isfinite(ratio) & (ratio != 0)])
+    found = np.concatenate(ratios) if ratios else np.array([])
+    if not len(found):
+        return None
+
+    def alike(ratios: np.ndarray) -> float:
+        return float(((ratios >= 1 / ALIKE) & (ratios <= ALIKE)).mean())
+
+    if len(found) >= ENOUGH_FIGURES:
+        return alike(found) > OF_ANOTHER or alike(found / np.median(found)) > OF_CURRENCY
+    return True if alike(found) > OF_CURRENCY else None
 
 
 def merge_audited(
@@ -67,6 +106,21 @@ def merge_audited(
     return out
 
 
+def _by_period(frame: pd.DataFrame) -> pd.DataFrame:
+    return frame.assign(period=frame["period"].astype(str)).set_index("period")
+
+
+def _labelled_as(figures: pd.DataFrame, held: pd.Index) -> pd.DataFrame:
+    """Annual figures with the labels that the fiscal years have in ``held``."""
+    from crible.compute.canonical import same_fiscal_year
+
+    return figures.rename(
+        index=lambda label: (
+            label if label in held else next((h for h in held if same_fiscal_year(label, h)), label)
+        )
+    )
+
+
 def merge_filings(
     newest: dict[tuple[str, str], pd.DataFrame],
     *older: dict[tuple[str, str], pd.DataFrame],
@@ -80,24 +134,16 @@ def merge_filings(
     disappeared. It stays the rule between two sources, whose definitions and
     units differ. The order of rows and columns is the one it gives, so that a
     merge with nothing to fill writes nothing."""
-    from crible.compute.canonical import same_fiscal_year
-
     out: dict[tuple[str, str], pd.DataFrame] = {}
     for frames in (newest, *older):
         for key, frame in frames.items():
             # the raw layer's own columns are written again with the result
             figures = frame[[c for c in frame.columns if not str(c).startswith("_")]]
-            figures = figures.assign(period=figures["period"].astype(str)).set_index("period")
+            figures = _by_period(figures)
             if key in out:
                 held = out[key]
                 if key[1] == "annual":
-                    figures = figures.rename(
-                        index=lambda label: (
-                            label
-                            if label in held.index
-                            else next((h for h in held.index if same_fiscal_year(label, h)), label)
-                        )
-                    )
+                    figures = _labelled_as(figures, held.index)
                 figures = figures[~figures.index.duplicated()]
                 if "DebtUnsettled" in held and "TotalDebt" in figures:
                     # the parts that the newer one names are not the debt, and this

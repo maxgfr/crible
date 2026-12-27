@@ -101,3 +101,22 @@ def test_a_debt_that_the_newest_filing_rejects_does_not_come_back() -> None:
     # one that names no loan at all rejects nothing
     held = merge_filings(balance(TotalAssets=900.0), older)[("balance", "annual")].iloc[0]
     assert (held["TotalDebt"], held["DebtUnsettled"]) == (12.0, 0.0)
+
+
+def test_two_filings_are_of_one_company_by_the_years_they_share() -> None:
+    from crible.providers.audited import of_one_company
+
+    lines = ["Revenue", "GrossProfit", "OperatingIncome", "NetIncome", "TaxProvision", "Interest"]
+
+    def filing(end: str, *figures: float) -> dict:
+        return {("income", "annual"): pd.DataFrame([{"period": end, **dict(zip(lines, figures))}])}
+
+    held = filing("2024-12-31", 100.0, 40.0, 20.0, 10.0, 3.0, 2.0)
+    # restated here and there, the last day of its fiscal year, in another currency
+    assert of_one_company(filing("2024-12-28", 100.0, 42.0, 18.0, 9.0, 3.0, 2.0), held) is True
+    assert of_one_company(filing("2024-12-31", 92.0, 36.8, 18.4, 9.2, 2.76, 1.84), held) is True
+    assert of_one_company(filing("2024-12-31", 950.0, 80.0, 70.0, 45.0, 9.0, 1.0), held) is False
+    # too few figures to tell, but for the same ones
+    assert of_one_company(filing("2025-12-31", 100.0, 40.0, 20.0, 10.0, 3.0, 2.0), held) is None
+    assert of_one_company(filing("2024-12-31", 950.0), held) is None
+    assert of_one_company(filing("2024-12-31", 100.0), held) is True

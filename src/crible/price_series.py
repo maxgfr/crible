@@ -20,8 +20,9 @@ from pathlib import Path
 import pandas as pd
 
 from crible.dataset import is_dataset_file
-from crible.ingest.raw import newest_raw_file
+from crible.ingest.raw import fetched_at, newest_raw_file
 from crible.providers.fx import SANTIAGO, dollar_bars, home_closes
+from crible.tenure import of_the_company, tenures
 
 SERIES_WINDOW_DAYS = 400  # covers the 1-year chart + the 6-month return base
 SERIES_DIR = "prices"
@@ -107,6 +108,7 @@ def _load_yf_series(data_dir: Path | str, symbol: str | None = None) -> pd.DataF
         except OSError:  # a 255-char symbol: ENAMETOOLONG is a miss, not a 500
             directories = []
     home = home_closes(data_dir) if symbol is None or symbol.endswith(SANTIAGO) else {}
+    since = tenures(data_dir)
     parts = []
     for directory in directories:
         newest = newest_raw_file(directory, "prices", "daily")
@@ -118,6 +120,8 @@ def _load_yf_series(data_dir: Path | str, symbol: str | None = None) -> pd.DataF
             if "_symbol" in raw.columns and len(raw)
             else (directory.name.split("=", 1)[1])
         )
+        if fetched_at(newest) < since.get(str(name), 0.0):
+            continue  # the bars of the company that had the ticker before
         parts.append(normalize_yf_bars(dollar_bars(raw, str(name), home), str(name)))
     return _concat(parts)
 
@@ -133,7 +137,8 @@ def _load_store_series(data_dir: Path | str, symbol: str | None = None) -> pd.Da
             table = pd.read_parquet(file, filters=[("symbol", "==", symbol)])
         if len(table):
             parts.append(table.assign(date=pd.to_datetime(table["date"])))
-    return _concat(parts)
+    table = _concat(parts)
+    return table[of_the_company(table, data_dir)]
 
 
 def series_stores(data_dir: Path | str) -> list[Path]:

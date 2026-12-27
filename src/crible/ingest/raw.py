@@ -21,6 +21,7 @@ from pathlib import Path
 import pandas as pd
 
 from crible.dataset import OPEN_PREFIX, RAW_NAME, _lock
+from crible.tenure import tenures
 
 # statement types that carry fundamentals (prices-* are bars, meta-* markers)
 STATEMENT_TYPES = ("income", "balance", "cashflow")
@@ -59,6 +60,11 @@ def iter_raw_files(directory: Path) -> list[Path]:
     entries = list(directory.glob("*"))
     stamps = {f.name.removeprefix(OPEN_PREFIX) for f in entries if f.name.startswith(OPEN_PREFIX)}
     return sorted(f for f in entries if re.fullmatch(RAW_NAME, f.name) and not _is_open(f.name, stamps))
+
+
+def fetched_at(file: Path) -> float:
+    """When a raw file was fetched, in seconds: the stamp of its name."""
+    return int(file.stem.rsplit("-", 1)[1]) / 1000.0
 
 
 def prune_raw(data_dir: Path | str) -> int:
@@ -239,8 +245,10 @@ class RawInventory:
 
     @classmethod
     def scan(cls, data_dir: Path | str, only: str | None = None) -> RawInventory:
-        """The whole layer, or the files of the ``only`` provider."""
+        """The whole layer, or the files of the ``only`` provider. Those of the company
+        that had a ticker before are not in it (``tenure``)."""
         inventory = cls()
+        since = {symbol.replace("/", "_"): at for symbol, at in tenures(data_dir).items()}
         root = Path(data_dir) / "raw"
         if not root.is_dir():
             return inventory
@@ -254,10 +262,11 @@ class RawInventory:
                 with os.scandir(provider_entry.path) as symbols:
                     for symbol_entry in symbols:
                         if symbol_entry.is_dir() and symbol_entry.name.startswith("symbol="):
-                            inventory._scan_symbol(provider, symbol_entry)
+                            symbol = symbol_entry.name.split("=", 1)[1]
+                            inventory._scan_symbol(provider, symbol_entry, since.get(symbol, 0.0))
         return inventory
 
-    def _scan_symbol(self, provider: str, symbol_entry: os.DirEntry) -> None:
+    def _scan_symbol(self, provider: str, symbol_entry: os.DirEntry, since: float) -> None:
         newest: dict[tuple[str, str], tuple[float, Path]] = {}
         with os.scandir(symbol_entry.path) as files:
             entries = [(file.name, file.path) for file in files]
@@ -267,6 +276,8 @@ class RawInventory:
                 continue  # the partial of a crashed write, a file of the user's
             statement_type, freq, stamp = name.removesuffix(".parquet").split("-")
             seconds = int(stamp) / 1000.0
+            if seconds < since:
+                continue
             key = (statement_type, freq)
             if key not in newest or seconds >= newest[key][0]:
                 newest[key] = (seconds, Path(path))

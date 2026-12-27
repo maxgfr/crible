@@ -61,7 +61,7 @@ from crible.compute.ttm import TTM_COLUMNS, TTM_RATIOS, select_ttm, ttm_ratios
 from crible.compute.ratios import RATIO_DENYLIST, compute_ratios, price_dependent_ratio_columns
 from crible.compute.scores import all_scores
 from crible.ingest.raw import RawInventory, iter_raw_files
-from crible.providers.audited import merge_audited
+from crible.providers.audited import merge_audited, of_one_company
 from crible.providers.edgar import as_read_now
 from crible.providers.fx import (
     HOME_CURRENCIES,
@@ -72,6 +72,7 @@ from crible.providers.fx import (
     price_factor,
     quote_currency,
 )
+from crible.tenure import ISSUERS_NAME, of_the_company, tenures
 
 log = logging.getLogger("crible.compute.snapshot")
 
@@ -497,14 +498,14 @@ def split_ratio(text) -> float | None:
 
 
 def _load_splits(data_dir: Path | str) -> dict[str, list[tuple[str, float]]]:
-    """symbol → [(date, ratio)] from the dump's split events ("25:1")."""
+    """symbol → [(date, ratio)] from the dump's split events ("25:1"). Those of the
+    company that had the ticker before divided other shares."""
     path = Path(data_dir) / "events" / "defeatbeta-splits.parquet"
     if not path.exists():
         return {}
     out: dict[str, list[tuple[str, float]]] = {}
-    for symbol, day, text in pd.read_parquet(path, columns=["symbol", "date", "split_factor"]).itertuples(
-        index=False
-    ):
+    events = pd.read_parquet(path, columns=["symbol", "date", "split_factor"])
+    for symbol, day, text in events[of_the_company(events, data_dir)].itertuples(index=False):
         ratio = split_ratio(text)
         if ratio is not None:
             out.setdefault(str(symbol), []).append((str(day)[:10], ratio))
@@ -1250,21 +1251,6 @@ def compute_lock(data_dir: Path | str):
             fcntl.flock(handle, fcntl.LOCK_UN)
 
 
-# when a source was last asked about a listing (issuers.parquet): never about the
-# issuer it has now, whose ticker was another company's
-NEVER_CHECKED = 0.0
-
-
-def pending_issuers(data_dir: Path | str) -> set[str] | None:
-    """The listings whose audited files are still those of the company that had the
-    ticker before; None when nothing says."""
-    try:
-        issuers = pd.read_parquet(Path(data_dir) / "issuers.parquet", columns=["symbol", "checked_at"])
-    except (OSError, ValueError, KeyError):
-        return None
-    return set(issuers.loc[issuers["checked_at"] == NEVER_CHECKED, "symbol"])
-
-
 def build_symbol_rows(
     data_dir: Path | str,
     symbols: list[str],
@@ -1298,7 +1284,7 @@ def build_symbol_rows(
     derivatives = derivative_listings(_universe_symbols(data_dir) | set(symbols) | (census or set()))
     typed_preferred = _census_preferred(data_dir)
     receipts = load_receipts(data_dir)
-    pending = pending_issuers(data_dir) or set()
+    since = tenures(data_dir)
     # ONE scan of the raw layer for the whole build (it used to be 8 globs
     # per symbol — the dominant cost at 20k symbols)
     inventory = inventory if inventory is not None else RawInventory.scan(data_dir)
@@ -1309,6 +1295,8 @@ def build_symbol_rows(
         # a country whose scan failed is missing from the census: what the rows
         # were built with still holds
         was = (reference or {}).get(symbol) or {}
+        if was.get("issuer_since") != since.get(symbol):
+            was = {}  # of another company
         preferred = is_preferred(symbol) or bool(typed_preferred.get(symbol, was.get("preferred")))
         per_company, receipt_close = receipts.of(symbol, was)
         counted = share_census.of(symbol, was)
@@ -1324,7 +1312,7 @@ def build_symbol_rows(
             share_census=counted,
             class_ratio=share_census.class_ratios.get(symbol),
             splits_until=splits_until,
-            pending_issuer=symbol in pending,
+            issuer_since=since.get(symbol),
         )
         if reference is not None:
             reference[symbol] = record
@@ -1342,13 +1330,17 @@ def build_symbol_rows(
                 scraped_provider = "defeatbeta"
         # the audited layer, per region (a listing realistically has one)
         per_provider = {
-            audited_provider: {}
-            if symbol in pending
-            else latest_raw_frames(data_dir, symbol, provider=audited_provider, inventory=inventory)
+            audited_provider: latest_raw_frames(
+                data_dir, symbol, provider=audited_provider, inventory=inventory
+            )
             for audited_provider in AUDITED_PRECEDENCE
         }
         for of_sec in ("edgar", "edgar-fsds"):
             per_provider[of_sec] = as_read_now(per_provider[of_sec])
+        if of_one_company(per_provider["edgar"], per_provider["edgar-fsds"]) is False:
+            # a ticker that changed hands before anybody wrote it down
+            log.warning("snapshot %s: the history of another company is not merged", symbol)
+            per_provider["edgar-fsds"] = {}
         per_provider = as_meant(_without_segment_totals(per_provider), scraped, splits.get(symbol))
         per_provider = _of_one_currency(per_provider)
         audited = merge_audited(*per_provider.values())
@@ -1459,7 +1451,7 @@ REFERENCE_COLUMNS = [
     # the currency its multiples say the statements are in, instead of the declared
     "misread",
     "unpriced",
-    "pending_issuer",
+    "issuer_since",
 ]
 # absent from the bases written before they existed: read as « not preferred »,
 # « its own currency », « no receipt » and « no American price », so that only the
@@ -1478,7 +1470,7 @@ OPTIONAL_REFERENCE_COLUMNS = {
     "priced_count",
     "misread",
     "unpriced",
-    "pending_issuer",
+    "issuer_since",
 }
 # rates move every day: a row is rebuilt once the price factor it was built
 # with is this far from today's (rebuilding every cross-currency row nightly
@@ -1503,7 +1495,7 @@ def _reference_record(
     share_census: tuple[float, float] | None,
     class_ratio: float | None,
     splits_until: str | None,
-    pending_issuer: bool,
+    issuer_since: float | None,
 ) -> dict:
     """The reference inputs of one symbol; the currencies actually used and
     the resulting price factor are filled in once its frames are read."""
@@ -1527,7 +1519,7 @@ def _reference_record(
         "class_ratio": class_ratio,
         "splits_until": splits_until,
         "priced_count": None,
-        "pending_issuer": pending_issuer,
+        "issuer_since": issuer_since,
     }
 
 
@@ -1598,7 +1590,8 @@ def _stale_reference(
     share_census = load_share_census(data_dir, rates)
     at_home, quoted_at_home = home_closes(data_dir), _quoted_at_home(data_dir)
     countries, names = _issuers(data_dir, "country"), _issuers(data_dir, "name")
-    pending = pending_issuers(data_dir)
+    issuers_present = (data_dir / ISSUERS_NAME).exists()
+    since = tenures(data_dir)
     stale: set[str] = set()
     for symbol in symbols:
         was = stored.get(symbol)
@@ -1610,7 +1603,7 @@ def _stale_reference(
         if (
             (listing and was["listing_currency"] != listing.get(symbol))
             or (statements_present and was["statement_currency"] != statements.get(symbol))
-            or (pending is not None and bool(was.get("pending_issuer")) != (symbol in pending))
+            or (issuers_present and was.get("issuer_since") != since.get(symbol))
             or (splits_present and was["splits"] != _splits_key(splits.get(symbol)))
             or (
                 symbol in typed_preferred
@@ -1764,7 +1757,10 @@ BASE_REFERENCE_NAME = "base-reference.parquet"
 #     the currency and the unit they are in, no year without figures, the
 #     operating income as filed, ratios of the figures of their row and none
 #     over zero or less, no price on a line that is no share of its company
-ENGINE_SCHEMA_VERSION = 28
+# 29: values only — the reported earnings per share against the income they are of, the
+#     dividends of the common stock over its income, nothing of the company that had
+#     the ticker before
+ENGINE_SCHEMA_VERSION = 29
 
 
 def publish_incremental(
