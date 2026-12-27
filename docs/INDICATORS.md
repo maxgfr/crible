@@ -1112,12 +1112,15 @@ Dépend du cours : dernier exercice uniquement.
 (« All listings » shows the others); the CLI, the API and the MCP server take `listings = main`
 and keep every listing without it. A query that names `symbol`, `isin`, `exchange`,
 `main_listing` or `primary_listing` is run over all of them by the screener, the search box finds
-every ticker, and a link or a saved screen from before the switch keeps every listing.
+every ticker, and a link (with a query or only a sort) or a saved screen from before the switch
+keeps every listing.
 
 **Which listings are one company.** Those with the same figures for the same year, to the unit:
-net income with total assets or with revenue, or total assets alone under one ISIN or one name. At
-least half of the listings on each side have to agree, so that one line with the figures of two
-companies does not chain them. A listing without a filing follows its ISIN. Share classes
+net income with total assets or with revenue, or total assets alone under one ISIN or one name.
+The newest years are compared first, and more than half of the listings on each side have to agree,
+so that one line with the figures of two companies does not chain them. Listings that share neither
+an ISIN nor a name stay apart when their total assets differ in the newest year both have
+(Heineken and Heineken Holding). In doubt a company is shown twice, never hidden. A listing without a filing follows its ISIN. Share classes
 (`GOOG`, `GOOGL`), preferred shares and receipts are therefore one company with the ordinary share.
 
 **Which one is the main.** In this order:

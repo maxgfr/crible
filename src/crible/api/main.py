@@ -63,15 +63,17 @@ def create_app() -> FastAPI:
     def screen(request: ScreenRequest):
         started = time.perf_counter()
         try:
+            main = main_only(request.listings)
             rows, total = runtime().screen(
                 request.query,
                 sort=request.sort,
                 limit=request.page_size,
                 offset=(request.page - 1) * request.page_size,
-                main_only=main_only(request.listings),
+                main_only=main,
             )
         except SnapshotMissingError as exc:
-            return {"rows": [], "total": 0, "page": request.page, "tookMs": 0, "hint": str(exc)}
+            empty = {"rows": [], "total": 0, "page": request.page, "tookMs": 0, "hint": str(exc)}
+            return {**empty, "listings": request.listings}
         took = round((time.perf_counter() - started) * 1000, 2)
         # pandas already writes the rows as JSON (NaN/±inf → null): send those
         # bytes as they are. Parsing them back into Python objects only for
@@ -79,7 +81,9 @@ def create_app() -> FastAPI:
         # itself on a full page (1000 rows × ~200 columns).
         payload = (
             f'{{"rows":{rows.to_json(orient="records")},"total":{json.dumps(total)},'
-            f'"page":{json.dumps(request.page)},"tookMs":{json.dumps(took)}}}'
+            f'"page":{json.dumps(request.page)},"tookMs":{json.dumps(took)},'
+            # what was applied, not what was asked: see main_only
+            f'"listings":"{"main" if main else "all"}"}}'
         )
         return Response(content=payload, media_type="application/json")
 

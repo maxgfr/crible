@@ -11,9 +11,11 @@ import { namesListings } from "../dsl/fields";
 
 const calls: { query: string; listings?: string }[] = [];
 let exported = "";
+let broken = false;
 
 function mockApi({ hasMain = true, mainRows = 1 } = {}) {
   calls.length = 0;
+  broken = false;
   const json = (body: unknown) => ({ ok: true, status: 200, json: async () => body });
   vi.stubGlobal(
     "fetch",
@@ -21,9 +23,11 @@ function mockApi({ hasMain = true, mainRows = 1 } = {}) {
       if (url === "/api/screen") {
         const { query, listings } = JSON.parse(String(init?.body));
         calls.push({ query, ...(listings ? { listings } : {}) });
+        if (broken) return { ok: false, status: 500, json: async () => ({}) };
+        const main = hasMain && listings === "main";
         const all = [{ symbol: "SHEL.L" }, { symbol: "SHEL" }, { symbol: "R6C0.F" }];
-        const rows = listings === "main" ? all.slice(0, mainRows) : all;
-        return json({ rows, total: rows.length, page: 1, tookMs: 1 });
+        const rows = main ? all.slice(0, mainRows) : all;
+        return json({ rows, total: rows.length, page: 1, tookMs: 1, listings: main ? "main" : "all" });
       }
       if (url.startsWith("/api/screen.csv")) {
         exported = url;
@@ -107,6 +111,45 @@ describe("the All listings switch", () => {
     expect(rtl.queryByRole("checkbox", { name: "All listings" })).not.toBeInTheDocument();
   });
 
+  it("makes a link that keeps its meaning when the dataset learns them", async () => {
+    mockApi({ hasMain: false });
+    open("#/?q=piotroski_f+%3E%3D+7&listings=main");
+    await waitFor(() => expect(rtl.getByText("R6C0.F")).toBeInTheDocument());
+    // these rows are every listing: so says the link, and the one of a row
+    await waitFor(() => expect(window.location.hash).not.toContain("listings"));
+    expect(rtl.getByRole("link", { name: /R6C0\.F/ }).getAttribute("href")).not.toContain("listings");
+    expect(calls).toHaveLength(1);
+  });
+
+  it("stays on what is shown when the other set could not be read", async () => {
+    mockApi();
+    vi.stubGlobal("URL", Object.assign(URL, { createObjectURL: () => "blob:x", revokeObjectURL: () => {} }));
+    open("#/");
+    const box = await allListings();
+    await waitFor(() => expect(rtl.getByText("SHEL.L")).toBeInTheDocument());
+    broken = true;
+    fireEvent.click(box);
+    await waitFor(() => expect(calls).toHaveLength(2));
+    await waitFor(() => expect(rtl.getByText(/500/)).toBeInTheDocument());
+    expect(box).not.toBeChecked();
+    expect(window.location.hash).toContain("listings=main");
+    fireEvent.click(rtl.getByRole("button", { name: /Export all results/ }));
+    await waitFor(() => expect(exported).toContain("listings=main"));
+    // and the next screen is over what the switch says
+    broken = false;
+    fireEvent.click(rtl.getByRole("button", { name: "Screen" }));
+    await waitFor(() => expect(last()).toEqual({ query: "", listings: "main" }));
+  });
+
+  it("comes back after a query that names a listing", async () => {
+    mockApi();
+    open("#/?q=symbol+%3D+%27R6C0.F%27&listings=main");
+    expect(await allListings()).toBeChecked();
+    fireEvent.click(rtl.getByRole("button", { name: /^Preset/ }));
+    fireEvent.click(await rtl.findByText("Strong"));
+    await waitFor(() => expect(last()).toEqual({ query: "piotroski_f >= 7", listings: "main" }));
+  });
+
   it("is offered when the main listings alone match nothing", async () => {
     mockApi({ mainRows: 0 });
     open("#/?q=piotroski_f+%3E%3D+7&listings=main");
@@ -171,7 +214,8 @@ describe("static client", () => {
 
   it("filters the rows, the count and the funnel, whatever the query", async () => {
     const { sql, client: c } = client(["symbol", "roe", "main_listing"]);
-    await c.screen("roe > 1 OR roe < 0", null, 2, 10, undefined, true);
+    const answer = await c.screen("roe > 1 OR roe < 0", null, 2, 10, undefined, true);
+    expect(answer.listings).toBe("main");
     const screens = sql.filter((s) => s.includes("FROM snapshot_latest"));
     expect(screens).toHaveLength(2); // the page, then the count past the last one
     for (const text of screens) expect(text).toMatch(/WHERE \(.* OR .*\) AND main_listing/);
@@ -183,7 +227,8 @@ describe("static client", () => {
 
   it("runs over every listing of a dataset without the column", async () => {
     const { sql, client: c } = client(["symbol", "roe"]);
-    await c.screen("roe > 1", null, 1, 10, undefined, true);
+    const answer = await c.screen("roe > 1", null, 1, 10, undefined, true);
+    expect(answer.listings).toBe("all");
     expect(sql.join("\n")).not.toContain("main_listing");
   });
 });

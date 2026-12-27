@@ -81,7 +81,7 @@ def test_fr006_screen_payload_is_plain_json_missing_is_null_text_intact(tmp_path
     assert response.headers["content-type"].startswith("application/json")
     assert "NaN" not in response.text and "Infinity" not in response.text
     body = response.json()
-    assert set(body) == {"rows", "total", "page", "tookMs"}
+    assert set(body) == {"rows", "total", "page", "tookMs", "listings"}
     assert body["total"] == 2 and body["page"] == 1 and isinstance(body["tookMs"], float | int)
     assert body["rows"] == [
         {

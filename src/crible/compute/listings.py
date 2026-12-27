@@ -25,23 +25,27 @@ NAMED = ("isin", "name")
 
 
 class _Groups:
-    """Union-find over symbols."""
+    """Symbols, in groups named by one of theirs."""
 
     def __init__(self) -> None:
-        self._parent: dict[str, str] = {}
+        self._group: dict[str, str] = {}
+        self._members: dict[str, list[str]] = {}
 
     def of(self, symbol: str) -> str:
-        root = symbol
-        while (above := self._parent.get(root, root)) != root:
-            root = above
-        while (above := self._parent.get(symbol, symbol)) != root:
-            self._parent[symbol], symbol = root, above
-        return root
+        return self._group.get(symbol, symbol)
+
+    def members(self, group: str) -> list[str]:
+        return self._members.get(group, [group])
 
     def join(self, symbols: list[str]) -> None:
-        root = self.of(symbols[0])
-        for symbol in symbols[1:]:
-            self._parent[self.of(symbol)] = root
+        """The groups of ``symbols``, in one: the largest."""
+        if len(symbols) < 2:
+            return
+        found = sorted({self.of(symbol) for symbol in symbols}, key=lambda g: (-len(self.members(g)), g))
+        for group in found[1:]:
+            moved = self._members.pop(group, [group])
+            self._members.setdefault(found[0], [found[0]]).extend(moved)
+            self._group.update(dict.fromkeys(moved, found[0]))
 
 
 def companies(rows: pd.DataFrame, listings: pd.DataFrame) -> pd.Series:
@@ -64,12 +68,7 @@ def companies(rows: pd.DataFrame, listings: pd.DataFrame) -> pd.Series:
         isin=rows["symbol"].map(isin),
         name=rows["name"] if "name" in rows else None,
     )
-    latest = filed.sort_values("year").drop_duplicates("symbol", keep="last")
-    # what a line files now says more than what it held years ago
-    for key in FILED:
-        _join_agreeing(groups, latest, ["year", *key])
-    for key in (*FILED, *((named, "total_assets") for named in NAMED)):
-        _join_agreeing(groups, filed, ["year", *key])
+    _join_agreeing(groups, filed)
 
     comparable = pd.concat([filed.dropna(subset=list(pair))["symbol"] for pair in FILED])
     grouped = pd.DataFrame({"isin": isin.dropna()})
@@ -81,21 +80,61 @@ def companies(rows: pd.DataFrame, listings: pd.DataFrame) -> pd.Series:
     return pd.Series({symbol: groups.of(symbol) for symbol in listings.index}, dtype=object)
 
 
-def _join_agreeing(groups: _Groups, filed: pd.DataFrame, key: list[str]) -> None:
-    """Join the groups that have a row of the same ``key``, when at least half
-    of the listings of each do (of those that have the figures at all). A line can
+def _join_agreeing(groups: _Groups, filed: pd.DataFrame) -> None:
+    """Join the groups that have a row of the same figures, when more than half
+    of the listings of each do (of those that have such figures at all). A line can
     carry one company's years and another's (BTL.SG: Baxter until 2025, BT after):
-    alone, it must not hide one of them behind the other."""
-    known = filed.dropna(subset=key)
-    if known.empty:
-        return
-    known = known.assign(group=known["symbol"].map(groups.of))
-    lines = known.groupby("group")["symbol"].nunique()
-    agreeing = known.groupby(["group", *key])["symbol"].nunique().rename("agreeing").reset_index()
-    agreeing = agreeing[agreeing["agreeing"] * 2 >= agreeing["group"].map(lines)]
-    agreeing = agreeing[agreeing.duplicated(key, keep=False)]
-    for _, same in agreeing.groupby(key, sort=False)["group"]:
-        groups.join(same.tolist())
+    it must not hide one of them behind the other.
+
+    One match at a time, against the groups as they are by then, and the newest
+    year first: what a line files now says more than what it held years ago. No
+    majority, no join. Nor under other names and ISINs when the total assets
+    differ in the newest year both have (Heineken and its holding company, once
+    equal). A company shown twice is better than one hidden."""
+    named: dict[str, set] = {}
+    for column in NAMED:
+        for symbol, value in filed.dropna(subset=[column])[["symbol", column]].itertuples(index=False):
+            named.setdefault(symbol, set()).add((column, value))
+    assets: dict[str, dict[str, set]] = {}
+    for symbol, year, total in filed.dropna(subset=["total_assets"])[
+        ["symbol", "year", "total_assets"]
+    ].itertuples(index=False):
+        assets.setdefault(symbol, {}).setdefault(year, set()).add(total)
+
+    def contradict(one: str, other: str) -> bool:
+        held: list[dict[str, set]] = [{}, {}]
+        labels: list[set] = [set(), set()]
+        for years, label, group in zip(held, labels, (one, other), strict=True):
+            for symbol in groups.members(group):
+                label.update(named.get(symbol, ()))
+                for year, totals in assets.get(symbol, {}).items():
+                    years.setdefault(year, set()).update(totals)
+        if labels[0] & labels[1]:
+            return False
+        common = held[0].keys() & held[1].keys()
+        return bool(common) and held[0][max(common)].isdisjoint(held[1][max(common)])
+
+    matches = []
+    # which figures have to agree, and what else two of the listings share
+    links = [*((pair, ()) for pair in FILED), *((("total_assets",), (named,)) for named in NAMED)]
+    known = [set(filed.dropna(subset=list(figures))["symbol"]) for figures, _ in links]
+    for rank, (figures, shared) in enumerate(links):
+        same = filed.dropna(subset=["year", *figures])
+        same = same[same.duplicated(["year", *figures], keep=False)]
+        for (year, *_), lines in same.groupby(["year", *figures]):
+            agreeing = set(lines["symbol"])
+            linked = (
+                [set(line) for _, line in lines.groupby(list(shared))["symbol"]] if shared else [agreeing]
+            )
+            matches += [(year, -rank, symbols, agreeing) for symbols in linked if len(symbols) > 1]
+    for _, rank, symbols, agreeing in sorted(matches, key=lambda match: match[:2], reverse=True):
+        found = {groups.of(symbol) for symbol in symbols}
+        if len(found) < 2:
+            continue
+        members = {group: known[-rank].intersection(groups.members(group)) for group in found}
+        sure = [group for group in found if 2 * len(members[group] & agreeing) > len(members[group])]
+        sure.sort(key=lambda group: (-len(members[group]), group))
+        groups.join(sure[:1] + [group for group in sure[1:] if not contradict(sure[0], group)])
 
 
 def _flag(listings: pd.DataFrame, column: str) -> pd.Series:

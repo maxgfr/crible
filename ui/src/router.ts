@@ -13,8 +13,9 @@ export interface Route {
   company: string | null;
   q: string | null;
   sort: string | null;
-  /** only the main listing of each company. Off when a link carries a query
-   *  and does not say it: that link was made when a screen had every listing */
+  /** only the main listing of each company. Off when a link carries a screen
+   *  (a query, a sort) and does not say it: that link was made when a screen
+   *  had every listing */
   mainOnly: boolean;
 }
 
@@ -36,7 +37,7 @@ export function parseHash(hash: string): Route {
   const params = new URLSearchParams(search);
   const q = params.get("q");
   const sort = params.get("sort");
-  const mainOnly = q === null || params.get("listings") === "main";
+  const mainOnly = (q === null && sort === null) || params.get("listings") === "main";
   // /providers merged into /status — old permalinks keep landing somewhere
   if (path === "/status" || path === "/providers") return { view: "status", company: null, q, sort, mainOnly };
   const company = path.match(/^\/company\/(.+)$/);
@@ -51,7 +52,7 @@ export function hashFor(route: Route): string {
   // q="" is meaningful (blank query = the full snapshot), so only null skips
   if (route.q !== null) params.set("q", route.q);
   if (route.sort) params.set("sort", route.sort);
-  if (route.q !== null && route.mainOnly) params.set("listings", "main");
+  if (route.mainOnly && (route.q !== null || route.sort)) params.set("listings", "main");
   // toString(), not .size — URLSearchParams.size is missing before Safari 17
   const query = params.toString();
   const search = query ? `?${query}` : "";

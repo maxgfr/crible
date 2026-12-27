@@ -192,7 +192,7 @@ export function createStaticClient(options: StaticClientOptions = {}): DataClien
     offset: number,
     columns?: string[],
     mainOnly?: boolean,
-  ): Promise<{ rows: Record<string, unknown>[]; total: number }> => {
+  ): Promise<{ rows: Record<string, unknown>[]; total: number; listings: "main" | "all" }> => {
     const fields = await whitelist();
     const types = await fieldTypes();
     try {
@@ -227,7 +227,7 @@ export function createStaticClient(options: StaticClientOptions = {}): DataClien
         const { [TOTAL_COLUMN]: _total, ...rest } = row;
         return normalizeRow(rest);
       });
-      return { rows: clean, total };
+      return { rows: clean, total, listings: main ? "main" : "all" };
     } catch (err) {
       throw asApiError(err);
     }
@@ -299,15 +299,16 @@ export function createStaticClient(options: StaticClientOptions = {}): DataClien
 
     async screen(query, sort, page, pageSize, columns, mainOnly): Promise<ScreenResponse> {
       if (!(await published())) {
-        return { rows: [], total: 0, page, tookMs: 0, hint: NOT_PUBLISHED_HINT };
+        const listings = mainOnly ? "main" : "all";
+        return { rows: [], total: 0, page, tookMs: 0, hint: NOT_PUBLISHED_HINT, listings };
       }
       const started = performance.now();
       const limit = Math.min(pageSize, MAX_LIMIT);
-      const { rows, total } = await engine.attempt(() =>
+      const { rows, total, listings } = await engine.attempt(() =>
         runScreen(query, sort, limit, (page - 1) * pageSize, columns, mainOnly),
       );
       const tookMs = Math.round((performance.now() - started) * 100) / 100;
-      return { rows, total, page, tookMs };
+      return { rows, total, page, tookMs, listings };
     },
 
     async funnel(clauses, mainOnly): Promise<FunnelCount[]> {

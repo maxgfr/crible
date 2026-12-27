@@ -76,6 +76,9 @@ describe("hashFor", () => {
     // a link made before the switch existed: every listing, as when it was made
     expect(parseHash("#/?q=roe+%3E+1&sort=-roe").mainOnly).toBe(false);
     expect(parseHash("#/?q=").mainOnly).toBe(false);
+    expect(parseHash("#/?sort=symbol").mainOnly).toBe(false);
+    const sorted = { view: "screener" as const, company: null, q: null, sort: "symbol", mainOnly: true };
+    expect(parseHash(hashFor(sorted))).toEqual(sorted);
     // the front page, and a company opened on its own
     expect(parseHash("#/").mainOnly).toBe(true);
     expect(parseHash("#/company/AIR.PA").mainOnly).toBe(true);

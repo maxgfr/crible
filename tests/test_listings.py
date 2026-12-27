@@ -79,6 +79,47 @@ def test_a_line_with_the_years_of_two_companies_does_not_chain_them(tmp_path) ->
     assert _mains(tmp_path, *old, *bt, *mixed) == ["BAX", "BT-A.L"]
 
 
+def test_the_mixed_line_does_not_chain_them_by_its_older_years_either(tmp_path) -> None:
+    """The same line with a year of its own on top: alone at first, it agreed
+    with both companies at once."""
+    baxter = {"net_income": 7.0, "total_assets": 70.0, "revenue": 5.0, "period": "2024-12-31"}
+    old = [{"symbol": s, "name": "Baxter", "country": "US", **baxter} for s in ("BAX", "BTL.F", "BTL.MU")]
+    bt = [{"symbol": s, "country": "GB"} for s in ("BT-A.L", "BTQ.F", "BTQ.MU")]
+    own = {"net_income": 8.0, "total_assets": 90.0, "revenue": 6.0, "period": "2026-12-31"}
+    mixed = [{"symbol": "BTL.SG", **baxter}, {"symbol": "BTL.SG"}, {"symbol": "BTL.SG", **own}]
+    assert _mains(tmp_path, *old, *bt, *mixed) == ["BAX", "BT-A.L"]
+    assert _mains(tmp_path, *mixed, *bt, *old) == ["BAX", "BT-A.L"]
+    # one line against one is no majority: BT is shown even if it is twice
+    assert "BT-A.L" in _mains(tmp_path, *old, bt[0], *mixed)
+
+
+def test_the_lines_of_one_company_under_two_names_stay_together(tmp_path) -> None:
+    """Shell's OTC line has the profit before minority interests, and shares
+    its ISIN with one line out of two: all have the same total assets."""
+    before = {"net_income": 11.0, "isin": "GB0000000001"}
+    assert _mains(
+        tmp_path,
+        {"symbol": "SHEL.L", "country": "GB"},
+        {"symbol": "SHEL", "country": "GB", "name": "Shell"},
+        {"symbol": "RYDAF", "country": "GB", "name": "Shell", **before},
+        {"symbol": "RYD.F", "country": "GB", "name": "Royal Dutch", **before},
+    ) == ["SHEL.L"]
+
+
+def test_a_holding_that_once_filed_the_same_figures_is_shown(tmp_path) -> None:
+    """Heineken Holding files what Heineken files, but for a year or two."""
+    names = {"HEIA.AS": "Heineken", "HNK1.F": "Heineken", "HEIO.AS": "Holding", "4H5.F": "Holding"}
+    now = {"Heineken": {}, "Holding": {"net_income": 5.0, "total_assets": 99.0}}
+    lines = [
+        {"symbol": s, "name": name, "country": "NL", **figures}
+        for s, name in names.items()
+        for figures in ({"period": "2022-12-31"}, now[name])
+    ]
+    assert _mains(tmp_path, *lines) == ["HEIA.AS", "HEIO.AS"]
+    # a restated balance sheet is no other company
+    assert _mains(tmp_path, *[{**line, "name": "Heineken"} for line in lines]) == ["HEIA.AS"]
+
+
 def test_figures_that_say_nothing_do_not_make_a_company(tmp_path) -> None:
     shell = {"net_income": 0.0, "total_assets": 0.0, "revenue": 0.0, "market_cap": None}
     lines = [{"symbol": s, "name": s, **shell} for s in ("A.PA", "B.PA")]
@@ -179,6 +220,7 @@ def test_every_reader_has_all_listings_unless_asked(screened) -> None:
 
     assert (api(), api(listings="all"), api(listings="main")) == (3, 3, 1)
     assert (csv(), csv(listings="main")) == (3, 1)
+    assert client.post("/api/screen", json={"query": query, "listings": "main"}).json()["listings"] == "main"
     assert client.post("/api/screen", json={"query": query, "listings": "x"}).status_code == 422
     assert _cli(query)["total"] == 3
     assert [r["symbol"] for r in _cli(query, "--listings", "main")["rows"]] == ["ACME.PA"]
@@ -195,7 +237,9 @@ def test_a_dataset_without_the_column(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv("CRIBLE_DATA_DIR", str(tmp_path))
     publish_snapshot(_rows({"symbol": "ACME.PA"}, {"symbol": "ACM.F"}), tmp_path)
     client = TestClient(create_app())
-    assert client.post("/api/screen", json={"query": "", "listings": "main"}).json()["total"] == 2
+    answer = client.post("/api/screen", json={"query": "", "listings": "main"}).json()
+    # the interface makes its link from what was really applied
+    assert (answer["total"], answer["listings"]) == (2, "all")
     result = CliRunner().invoke(app, ["screen", "--listings", "main"])
     assert result.exit_code == 1 and "main one" in result.output
     assert CliRunner().invoke(app, ["screen", "--listings", "home"]).exit_code == 1

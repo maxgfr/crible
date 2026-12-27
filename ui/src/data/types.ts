@@ -8,6 +8,9 @@ export interface ScreenResponse {
   page: number;
   tookMs: number;
   hint?: string;
+  /** the listings these rows were really taken from: all of them on a dataset
+   *  that does not know the main ones, whatever was asked */
+  listings?: "main" | "all";
 }
 
 export interface DslErrorDetail {
