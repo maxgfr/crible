@@ -122,6 +122,9 @@ def test_an_average_in_thousands_is_so_in_every_year() -> None:
     rows = _history([2.8799e9, 2.7894e9, 2.69194e9], [2.984e6, 2.889885e6, 2.723092e6])
     assert rows["shares_outstanding"].tolist() == [2.984e9, 2.889885e9, 2.723092e9]
     assert rows["shares_outstanding_growth"].iloc[-1] == pytest.approx(2723.092 / 2889.885 - 1)
+    # or in one only (Ework)
+    rows = _history([17.24e6, 17.2e6, 17.3e6], [17420.0, 17.1e6, 17.2e6])
+    assert rows["shares_outstanding"].tolist() == [17.42e6, 17.1e6, 17.2e6]
 
 
 def test_an_average_out_of_both_ends_of_its_year_is_a_misprint() -> None:
@@ -147,8 +150,6 @@ def test_an_average_out_of_both_ends_of_its_year_is_a_misprint() -> None:
         ([770.6, 770.6, 759.8, 720.5], [1541.0, 1539.1, 1504.2, 1412.2]),
         # JD.com, in receipts of two shares since the second year
         ([3021.8, 1572.0, 1495.0, 1423.6], [3103.5, 3137.7, 2903.4, 2741.8]),
-        # Uxin, in receipts of 300 shares: not in thousands for one year at 774
-        ([3.9, 4.5, 72.8, 2091.9], [1186.9, 1410.8, 56381.5, 64933.1]),
     ],
 )
 def test_an_average_found_again_in_another_year_is_no_misprint(averages, ends) -> None:

@@ -157,9 +157,10 @@ def sound_averages(canonical: pd.DataFrame, filed: list[bool]) -> pd.Series:
     (``_misprinted``). ``filed``: the years whose average is in a filing, which
     are left alone."""
     average, end = (canonical[field] for field in SHARE_FIELDS)
-    if THOUSANDS / math.exp(NEAR) <= (end / average).median() <= THOUSANDS * math.exp(NEAR):
+    in_thousands = (end / average).between(THOUSANDS / math.exp(NEAR), THOUSANDS * math.exp(NEAR))
+    if in_thousands.any():
         reach = THOUSANDS**0.5
-        alike = (average / average[end.notna()].median()).between(1 / reach, reach)
+        alike = (average / average[in_thousands].median()).between(1 / reach, reach)
         average = average.mask(alike, average * THOUSANDS)
     return average.mask(_misprinted(average, end) & ~np.array(filed))
 
