@@ -21,7 +21,10 @@ FIELD_CANDIDATES: dict[str, list[str]] = {
     "revenue": ["TotalRevenue", "OperatingRevenue", "Total Revenue"],
     "cost_of_goods_sold": ["CostOfRevenue", "ReconciledCostOfRevenue"],
     "gross_profit": ["GrossProfit"],
-    "operating_income": ["OperatingIncome", "TotalOperatingIncomeAsReported"],
+    # as filed: Yahoo's own OperatingIncome leaves impairments and other charges
+    # out (Plug Power's margin was -207 % in New York, from the filing, and -96 %
+    # in Mexico). Where the two differ the filings agree with this one, 8 in 9
+    "operating_income": ["TotalOperatingIncomeAsReported", "OperatingIncome"],
     "operating_expenses": ["OperatingExpense"],
     "sga_expenses": ["SellingGeneralAndAdministration", "SellingGeneralAndAdministrative"],
     "earnings_before_interest_and_taxes": ["EBIT"],
