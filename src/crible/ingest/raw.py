@@ -12,23 +12,41 @@ import hashlib
 import os
 import re
 from collections import defaultdict
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import pandas as pd
 
-from crible.dataset import RAW_NAME
+from crible.dataset import OPEN_PREFIX, RAW_NAME, _lock
 
 # statement types that carry fundamentals (prices-* are bars, meta-* markers)
 STATEMENT_TYPES = ("income", "balance", "cashflow")
 
-# ``.open-<stamp>`` stands next to the files of that stamp while they are being
-# put in place, and stays when the process is killed between two of them
-OPEN_PREFIX = ".open-"
-
 
 def _is_open(name: str, stamps: set[str]) -> bool:
     return bool(stamps) and name.removesuffix(".parquet").rsplit("-", 1)[1] in stamps
+
+
+@contextmanager
+def _locked(directory: Path, wait: bool) -> Iterator[bool]:
+    """Hold a symbol directory while a generation is put in place, or while
+    what a killed one left is cleaned: its mark alone does not tell the two
+    apart. False when somebody else holds it and it is not waited for. A
+    system without file locks has none, as before."""
+    try:
+        handle = _lock(directory, wait=wait)
+    except BlockingIOError:
+        yield False
+        return
+    except OSError:
+        handle = None
+    try:
+        yield True
+    finally:
+        if handle is not None:
+            os.close(handle)
 
 
 def iter_raw_files(directory: Path) -> list[Path]:
@@ -60,11 +78,15 @@ def prune_raw(data_dir: Path | str) -> int:
                 newest[key].unlink()
                 deleted += 1
             newest[key] = file
-        for marker in directory.glob(f"{OPEN_PREFIX}*"):  # a write that was killed
-            for file in directory.glob(f"*-{marker.name.removeprefix(OPEN_PREFIX)}.parquet"):
-                file.unlink()
-                deleted += 1
-            marker.unlink()
+        if any(directory.glob(f"{OPEN_PREFIX}*")):
+            with _locked(directory, wait=False) as ours:
+                # asked again under the lock: a mark still there is of a write
+                # that was killed
+                for marker in directory.glob(f"{OPEN_PREFIX}*") if ours else ():
+                    for file in directory.glob(f"*-{marker.name.removeprefix(OPEN_PREFIX)}.parquet"):
+                        file.unlink()
+                        deleted += 1
+                    marker.unlink()
     return deleted
 
 
@@ -108,6 +130,7 @@ def write_raw_generation(
     fetched_at: float,
     skip_identical: bool = False,
     compare_meta: tuple[str, ...] = (),
+    complete: bool = False,
 ) -> list[Path]:
     """Persist the frames of ONE fetch, keyed (statement_type, freq), as new
     immutable raw files; returns the file that holds each. All of them take
@@ -127,6 +150,10 @@ def write_raw_generation(
     frame that must participate in the identity check (e.g. the ESEF
     ``_history_depth``): a change in such a column re-stamps once even when
     the data is unchanged.
+
+    ``complete`` says that these frames are every statement the source has of
+    the listing: one it had before and has no longer goes, once they are in
+    place.
     """
 
     def strip(df: pd.DataFrame) -> pd.DataFrame:
@@ -139,7 +166,6 @@ def write_raw_generation(
     stamp = f"{int(fetched_at * 1000):015d}"
     paths: list[Path] = []
     staged: list[tuple[Path, Path]] = []
-    marker = directory / f"{OPEN_PREFIX}{stamp}"
     try:
         for (statement_type, freq), frame in frames.items():
             existing = newest_raw_file(directory, statement_type, freq) if skip_identical else None
@@ -159,8 +185,27 @@ def write_raw_generation(
             out["_fetched_at"] = fetched_at
             out.to_parquet(tmp, index=False)
             paths.append(final)
-        if len(staged) > 1:
-            marker.touch()
+        if len(staged) == 1:  # one rename is all or nothing by itself
+            staged[0][0].rename(staged[0][1])
+    except BaseException:
+        for tmp, _ in staged:
+            tmp.unlink(missing_ok=True)
+        raise
+    if len(staged) > 1:
+        with _locked(directory, wait=True):
+            _commit(staged, directory / f"{OPEN_PREFIX}{stamp}")
+    if complete:
+        for file in iter_raw_files(directory):
+            statement_type, freq, _ = file.stem.split("-")
+            if statement_type in STATEMENT_TYPES and (statement_type, freq) not in frames:
+                file.unlink(missing_ok=True)
+    return paths
+
+
+def _commit(staged: list[tuple[Path, Path]], marker: Path) -> None:
+    """Put the files of a generation in place: all of them, or none."""
+    try:
+        marker.touch()
         for tmp, final in staged:
             tmp.rename(final)
     except BaseException:
@@ -171,7 +216,6 @@ def write_raw_generation(
         marker.unlink(missing_ok=True)
         raise
     marker.unlink(missing_ok=True)
-    return paths
 
 
 @dataclass
