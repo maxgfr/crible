@@ -695,3 +695,46 @@ def test_a_cap_the_corrected_engine_computed_is_kept(tmp_path) -> None:
     _refresh_inputs(tmp_path, engine=27, cap_currency=True)
     caps = _caps_of_the_night(tmp_path)
     assert caps["VZ.SN"] > 0 and caps["TELDY"] > 0
+
+
+def test_top10k_stats_read_the_latest_figures_a_visitor_sees(tmp_path) -> None:
+    """A quarterly balance sheet alone counted as fundamentals, a price only
+    the crawl had as 0% fresh, and a full year of 2019 hid an empty 2025."""
+    from datetime import date, timedelta
+
+    from crible.ingest.raw import write_raw_statement
+    from crible.ingest.service import COMPLETENESS_COLUMNS, _top10k_stats
+
+    today, old = date.today().isoformat(), (date.today() - timedelta(days=40)).isoformat()
+    con = duckdb.connect()
+    con.execute(SCHEMA)
+    for symbol in ("FULL.PA", "FADED.DE", "QUARTER.MI"):
+        con.execute(
+            "INSERT INTO companies (symbol, region, crawl_priority, company_group,"
+            " cap_rank_global, primary_listing, top10k, cap_asof, cap_source)"
+            " VALUES (?, 'europe', 1, ?, 1, TRUE, TRUE, ?, 'tradingview')",
+            [symbol, symbol, today],
+        )
+        write_raw_statement(
+            tmp_path,
+            symbol=symbol,
+            provider="esef",
+            statement_type="balance",
+            freq="quarterly",
+            frame=pd.DataFrame({"period": ["2025-09-30"], "TotalAssets": [1.0]}),
+            fetched_at=1.0,
+        )
+    full, empty = dict.fromkeys(COMPLETENESS_COLUMNS, 1.0), dict.fromkeys(COMPLETENESS_COLUMNS, None)
+    rows = [
+        {"symbol": "FULL.PA", "period": "2025-12-31", "price_asof": today, **full},
+        {"symbol": "FULL.PA", "period": "2024-12-31", "price_asof": None, **full},
+        {"symbol": "FADED.DE", "period": "2025-12-31", "price_asof": old, **empty, "net_income": 1.0},
+        {"symbol": "FADED.DE", "period": "2019-12-31", "price_asof": None, **full},
+    ]
+    (tmp_path / "snapshot").mkdir(parents=True)
+    pd.DataFrame(rows).to_parquet(tmp_path / "snapshot" / "snapshot.parquet", index=False)
+
+    block = _top10k_stats(con, tmp_path)["coverage_top10k"]
+    assert block["fundamentals_covered"] == block["audited_covered"] == 2
+    assert block["priced"] == 2 and block["price_fresh_7d"] == 1
+    assert block["fundamentals_completeness_pct"] == round(100 * (1.0 + 0.1 + 0.0) / 3, 2)

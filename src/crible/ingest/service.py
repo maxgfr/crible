@@ -264,12 +264,32 @@ COMPLETENESS_COLUMNS = (
 )
 
 
+def _latest_rows(data_dir):
+    """The latest snapshot row of each symbol, with the columns the coverage
+    is counted on; None while there is no snapshot."""
+    from pathlib import Path
+
+    import pandas as pd
+    import pyarrow.parquet as pq
+
+    path = Path(data_dir) / "snapshot" / SNAPSHOT_NAME
+    if not path.exists():
+        return None
+    held = set(pq.ParquetFile(path).schema_arrow.names)
+    columns = [c for c in ("symbol", "period", "price_asof", *COMPLETENESS_COLUMNS) if c in held]
+    rows = pd.read_parquet(path, columns=columns)
+    if "period" in rows.columns:
+        rows = rows.sort_values("period", key=lambda period: period.astype(str), kind="stable")
+    return rows.drop_duplicates("symbol", keep="last").set_index("symbol")
+
+
 def _top10k_stats(con: duckdb.DuckDBPyConnection, data_dir, inventory=None) -> dict:
     """``coverage_top10k`` — group-level coverage of the top-10k slice (a
-    COMPANY counts as covered when any of its listings is served). Source-
-    agnostic by construction: fundamentals via statement_served_symbols
-    (yfinance, defeatbeta, EDGAR/ESEF/… alike), prices via the distillate +
-    crawled bars. Empty dict while the slice doesn't exist yet."""
+    COMPANY counts as covered when any of its listings is served), read where
+    a visitor reads it: the latest snapshot row of each listing, whatever its
+    source. Before the first snapshot, the raw layer (statement_served_symbols)
+    and the price distillate answer. Empty dict while the slice doesn't exist
+    yet."""
     from datetime import date, timedelta
     from pathlib import Path
 
@@ -304,13 +324,26 @@ def _top10k_stats(con: duckdb.DuckDBPyConnection, data_dir, inventory=None) -> d
     raw_priced = inventory.priced_symbols()
     dumped: set[str] = set()
     fresh: set[str] = set()
+    cutoff = (date.today() - timedelta(days=7)).isoformat()
     latest = Path(data_dir) / "prices-latest.parquet"
     if latest.exists():
         quotes = pd.read_parquet(latest, columns=["symbol", "close", "price_asof"])
         quotes = quotes[quotes["close"].notna()]
         dumped = set(quotes["symbol"])
-        cutoff = (date.today() - timedelta(days=7)).isoformat()
         fresh = set(quotes.loc[quotes["price_asof"].astype(str) >= cutoff, "symbol"])
+
+    rows = _latest_rows(data_dir)
+    if rows is not None:
+        # a raw file is no figure yet: a quarterly balance sheet alone gives
+        # the company no row, or an empty one
+        figures = [c for c in ("revenue", "net_income", "total_assets") if c in rows.columns]
+        if figures:
+            fundamentals = set(rows.index[rows[figures].notna().any(axis=1)])
+            audited &= fundamentals
+        if "price_asof" in rows.columns:  # the crawled bars are in no distillate
+            asof = rows["price_asof"].dropna().astype(str)
+            dumped |= set(asof.index)
+            fresh |= set(asof.index[asof >= cutoff])
 
     crawled = 0
     if "crawl_tasks" in tables:
@@ -342,16 +375,10 @@ def _top10k_stats(con: duckdb.DuckDBPyConnection, data_dir, inventory=None) -> d
     # completeness: average share of key columns filled, best listing per
     # group; a group with no snapshot row scores 0. Omitted (not 0) while no
     # snapshot exists — check-coverage keeps gating on the metrics above.
-    snap_path = Path(data_dir) / "snapshot" / "snapshot.parquet"
-    if snap_path.exists() and total:
-        import pyarrow.parquet as pq
-
-        schema_names = set(pq.ParquetFile(snap_path).schema_arrow.names)
-        available = [c for c in COMPLETENESS_COLUMNS if c in schema_names]
+    if rows is not None and total:
+        available = [c for c in COMPLETENESS_COLUMNS if c in rows.columns]
         if available:
-            snap = pd.read_parquet(snap_path, columns=["symbol", *available])
-            share = snap.set_index("symbol")[available].notna().mean(axis=1)
-            share = share.groupby(level=0).max()
+            share = rows[available].notna().mean(axis=1)
             best = (
                 members.assign(_share=members["symbol"].map(share).fillna(0.0))
                 .groupby("company_group")["_share"]
