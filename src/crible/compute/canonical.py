@@ -19,7 +19,7 @@ import pandas as pd
 FIELD_CANDIDATES: dict[str, list[str]] = {
     # income statement
     "revenue": ["TotalRevenue", "OperatingRevenue", "Total Revenue"],
-    "cost_of_goods_sold": ["CostOfRevenue", "ReconciledCostOfRevenue"],
+    "cost_of_goods_sold": ["CostOfRevenue"],
     "gross_profit": ["GrossProfit"],
     # as filed: Yahoo's own OperatingIncome leaves impairments and other charges
     # out (Plug Power's margin was -207 % in New York, from the filing, and -96 %
@@ -283,6 +283,11 @@ def align_periods(audited: pd.DataFrame, scraped_index: pd.Index) -> pd.DataFram
     return audited.rename(index=renames) if renames else audited
 
 
+# costs that may leave some of the revenue out: figures of their own, that no
+# gross profit comes from
+PARTIAL_COSTS = ("ReconciledCostOfRevenue", "CostOfGoodsSold")
+
+
 def build_canonical(
     frames: dict[tuple[str, str], pd.DataFrame], freq: str = "annual", average_from_end: bool = True
 ) -> pd.DataFrame:
@@ -293,6 +298,14 @@ def build_canonical(
     imputed (FR-003 failure path). ``average_from_end`` = False leaves a missing
     weighted-average share count missing, for the two sources of a listing to
     be merged before one of its counts stands for the other."""
+    return read_canonical(frames, freq, average_from_end)[0]
+
+
+def read_canonical(
+    frames: dict[tuple[str, str], pd.DataFrame], freq: str = "annual", average_from_end: bool = True
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """``build_canonical``, and which of its figures no statement reports: the
+    ones worked out from others."""
     merged: pd.DataFrame | None = None
     for statement_type in ("income", "balance", "cashflow"):
         frame = frames.get((statement_type, freq))
@@ -308,7 +321,8 @@ def build_canonical(
         merged = indexed if merged is None else merged.join(indexed, how="outer", rsuffix="_dup")
 
     if merged is None:
-        return pd.DataFrame(columns=CANONICAL_FIELDS)
+        empty = pd.DataFrame(columns=CANONICAL_FIELDS)
+        return empty, empty.astype(bool)
 
     out = pd.DataFrame(index=merged.index.astype(str))
     for field, candidates in FIELD_CANDIDATES.items():
@@ -323,12 +337,18 @@ def build_canonical(
 
     # transparent derivations (documented, no imputation beyond arithmetic
     # identity), in each year that lacks the figure
+    derived = pd.DataFrame(False, index=out.index, columns=out.columns)
+
     def derive(field: str, value: pd.Series) -> None:
+        derived[field] |= out[field].isna() & value.notna()
         out[field] = out[field].fillna(value)
 
     derive("revenue", out["gross_profit"] + out["cost_of_goods_sold"])
     derive("gross_profit", out["revenue"] - out["cost_of_goods_sold"])
     derive("cost_of_goods_sold", out["revenue"] - out["gross_profit"])
+    for name in PARTIAL_COSTS:
+        if name in merged:
+            derive("cost_of_goods_sold", pd.to_numeric(merged[name], errors="coerce"))
     derive("working_capital", out["current_assets"] - out["current_liabilities"])
     # yfinance capital_expenditure is negative
     derive("free_cash_flow", out["operating_cashflow"] + out["capital_expenditure"])
@@ -346,7 +366,8 @@ def build_canonical(
         out[share_column] = scrub_share_scale(out[share_column])
 
     out = out.sort_index()
-    return drop_partial_periods(out) if freq == "annual" else out
+    out = drop_partial_periods(out) if freq == "annual" else out
+    return out, derived.loc[out.index]
 
 
 # figure → the two it is the sum or the difference of, whoever reports them

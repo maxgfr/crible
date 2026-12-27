@@ -128,6 +128,36 @@ def test_the_revenue(facts: dict[str, float], revenue: float) -> None:
     assert columns_of(facts)["TotalRevenue"] == revenue
 
 
+@pytest.mark.parametrize(
+    ("facts", "covering"),
+    [
+        # Apple says its gross profit, Costco what it spends to sell and what is left
+        ({"Revenues": 416, "CostOfGoodsAndServicesSold": 221, "GrossProfit": 195}, True),
+        (
+            {
+                "Revenues": 275.2,
+                "CostOfGoodsAndServicesSold": 239.9,
+                "SellingGeneralAndAdministrativeExpense": 25,
+                "OperatingIncomeLoss": 10.4,
+            },
+            True,
+        ),
+        # UnitedHealth: the drugs it sells; TETRA: the depreciation left out
+        ({"Revenues": 447.6, "CostOfGoodsAndServicesSold": 50.7, "OperatingIncomeLoss": 19}, False),
+        ({"Revenues": 630.9, "CostOfGoodsAndServicesSold": 433.7, "GrossProfit": 155.9}, False),
+        # nothing says so
+        ({"Revenues": 62.6, "CostOfGoodsAndServicesSold": 16.1}, False),
+        ({"CostOfGoodsAndServicesSold": 16.1}, False),
+    ],
+)
+def test_a_cost_of_goods_is_the_cost_of_the_revenue_when_it_covers_it(
+    facts: dict[str, float], covering: bool
+) -> None:
+    columns = columns_of(facts)
+    assert ("CostOfRevenue" in columns, "CostOfGoodsSold" in columns) == (covering, not covering)
+    assert columns_of(facts | {"CostOfRevenue": 300})["CostOfRevenue"] == 300
+
+
 def test_both_files_of_the_sec_are_read_the_same_way() -> None:
     tags = {"LongTermDebtNoncurrent": 14665e6, "LongTermDebtCurrent": 6708e6, "Assets": 49e9}
 

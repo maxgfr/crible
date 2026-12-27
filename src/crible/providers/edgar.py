@@ -78,7 +78,9 @@ CONCEPT_MAP: dict[str, tuple[str, str]] = {
     # the only one of 315 filers of 2025, CrowdStrike, TJX and Valero among them
     "RevenueFromContractWithCustomerIncludingAssessedTax": ("TotalRevenue", "income"),
     "CostOfRevenue": ("CostOfRevenue", "income"),
-    "CostOfGoodsAndServicesSold": ("CostOfRevenue", "income"),
+    # what covers all the revenue for one filer and the drugs or the fuel it
+    # sells for the next: see ``_covers_the_revenue``
+    "CostOfGoodsAndServicesSold": ("CostOfGoodsSold", "income"),
     "GrossProfit": ("GrossProfit", "income"),
     "OperatingIncomeLoss": ("OperatingIncome", "income"),
     "NetIncomeLoss": ("NetIncome", "income"),
@@ -238,12 +240,15 @@ PART_OF_DEBT_FACTOR = 1.25
 SAME_DEBT = 0.02
 # what a bank earns: no tag of its own for the sum
 BANK_REVENUE = ("InterestIncomeExpenseNet", "NoninterestIncome")
+# what stands between the gross profit and the operating income
+OPERATING_EXPENSES = ("OperatingExpenses", "ResearchAndDevelopmentExpense")
+COVERING_COST = 0.03
 
 # concept → the statement it is read from
 CONCEPT_STATEMENTS: dict[str, str] = {
     **{concept: statement for concept, (_, statement) in CONCEPT_MAP.items()},
     **dict.fromkeys(DEBT_CONCEPTS, "balance"),
-    **dict.fromkeys(BANK_REVENUE, "income"),
+    **dict.fromkeys((*BANK_REVENUE, *OPERATING_EXPENSES), "income"),
 }
 
 
@@ -324,6 +329,26 @@ def _held(**columns: float | None) -> dict[str, float]:
     return {column: value for column, value in columns.items() if value is not None}
 
 
+def _covers_the_revenue(facts: dict[str, float], columns: dict[str, float]) -> bool:
+    """Whether the cost of the goods and services sold is that of all the
+    revenue: the filed gross profit says so, or the operating income once the
+    operating expenses are off. Costco's is; UnitedHealth's is the drugs it sells
+    and no medical cost, which made a gross margin of 89 %."""
+    revenue = columns.get("TotalRevenue")
+    if not revenue or revenue < 0:
+        return False
+    margin = revenue - columns["CostOfGoodsSold"]
+    if "GrossProfit" in columns:
+        return abs(margin - columns["GrossProfit"]) <= COVERING_COST * revenue
+    if "OperatingIncome" not in columns:
+        return False
+    whole, research = OPERATING_EXPENSES
+    expenses = facts.get(whole)
+    if expenses is None:
+        expenses = columns.get("SellingGeneralAndAdministration", 0.0) + facts.get(research, 0.0)
+    return abs(margin - expenses - columns["OperatingIncome"]) <= COVERING_COST * revenue
+
+
 def columns_of(facts: dict[str, float]) -> dict[str, float]:
     """us-gaap concept → value, of one period, as canonical (yfinance-vocabulary)
     columns: the concept listed first in CONCEPT_MAP wins a column."""
@@ -336,6 +361,12 @@ def columns_of(facts: dict[str, float]) -> dict[str, float]:
     partial = read_from.get("TotalRevenue", "RevenueFromContract").startswith("RevenueFromContract")
     if partial and all(concept in facts for concept in BANK_REVENUE):
         columns["TotalRevenue"] = sum(facts[concept] for concept in BANK_REVENUE)
+    if (
+        "CostOfRevenue" not in columns
+        and "CostOfGoodsSold" in columns
+        and _covers_the_revenue(facts, columns)
+    ):
+        columns["CostOfRevenue"] = columns.pop("CostOfGoodsSold")
     return columns | _debt(facts, columns.get("LongTermDebt"), columns.get("CurrentDebt"))
 
 

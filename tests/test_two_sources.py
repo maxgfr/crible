@@ -107,6 +107,42 @@ def test_a_name_missing_in_one_year_is_read_from_the_next_name() -> None:
     assert pd.isna(build_canonical(frames)["long_term_debt"].iloc[-1])
 
 
+def test_a_reported_figure_goes_before_one_worked_out() -> None:
+    """TETRA Technologies' filing, read without its revenue, gave one of 590
+    (gross profit plus a cost that leaves the depreciation out) and Yahoo's 631
+    was dropped for it."""
+    scraped = {("income", "annual"): _frame(TotalRevenue=[599.0, 631.0], EBIT=[50.0, 57.0])}
+    audited = {
+        ("income", "annual"): _frame(
+            GrossProfit=[140.0, 156.0],
+            CostOfRevenue=[420.0, 434.0],
+            PretaxIncome=[20.0, 25.0],
+            InterestExpense=[20.0, 20.0],
+        )
+    }
+    row = _latest(scraped, audited)
+    assert row["revenue"] == 631.0
+    assert row["earnings_before_interest_and_taxes"] == 57.0
+    assert "revenue" not in row["audited_fields"]
+    assert "gross_profit" in row["audited_fields"]
+    # nobody else to say it, and the filed figure stays first
+    assert _latest({}, audited)["revenue"] == 590.0
+    audited[("income", "annual")]["TotalRevenue"] = [600.0, 632.0]
+    assert _latest(scraped, audited)["revenue"] == 632.0
+
+
+def test_a_cost_of_part_of_the_sales_makes_no_gross_profit() -> None:
+    income = _frame(TotalRevenue=[400.0, 448.0], CostOfGoodsSold=[45.0, 51.0])
+    alone = build_canonical({("income", "annual"): income}).iloc[-1]
+    assert alone["cost_of_goods_sold"] == 51.0
+    assert pd.isna(alone["gross_profit"])
+    income = income.drop(columns="TotalRevenue").assign(GrossProfit=[80.0, 90.0])
+    assert pd.isna(build_canonical({("income", "annual"): income}).iloc[-1]["revenue"])
+    # and is not taken for the whole cost that the other source gives
+    whole = {("income", "annual"): _frame(CostOfRevenue=[330.0, 365.0])}
+    assert _latest(whole, {("income", "annual"): income})["cost_of_goods_sold"] == 365.0
+
+
 def test_the_operating_income_is_the_one_the_company_files() -> None:
     """Plug Power in 2025, in millions of dollars: Yahoo's own leaves 788 of
     impairments and other charges out, and one company had a margin of -96 % in Mexico and of

@@ -25,11 +25,13 @@ from crible.compute.canonical import (
     END_COUNTS,
     END_SHARES_MAX_FACTOR,
     FIELD_CANDIDATES,
+    IDENTITIES,
     OUTFLOW_FIELDS,
     SHARE_FIELDS,
     build_canonical,
     drop_partial_periods,
     price_shares,
+    read_canonical,
     same_fiscal_year,
     settle_identities,
     yoy_growth,
@@ -132,9 +134,7 @@ def build_symbol_snapshot(
     at which close (``compute/share_counts.py``). ``class_ratio``: of this class
     for one of the class Yahoo counts in. ``splits_until``: the day the split
     events were last asked for."""
-    canonical, audited_fields = _merge_audited(
-        build_canonical(frames, average_from_end=False), audited_frames, symbol
-    )
+    canonical, audited_fields = _merge_audited(frames, audited_frames, symbol)
     if canonical.empty:
         return pd.DataFrame()
     canonical, as_filed = _shares_as_filed(canonical, frames, splits or [], audited_fields)
@@ -202,17 +202,21 @@ def build_symbol_snapshot(
 
 
 def _merge_audited(
-    canonical: pd.DataFrame, audited_frames: dict[tuple[str, str], pd.DataFrame] | None, symbol: str
+    frames: dict[tuple[str, str], pd.DataFrame],
+    audited_frames: dict[tuple[str, str], pd.DataFrame] | None,
+    symbol: str,
 ) -> tuple[pd.DataFrame, dict[str, list[str]]]:
-    """Audited values over scraped ones (reconcile); an audited-only listing
+    """Audited values over scraped ones (reconcile), but not one that is worked
+    out here over one that the other source reports; an audited-only listing
     takes the audited frames as its base. Returns the per-period list of
     fields that came from the audited layer."""
+    canonical, derived = read_canonical(frames, average_from_end=False)
     if not audited_frames:
         return _averages_from_ends(canonical, {}), {}
     from crible.compute.reconcile import align_periods, reconcile
     from crible.providers.edgar import MIN_PLAUSIBLE_SHARES
 
-    audited = build_canonical(audited_frames, average_from_end=False)
+    audited, worked_out = read_canonical(audited_frames, average_from_end=False)
     # raw parsed before the source floor existed still carries MCD's 713.4
     # "shares": a scale error never outranks the scraped count
     for column in ("shares_outstanding", "shares_outstanding_end"):
@@ -225,6 +229,11 @@ def _merge_audited(
     audited = _on_scale(align_periods(audited, canonical.index), canonical)
     if audited.empty:
         return _averages_from_ends(canonical, {}), {}
+    reported = (canonical.notna() & ~derived).reindex(audited.index, fill_value=False)
+    worked_out = align_periods(worked_out, canonical.index).reindex(audited.index)
+    # ``settle_identities`` has the last word on its own
+    outranked = (worked_out & reported).drop(columns=list(IDENTITIES))
+    audited[outranked.columns] = audited[outranked.columns].mask(outranked)
     result = reconcile(canonical, audited, symbol=symbol)
     # again on the union: a source with no flow of its own kept all its dates
     merged = drop_partial_periods(settle_identities(result.merged, canonical, result.audited_fields))
