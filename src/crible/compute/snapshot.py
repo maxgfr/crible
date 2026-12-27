@@ -1049,7 +1049,9 @@ def _currency_conflict(
     wholesale apart (median ratio beyond 2× across at least three cells, or two
     totals of one year, see ``_gaps``): raw written before currencies were
     recorded, or a register that has only one (``of_register``) — Yahoo gives
-    Petrobras in dollars and says reais."""
+    Petrobras in dollars and says reais. A currency puts every figure as far
+    apart: when they are not, the filing is of another company (MLP SE's is a
+    group of 26 billion of sales) or of the parent alone, see ``_on_scale``."""
     scraped_currency = _reporting_currency(scraped)
     if scraped_currency and audited_currency:
         if scraped_currency != audited_currency:
@@ -1066,7 +1068,9 @@ def _currency_conflict(
     if len(cells) < 3 and not told.any():
         return False
     median = float(cells.median())
-    return not (1 / CURRENCY_CONFLICT_FACTOR <= median <= CURRENCY_CONFLICT_FACTOR)
+    if 1 / CURRENCY_CONFLICT_FACTOR <= median <= CURRENCY_CONFLICT_FACTOR:
+        return False
+    return bool((cells / median).between(1 / SAME_GAP, SAME_GAP).mean() >= 0.5)
 
 
 def _holds_flows(frames: dict[tuple[str, str], pd.DataFrame]) -> bool:

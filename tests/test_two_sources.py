@@ -303,6 +303,19 @@ def test_two_totals_in_another_currency_are_enough(tmp_path) -> None:
     assert pd.isna(row["total_equity"])
 
 
+def test_the_filing_of_another_company_is_not_a_currency(tmp_path) -> None:
+    """MLP SE at 1,000 million of sales had those of a group of 26 billion: figures
+    30, 6 and 45 times apart are in no currency."""
+    own = _frame(TotalRevenue=[950e6, 1000e6], NetIncome=[60e6, 66e6])
+    balance = _frame(TotalAssets=[3.9e9, 4.0e9], StockholdersEquity=[530e6, 560e6])
+    _written(tmp_path, "yfinance", {"income": own, "balance": balance})
+    theirs = _frame(TotalRevenue=[25.2e9, 26.0e9], NetIncome=[2.7e9, 0.4e9])
+    balance = _frame(TotalAssets=[50.3e9, 49.6e9], StockholdersEquity=[23.4e9, 25.4e9])
+    _written(tmp_path, "esef", {"income": theirs, "balance": balance})
+    row = build_symbol_rows(tmp_path, ["X"]).iloc[-1]
+    assert row[["revenue", "net_income", "total_equity"]].tolist() == [1000e6, 66e6, 560e6]
+
+
 def test_a_filing_in_another_unit_is_not_taken(tmp_path) -> None:
     """LU-VE tagged the thousands of 2023 as euros; Hostelworld every year ten
     times too large."""
