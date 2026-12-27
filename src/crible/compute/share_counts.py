@@ -50,6 +50,9 @@ COUNT_TOLERANCE = 0.035
 PRICE_TOLERANCE = 0.15
 # two counts of one source that are a whole number apart, to this much
 EXACT = 0.002
+# no class of shares, next to a year where the average is of all of them, is less
+# than one of them in this many (JX Advanced Metals: 12.6 and 12.8 million of 928)
+PART_OF_SHARES = 10
 # an average is between the two ends of its year, to this much
 OWN_COUNT = 1.01
 # counts this far apart are not those of one company at two dates, nor of its
@@ -169,10 +172,10 @@ def _misprinted(average: pd.Series, end: pd.Series) -> pd.Series:
     """The averages plainly out of the two ends of a year that opens and closes on
     one count. Beijing Enterprises « averaged » 5,056 million shares, its net
     income, between two ends at 1,258. Such a count is like no other of the
-    company, or is a year's own count twice over (Bridgestone, a split counted
-    twice). One found again in another year is of something else: the company as
-    restated after a merger (Hongchuang, eleven times its shares of before), one
-    class of two when no year has another."""
+    company, is a small part of its shares, or is a year's own count twice over
+    (Bridgestone, a split counted twice). One found again in another year is of
+    something else: the company as restated after a merger (Hongchuang, eleven
+    times its shares of before), one class of two when no year has another."""
     opening = end.ffill().shift()
     steady = np.log(end / opening).abs() <= SAME
     apart = np.log(average / end).abs()
@@ -183,7 +186,8 @@ def _misprinted(average: pd.Series, end: pd.Series) -> pd.Series:
         count = average[period]
         if (np.log(end / count).abs() <= SAME).any():
             return False
-        if not (np.log(average.drop(period) / count).abs() <= SAME).any():
+        again = (np.log(average.drop(period) / count).abs() <= SAME).any()
+        if not again or count * PART_OF_SHARES < end[period]:
             return True
         # half the shares is no error: the company is counted in receipts of two
         own = count / max(whole_ratio(count / end[period]) or 1.0, 1.0)

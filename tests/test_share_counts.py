@@ -134,6 +134,9 @@ def test_an_average_out_of_both_ends_of_its_year_is_a_misprint() -> None:
     # Bridgestone's, twice as large since a split counted twice
     rows = _history([1369.3e6, 1369.6e6, 1276.6e6], [1369.1e6, 2739.0e6, 2660.6e6])
     assert rows["shares_outstanding"].tolist() == [1369.1e6, 1369.6e6, 1276.6e6]
+    # JX Advanced Metals: two years running, and nowhere near its shares
+    rows = _history([928.5e6, 928.5e6, 926.1e6], [928.5e6, 12.63e6, 12.79e6])
+    assert rows["shares_outstanding"].tolist() == [928.5e6, 928.5e6, 926.1e6]
     # new shares at the end of the year: the average is the one of the profit
     rows = _history([18.2e6, 17.7e6, 48.0e6], [18.2e6, 17.9e6, 17.4e6])
     assert rows["shares_outstanding"].iloc[-1] == 17.4e6
