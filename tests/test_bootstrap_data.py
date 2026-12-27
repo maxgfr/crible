@@ -249,8 +249,8 @@ def test_bootstrap_cli_command(tmp_path, monkeypatch) -> None:
     result = CliRunner().invoke(app, ["bootstrap"])
     assert result.exit_code == 0, result.output
     assert "3 files from the release" in result.output
-    # the release ships no reference data: a compute right after a bootstrap
-    # dropped every *_eur column and priced ADRs in the wrong currency
+    # a compute right after a bootstrap without them dropped every *_eur
+    # column and priced ADRs in the wrong currency
     assert healed == ["fx", "currencies"]
 
 
@@ -932,13 +932,19 @@ def test_bootstrap_leaves_a_directory_it_did_not_make(tmp_path, caplog, name) ->
 def test_the_files_crible_writes_are_the_files_of_a_dataset(tmp_path) -> None:
     """The archive and the restore keep nothing else: a file its own writers
     name differently would silently leave the published dataset."""
-    from crible.compute.snapshot import AUDITED_PRECEDENCE, _publish_base, publish_snapshot
+    from crible.compute.snapshot import (
+        AUDITED_PRECEDENCE,
+        STATEMENT_CURRENCIES_FILE,
+        _publish_base,
+        publish_snapshot,
+    )
     from crible.dataset import STOOQ_MARKETS, is_dataset_file
     from crible.ingest.defeatbeta import _EVENT_SELECTS
     from crible.ingest.price_import import STOOQ_SUFFIXES
     from crible.ingest.raw import write_raw_statement
     from crible.ingest.tradingview import CAPS_DIR, CENSUS_FILE
     from crible.price_series import write_series
+    from crible.providers.fx import _mirror_file
 
     from tests.test_price_series import store_frame
 
@@ -965,6 +971,8 @@ def test_the_files_crible_writes_are_the_files_of_a_dataset(tmp_path) -> None:
     assert set(STOOQ_MARKETS) == set(STOOQ_SUFFIXES)
     written += [f"events/defeatbeta-{name}.parquet" for name in _EVENT_SELECTS]
     written += [f"{CAPS_DIR}/{CENSUS_FILE}", "universe.parquet", "prices-latest.parquet"]
+    written += [_mirror_file(tmp_path).relative_to(tmp_path).as_posix()]
+    written += ["/".join(("mirror", *STATEMENT_CURRENCIES_FILE))]
     assert [name for name in written if not is_dataset_file(name)] == []
 
 
@@ -981,6 +989,8 @@ def test_the_files_crible_writes_are_the_files_of_a_dataset(tmp_path) -> None:
         "prices/stooq-backup.parquet",
         "prices/stooq-us-old.parquet",
         "events/defeatbeta-mine.parquet",
+        "mirror/fx/rates.json.meta.json",
+        "mirror/sec/companyfacts.zip",
     ],
 )
 def test_a_name_that_only_looks_like_ours_is_the_users(tmp_path, name) -> None:
@@ -995,3 +1005,52 @@ def test_a_name_that_only_looks_like_ours_is_the_users(tmp_path, name) -> None:
     file.write_bytes(b"private")
     bootstrap_data(tmp_path / "data", repo=REPO, http=_release(), force=True)
     assert file.read_bytes() == b"private"
+
+
+def test_the_rates_come_with_the_dataset_and_serve_when_their_source_is_down(tmp_path) -> None:
+    """A weekly import starts from the published dataset alone. It had no
+    exchange rate in it, so that day's snapshot lost its *_eur columns."""
+    from crible.compute.snapshot import load_statement_currencies
+    from crible.providers.fx import fetch_rates
+
+    published = {
+        "data/mirror/fx/rates.json": b'{"base": "EUR", "rates": {"USD": 1.1}}',
+        "data/mirror/defeatbeta/company_tickers.json": b'{"0": {"ticker": "TM", "financial_currency": "JPY"}}',
+        "data/mirror/sec/companyfacts.zip": b"not of the dataset",
+    }
+    body = io.BytesIO()
+    with tarfile.open(fileobj=body, mode="w:gz") as archive:
+        with tarfile.open(fileobj=io.BytesIO(RELEASE_TAR)) as release:
+            for member in release:
+                archive.addfile(member, release.extractfile(member))
+        for name, content in published.items():
+            info = tarfile.TarInfo(name)
+            info.size, info.mtime = len(content), 1_900_000_000
+            archive.addfile(info, io.BytesIO(content))
+
+    data = tmp_path / "data"
+    _own_dataset(data)
+    mine = data / "mirror/sec/companyfacts.zip"
+    mine.parent.mkdir(parents=True)
+    mine.write_bytes(b"gigabytes of mine")
+    bootstrap_data(data, repo=REPO, http=_release(body.getvalue()), force=True)
+    assert mine.read_bytes() == b"gigabytes of mine"
+
+    asked = FakeHttp({})  # asked again, since nothing dates the copy, and down
+    assert fetch_rates(data, http=asked) == {"USD": 1.1}
+    assert len(asked.calls) == 1
+    assert load_statement_currencies(data) == {"TM": "JPY"}
+
+
+def test_ingest_fetch_fx_says_when_a_source_is_down(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("CRIBLE_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setattr("crible.ingest.service._heal_fx", lambda data: 30)
+    monkeypatch.setattr("crible.ingest.service._heal_statement_currencies", lambda data: "downloaded")
+    assert CliRunner().invoke(app, ["ingest", "--fetch-fx"]).exit_code == 0
+
+    def down(data):
+        raise OSError("ECB unreachable")
+
+    monkeypatch.setattr("crible.ingest.service._heal_fx", down)
+    result = CliRunner().invoke(app, ["ingest", "--fetch-fx"])
+    assert result.exit_code == 1 and "fx: ECB unreachable" in result.output

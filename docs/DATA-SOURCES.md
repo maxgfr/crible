@@ -78,6 +78,10 @@ data expected (an error message under HTTP 200), it serves the last-good copy
 so **coverage never regresses**, and a whole `crible refresh` can run offline
 from the mirror. This is the "self-hosted at the call level" contract.
 
+Two small mirrors are published with the dataset: the ECB rates and the filers'
+statement currencies (`mirror/fx/rates.json`, `mirror/defeatbeta/company_tickers.json`).
+Every run asks their source again, and has the last-good copy when it is down.
+
 ### New audited sources
 
 | Source | Data | Access | License / terms | Tier |

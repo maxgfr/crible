@@ -303,6 +303,9 @@ def ingest(
     fetch_gleif: bool = typer.Option(
         False, "--fetch-gleif", help="Download the GLEIF ISIN→LEI file (unlocks audited EU)"
     ),
+    fetch_fx: bool = typer.Option(
+        False, "--fetch-fx", help="Download the ECB rates and the filers' statement currencies"
+    ),
 ) -> None:
     """Run the universe bootstrap and/or the rate-budgeted crawler."""
     from crible import config
@@ -313,6 +316,14 @@ def ingest(
 
         path = _fetch_gleif(config.data_dir())
         typer.echo(f"gleif: ISIN→LEI file ready at {path} — audited EU enrichment enabled")
+    if fetch_fx:
+        from crible.ingest.service import _self_heal_reference_data
+
+        fetched = _self_heal_reference_data(config.data_dir(), gleif=False)
+        down = [f"{name}: {stage['outage']}" for name, stage in fetched.items() if isinstance(stage, dict)]
+        if down:
+            _fail(f"reference data unavailable ({'; '.join(down)})")
+        typer.echo("fx: the ECB rates and the statement currencies are in the mirror")
     if bootstrap:
         report = run_bootstrap()
         typer.echo(f"universe: {report.loaded} rows loaded ({report.by_region})")
@@ -327,8 +338,8 @@ def ingest(
             _fail("nothing was crawled — the source refused or failed every request (see the log)")
     if loop:
         run_loop()
-    if not (bootstrap or once or loop or fetch_gleif):
-        _fail("nothing to do — pass --bootstrap, --once, --loop or --fetch-gleif")
+    if not (bootstrap or once or loop or fetch_gleif or fetch_fx):
+        _fail("nothing to do — pass --bootstrap, --once, --loop, --fetch-gleif or --fetch-fx")
 
 
 @app.command()
@@ -352,9 +363,10 @@ def bootstrap(
     finally:
         signal.signal(signal.SIGTERM, previous)
     typer.echo(f"bootstrapped {report.files} files from the {report.source} into {config.data_dir()}")
-    # the release carries no reference data: without the ECB rates and the
-    # filers' statement currencies a local compute drops every *_eur column
-    # and prices ADRs in the wrong currency. Best effort, like the loop's
+    # the ECB rates and the filers' statement currencies: a local compute
+    # without them drops every *_eur column and prices ADRs in the wrong
+    # currency. The release has a copy, this asks for today's. Best effort,
+    # like the loop's
     from crible.ingest.service import _self_heal_reference_data
 
     healed = _self_heal_reference_data(config.data_dir(), gleif=False)

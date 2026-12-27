@@ -1127,8 +1127,8 @@ def _stale_reference(
 ) -> set[str]:
     """Symbols whose reference inputs differ from the ones their rows hold.
 
-    Only an input that is present can have moved: the published tarball
-    carries no mirror/ and some runs skip the FX fetch — an ABSENT mirror,
+    Only an input that is present can have moved: a source can be down and
+    an older published tarball carries no mirror/ — an ABSENT mirror,
     universe currency column or split file says nothing about a symbol, and
     rebuilding on it would degrade good rows (a JPY filer losing its
     currency). The rows are rebuilt when the input is back and differs."""

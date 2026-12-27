@@ -51,6 +51,8 @@ _DATASET_FILE = re.compile(
     | prices/(yfinance|defeatbeta|huggingface|stooq(-{_MARKET})*)\.parquet
     | events/defeatbeta-(dividends|splits|shares)\.parquet
     | caps/tradingview\.parquet
+    | mirror/fx/rates\.json
+    | mirror/defeatbeta/company_tickers\.json
     """,
     re.VERBOSE,
 )
@@ -66,6 +68,13 @@ _DATA = (
     "caps",
     "issuers.parquet",
 )
+
+# the two small mirrors every compute reads: without them a night when their
+# source is down publishes no *_eur column, and US prices next to statements in
+# another currency. Without the .meta.json that dates them: who restores them
+# asks the source again, and has them when it does not answer. The rest of
+# mirror/ is this machine's
+_REFERENCES = ("mirror/fx/rates.json", "mirror/defeatbeta/company_tickers.json")
 
 # what a new dataset replaces, whether it has one or not: prices of the old
 # one next to the statements of the new would be computed together. The
@@ -491,8 +500,8 @@ def _main(kind: str, directory: str, data_dir: str = "") -> int:
             )
             return 1
     else:
-        # the stores of the data directory, not the mirrors and the database next to them
-        roots = [root / name for name in (*_DATA, "status.json", "budget-state.json")]
+        # the stores of the data directory, not the other mirrors and the database next to them
+        roots = [root / name for name in (*_DATA, *_REFERENCES, "status.json", "budget-state.json")]
         found = [r for r in roots if r.is_file()]
         for store in roots:
             for folder, _, names in os.walk(store):

@@ -593,9 +593,11 @@ def test_only_the_files_of_the_dataset_are_published(release, folder) -> None:
     data, site = release.repo / "data", release.repo / "site-data"
     kept = ["status.json", "budget-state.json", "prices-latest.parquet", "snapshot/base-schema.json"]
     kept += ["prices/yfinance.parquet", "events/defeatbeta-dividends.parquet", "caps/tradingview.parquet"]
+    kept += ["mirror/fx/rates.json", "mirror/defeatbeta/company_tickers.json"]
     private = ["raw/notes.txt", f"{Path(RAW).parent}/notes.txt", "universe-2025.parquet", "snapshot/my.csv"]
     private += [f"{Path(RAW).parent}/trades-personal-2025.parquet", "prices/stooq-backup.parquet"]
     private += ["prices/portfolio.parquet", "mirror/sec/companyfacts.zip", "crible.duckdb", ".env"]
+    private += ["mirror/fx/rates.json.meta.json"]
     for name in kept + private:
         (data / name).parent.mkdir(parents=True, exist_ok=True)
         (data / name).write_text(_table(f"new {name}"))

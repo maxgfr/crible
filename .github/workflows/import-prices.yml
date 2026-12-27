@@ -139,6 +139,13 @@ jobs:
             echo "Stooq answers \`Data missing\` for datasets it does not publish (fr/de/it/mx)."
           } >> "$GITHUB_STEP_SUMMARY"
 
+      # the compute converts with the ECB rates and the filers' statement
+      # currencies: without them it published no *_eur column. When their source
+      # is down, the copy that came with the restored dataset serves
+      - name: Refresh the exchange rates and the statement currencies
+        continue-on-error: true
+        run: uv run crible ingest --fetch-fx
+
       - name: Recompute the snapshot with the fresh quotes
         run: uv run crible compute
 
