@@ -1078,7 +1078,9 @@ def _misread_currency(
 ) -> str | None:
     """The currency of the company's country when Yahoo gives its statements in it
     under another name: HCL Technologies in 1,301 billion « dollars » of revenue
-    had a P/B of 0.05. None when the declared one stands, or nothing says."""
+    had a P/B of 0.05. None when the declared one stands. The multiples alone do
+    not settle it: a company of 5 million dollars of sales can be worth 1 (UZX),
+    see ``_quoted_at_home``."""
     home = HOME_CURRENCIES.get(country or "")
     if rows.empty or not home or not reporting or home == reporting:
         return None
@@ -1092,6 +1094,28 @@ def _misread_currency(
         0 < multiple < MISREAD_MULTIPLE and low <= multiple * rate <= high for multiple in multiples
     )
     return home if misread else None
+
+
+def _quoted_at_home(data_dir: Path | str) -> set[str]:
+    """The listings of the companies that have a line, that one or another of its
+    ISIN or its name, in the currency of their country."""
+    try:
+        universe = pd.read_parquet(Path(data_dir) / "universe.parquet")
+    except (OSError, ValueError):
+        return set()
+    universe = universe.reindex(columns=["symbol", "isin", "name", "country", "currency"])
+    home = universe["country"].map(HOME_CURRENCIES)
+    found = home.notna() & (universe["currency"] == home)
+    for shared in (["isin"], ["name", "country"]):
+        lines = universe.assign(found=found).dropna(subset=shared)
+        found |= lines.groupby(shared)["found"].transform("any").reindex(found.index, fill_value=False)
+    return set(universe.loc[found, "symbol"].astype(str))
+
+
+def _files_at_home(symbol: str, home: str, stated: dict[str, str], quoted_at_home: set[str]) -> bool:
+    """What else than its multiples says that a company files in the currency of its
+    country: the directory, or a line quoted in it when that does not have it."""
+    return stated[symbol] == home if symbol in stated else symbol in quoted_at_home
 
 
 def _on_scale(audited: pd.DataFrame, scraped: pd.DataFrame) -> pd.DataFrame:
@@ -1207,7 +1231,7 @@ def build_symbol_rows(
     quotes = _price_quotes(data_dir)
     quote_currencies = _listing_currencies(data_dir)
     rates = load_rates(data_dir)
-    at_home = home_closes(data_dir)
+    at_home, quoted_at_home = home_closes(data_dir), _quoted_at_home(data_dir)
     splits = _load_splits(data_dir)
     splits_until = _splits_until(splits)
     share_census = load_share_census(data_dir, rates)
@@ -1319,11 +1343,12 @@ def build_symbol_rows(
         # provenance — otherwise audited-only symbols ship blank audited_fields (F2/c3).
         part = build(currency=(quote_currency, reporting, rates))
         home = None if audited_currency else _misread_currency(part, countries.get(symbol), reporting, rates)
-        if home:
+        if home and _files_at_home(symbol, home, statement_currencies, quoted_at_home):
             log.warning("snapshot %s: the statements are in %s, not in %s", symbol, home, reporting)
             reporting = home
             part = build(currency=(quote_currency, reporting, rates))
         record.update(
+            misread=home,
             unpriced=unpriced,
             quote_currency=quote_currency,
             reporting_currency=reporting,
@@ -1365,6 +1390,8 @@ REFERENCE_COLUMNS = [
     "splits_until",
     # what the share count was chosen from (PricedCount)
     "priced_count",
+    # the currency its multiples say the statements are in, instead of the declared
+    "misread",
     "unpriced",
 ]
 # absent from the bases written before they existed: read as « not preferred »,
@@ -1382,6 +1409,7 @@ OPTIONAL_REFERENCE_COLUMNS = {
     "class_ratio",
     "splits_until",
     "priced_count",
+    "misread",
     "unpriced",
 }
 # rates move every day: a row is rebuilt once the price factor it was built
@@ -1420,6 +1448,7 @@ def _reference_record(
         "factor": None,
         "preferred": bool(preferred),
         "borrowed_currency": None,
+        "misread": None,
         "unpriced": None,
         "receipts": receipts,
         "receipt_close": receipt_close,
@@ -1497,7 +1526,7 @@ def _stale_reference(
     typed_preferred = _census_preferred(data_dir)
     receipts = load_receipts(data_dir)
     share_census = load_share_census(data_dir, rates)
-    at_home = home_closes(data_dir)
+    at_home, quoted_at_home = home_closes(data_dir), _quoted_at_home(data_dir)
     countries, names = _issuers(data_dir, "country"), _issuers(data_dir, "name")
     stale: set[str] = set()
     for symbol in symbols:
@@ -1536,6 +1565,12 @@ def _stale_reference(
                 and was.get("unpriced") is not None
                 and bool(was["unpriced"])
                 != _unpriceable(symbol, names, was["quote_currency"], was["reporting_currency"], countries)
+            )
+            or (
+                listing
+                and was.get("misread")
+                and _files_at_home(symbol, was["misread"], statements, quoted_at_home)
+                != (was["reporting_currency"] == was["misread"])
             )
             # a missing price (NaN) moves nothing
             or _moved(was.get("home_close") or 0.0, at_home.get(symbol, float("nan")))

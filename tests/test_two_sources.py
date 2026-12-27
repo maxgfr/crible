@@ -3,12 +3,18 @@
 from __future__ import annotations
 
 import itertools
+import json
 
 import pandas as pd
 import pytest
 
 from crible.compute.canonical import build_canonical
-from crible.compute.snapshot import _without_amounts, build_symbol_rows, build_symbol_snapshot
+from crible.compute.snapshot import (
+    _without_amounts,
+    build_symbol_rows,
+    build_symbol_snapshot,
+    publish_incremental,
+)
 from crible.ingest.raw import write_raw_statement
 from tests.test_reference_rebuild import _rates
 
@@ -321,7 +327,9 @@ def test_a_filing_in_another_unit_is_not_taken(tmp_path) -> None:
     assert _latest(held, in_thousands)["total_assets"] == 831e6
 
 
-def _priced(data_dir, country: str, quote: str, declared: str, equity: float) -> pd.Series:
+def _priced(
+    data_dir, country: str, quote: str, declared: str, equity: float, at_home: str | None = None
+) -> pd.Series:
     """HCL Technologies in billions: a market value of 3,770 rupees."""
     income = _frame(TotalRevenue=[1170.0, 1301.0], NetIncome=[174.0, 166.0], BasicAverageShares=[2.7, 2.7])
     _written(
@@ -333,8 +341,10 @@ def _priced(data_dir, country: str, quote: str, declared: str, equity: float) ->
         },
     )
     _rates(data_dir, {"USD": 1.0, "INR": 93.0, "CNY": 7.1})
-    listed = {"symbol": ["X"], "currency": [quote], "country": [country]}
-    pd.DataFrame(listed).to_parquet(data_dir / "universe.parquet")
+    listed = pd.DataFrame(
+        {"symbol": ["X", "Y"], "currency": [quote, at_home], "country": country, "name": "X"}
+    )
+    listed[: 2 if at_home else 1].to_parquet(data_dir / "universe.parquet")
     write_raw_statement(
         data_dir,
         symbol="X",
@@ -352,7 +362,7 @@ def test_statements_in_the_currency_of_the_country_under_another_name(tmp_path) 
     assert row["reporting_currency"] == "INR"
     assert row["price_to_book_ratio"] == pytest.approx(1396 * 2.7 / 750)
     # its receipt in New York holds the same figures
-    row = _priced(tmp_path, "IN", "USD", "USD", equity=750.0)
+    row = _priced(tmp_path, "IN", "USD", "USD", equity=750.0, at_home="INR")
     assert row["reporting_currency"] == "INR"
     assert row["price_to_book_ratio"] == pytest.approx(15 * 93 * 2.7 / 750)
 
@@ -360,5 +370,22 @@ def test_statements_in_the_currency_of_the_country_under_another_name(tmp_path) 
 def test_a_company_that_does_report_in_dollars_keeps_them(tmp_path) -> None:
     # Infosys: 5 times its book in the dollars it declares
     assert _priced(tmp_path, "IN", "INR", "USD", equity=8.0)["reporting_currency"] == "USD"
+    # Linkage Global, of Japan: cheap in dollars, quoted in nothing else
+    assert _priced(tmp_path, "IN", "USD", "USD", equity=750.0)["reporting_currency"] == "USD"
+    # nor is one that the directory says to file in dollars
+    directory = tmp_path / "mirror" / "defeatbeta" / "company_tickers.json"
+    directory.parent.mkdir()
+    directory.write_text(json.dumps({"0": {"ticker": "X", "financial_currency": "USD"}}))
+    assert _priced(tmp_path, "IN", "INR", "USD", equity=750.0)["reporting_currency"] == "USD"
     # a rate of seven does not tell a misread currency from a cheap company
     assert _priced(tmp_path, "CN", "USD", "USD", equity=750.0)["reporting_currency"] == "USD"
+
+
+def test_a_line_at_home_that_the_universe_learns_of_later(tmp_path) -> None:
+    _priced(tmp_path, "IN", "USD", "USD", equity=750.0)
+    snapshot = publish_incremental(tmp_path)
+    assert snapshot.iloc[-1]["reporting_currency"] == "USD"
+    pd.DataFrame({"symbol": ["X", "Y"], "currency": ["USD", "INR"], "country": "IN", "name": "X"}).to_parquet(
+        tmp_path / "universe.parquet"
+    )
+    assert publish_incremental(tmp_path).iloc[-1]["reporting_currency"] == "INR"
