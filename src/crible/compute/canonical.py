@@ -224,13 +224,58 @@ def drop_partial_periods(canonical: pd.DataFrame) -> pd.DataFrame:
     return canonical[~partial]
 
 
-def build_canonical(frames: dict[tuple[str, str], pd.DataFrame], freq: str = "annual") -> pd.DataFrame:
+# the first name is the figure, the next one the same with the leases in it: one
+# in some years and the other in the rest would be neither
+NEVER_COALESCED = {"long_term_debt", "short_term_debt"}
+
+
+def align_periods(audited: pd.DataFrame, scraped_index: pd.Index) -> pd.DataFrame:
+    """Relabel audited periods onto the scraped label of the same fiscal year.
+
+    Providers label the same fiscal period differently — ESEF by year
+    ("2024"), EDGAR and yfinance by end date ("2024-09-28" vs "2024-09-30") —
+    and ``reconcile`` skips audited periods absent from the scraped index, so
+    without alignment the audited layer never overrides anything. Matching is
+    ``same_fiscal_year``; an audited period is left untouched when it already
+    matches, when it is ambiguous (several scraped periods), when the target
+    label is already taken, or when SEVERAL audited periods would claim it —
+    conservative by design.
+
+    That last guard is the mirror of the ambiguous-year one: an audited frame
+    carrying two annual labels inside one fiscal year (an amended filing under
+    a shifted end date, or two sources stamping the same year differently)
+    would otherwise have both renamed onto the single scraped label, and the
+    duplicated index makes ``reconcile``'s ``.loc[period, column]`` a Series —
+    "The truth value of a Series is ambiguous" killed the whole compute stage
+    on the 2026-07-29 nightly. Ambiguity in EITHER direction means no rename.
+    """
+    scraped_labels = {str(label) for label in scraped_index}
+    audited_labels = {str(label) for label in audited.index}
+    claims: dict[str, list] = {}  # scraped target → audited labels claiming it
+    for label in audited.index:
+        text = str(label)
+        if text in scraped_labels:
+            continue
+        candidates = [scraped for scraped in scraped_labels if same_fiscal_year(text, scraped)]
+        if len(candidates) != 1:
+            continue
+        target = candidates[0]
+        if target not in audited_labels:
+            claims.setdefault(target, []).append(label)
+    renames = {labels[0]: target for target, labels in claims.items() if len(labels) == 1}
+    return audited.rename(index=renames) if renames else audited
+
+
+def build_canonical(
+    frames: dict[tuple[str, str], pd.DataFrame], freq: str = "annual", average_from_end: bool = True
+) -> pd.DataFrame:
     """Merge raw statement frames for one symbol into a canonical frame.
 
     Returns a DataFrame indexed by period (ascending), one column per
     canonical field; fields the provider did not supply are NaN — never
-    imputed (FR-003 failure path).
-    """
+    imputed (FR-003 failure path). ``average_from_end`` = False leaves a missing
+    weighted-average share count missing, for the two sources of a listing to
+    be merged before one of its counts stands for the other."""
     merged: pd.DataFrame | None = None
     for statement_type in ("income", "balance", "cashflow"):
         frame = frames.get((statement_type, freq))
@@ -240,6 +285,9 @@ def build_canonical(frames: dict[tuple[str, str], pd.DataFrame], freq: str = "an
         frame = frame[[c for c in frame.columns if not str(c).startswith("_")]]
         indexed = frame.set_index("period")
         indexed = indexed[~indexed.index.duplicated(keep="last")]
+        if merged is not None and freq == "annual":
+            # one source ends the year on September 28, the next on the 30th
+            indexed = align_periods(indexed, merged.index)
         merged = indexed if merged is None else merged.join(indexed, how="outer", rsuffix="_dup")
 
     if merged is None:
@@ -247,35 +295,59 @@ def build_canonical(frames: dict[tuple[str, str], pd.DataFrame], freq: str = "an
 
     out = pd.DataFrame(index=merged.index.astype(str))
     for field, candidates in FIELD_CANDIDATES.items():
-        series = None
-        for name in candidates:
-            if name in merged.columns:
-                series = pd.to_numeric(merged[name], errors="coerce")
-                break
-        out[field] = series if series is not None else float("nan")
+        if field == "shares_outstanding" and not average_from_end:
+            candidates = candidates[:1]
+        names = [name for name in candidates if name in merged.columns]
+        series = pd.to_numeric(merged[names[0]], errors="coerce") if names else float("nan")
+        if field not in NEVER_COALESCED:
+            for name in names[1:]:
+                series = series.fillna(pd.to_numeric(merged[name], errors="coerce"))
+        out[field] = series
 
-    # transparent derivations (documented, no imputation beyond arithmetic identity)
-    if out["gross_profit"].isna().all():
-        out["gross_profit"] = out["revenue"] - out["cost_of_goods_sold"]
-    if out["cost_of_goods_sold"].isna().all():
-        out["cost_of_goods_sold"] = out["revenue"] - out["gross_profit"]
-    if out["working_capital"].isna().all():
-        out["working_capital"] = out["current_assets"] - out["current_liabilities"]
-    if out["free_cash_flow"].isna().all():
-        # yfinance capital_expenditure is negative
-        out["free_cash_flow"] = out["operating_cashflow"] + out["capital_expenditure"]
-    if out["earnings_before_interest_and_taxes"].isna().all():
-        out["earnings_before_interest_and_taxes"] = out["income_before_tax"] + out["interest_expense"]
-    if out["total_debt"].isna().all():
-        # audited sources never file a TotalDebt aggregate (deliberately
-        # unmapped in edgar/esef — no clean tag); the sum of the two sided
-        # tags is exact when both exist, and a missing side keeps honest NaN
-        # (LTD alone would understate leverage and enterprise value)
-        out["total_debt"] = out["long_term_debt"] + out["short_term_debt"]
-    if out["ebitda"].isna().all():
-        out["ebitda"] = out["earnings_before_interest_and_taxes"] + out["depreciation_and_amortization"]
+    # transparent derivations (documented, no imputation beyond arithmetic
+    # identity), in each year that lacks the figure
+    def derive(field: str, value: pd.Series) -> None:
+        out[field] = out[field].fillna(value)
+
+    derive("gross_profit", out["revenue"] - out["cost_of_goods_sold"])
+    derive("cost_of_goods_sold", out["revenue"] - out["gross_profit"])
+    derive("working_capital", out["current_assets"] - out["current_liabilities"])
+    # yfinance capital_expenditure is negative
+    derive("free_cash_flow", out["operating_cashflow"] + out["capital_expenditure"])
+    derive("earnings_before_interest_and_taxes", out["income_before_tax"] + out["interest_expense"])
+    # audited sources seldom file a TotalDebt aggregate; the sum of the two sided
+    # tags is exact when both exist, and a missing side keeps honest NaN
+    # (LTD alone would understate leverage and enterprise value)
+    derive("total_debt", out["long_term_debt"] + out["short_term_debt"])
+    derive("ebitda", out["earnings_before_interest_and_taxes"] + out["depreciation_and_amortization"])
     for share_column in SHARE_FIELDS:
         out[share_column] = scrub_share_scale(out[share_column])
 
     out = out.sort_index()
     return drop_partial_periods(out) if freq == "annual" else out
+
+
+# figure → the two it is the sum or the difference of, whoever reports them
+IDENTITIES = {
+    "free_cash_flow": ("operating_cashflow", "capital_expenditure", 1),
+    "working_capital": ("current_assets", "current_liabilities", -1),
+}
+
+
+def settle_identities(
+    merged: pd.DataFrame, scraped: pd.DataFrame, audited_fields: dict[str, list[str]]
+) -> pd.DataFrame:
+    """``merged`` with the free cash flow and the working capital worked out again
+    where the audited layer changed one of the figures they are made of and not
+    them: next to an audited cash flow of 8, the 3 of a scraped one of 4 stayed."""
+    held = scraped.reindex(merged.index)
+    out = merged.copy()
+    for field, (first, second, sign) in IDENTITIES.items():
+        worked_out = merged[first] + sign * merged[second]
+        changed = pd.Series(False, index=merged.index)
+        for part in (first, second):
+            before = held[part]
+            changed |= before.notna() & ((merged[part] - before).abs() > 1e-6 * before.abs())
+        own = pd.Series([field in audited_fields.get(str(p), []) for p in merged.index], index=merged.index)
+        out[field] = merged[field].mask(changed & ~own & worked_out.notna(), worked_out)
+    return out

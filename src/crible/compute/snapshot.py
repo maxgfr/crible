@@ -27,6 +27,7 @@ from crible.compute.canonical import (
     build_canonical,
     drop_partial_periods,
     price_shares,
+    settle_identities,
     yoy_growth,
 )
 from crible.compute.extras import compute_extras
@@ -126,10 +127,12 @@ def build_symbol_snapshot(
     at which close (``compute/share_counts.py``). ``class_ratio``: of this class
     for one of the class Yahoo counts in. ``splits_until``: the day the split
     events were last asked for."""
-    canonical, audited_fields = _merge_audited(build_canonical(frames), audited_frames, symbol)
+    canonical, audited_fields = _merge_audited(
+        build_canonical(frames, average_from_end=False), audited_frames, symbol
+    )
     if canonical.empty:
         return pd.DataFrame()
-    canonical = _end_shares_as_filed(canonical, frames, splits or [], audited_fields)
+    canonical, as_filed = _shares_as_filed(canonical, frames, splits or [], audited_fields)
     price_asof: str | None = None
     if price is None:
         # _resolve_price derives the bars' features itself
@@ -160,7 +163,7 @@ def build_symbol_snapshot(
         # an all-NaN price keeps the price-ratio columns, empty
         price = price * factor if factor is not None else pd.Series(float("nan"), index=price.index)
     if price is not None:
-        split = _split_factor(canonical, frames, splits or [], price_asof, audited_fields)
+        split = _split_factor(canonical, frames, splits or [], price_asof, as_filed)
         if receipts == NOT_A_RECEIPT and quoted_price > 0:
             settled = settle_share_counts(
                 canonical,
@@ -200,24 +203,39 @@ def _merge_audited(
     takes the audited frames as its base. Returns the per-period list of
     fields that came from the audited layer."""
     if not audited_frames:
-        return canonical, {}
+        return _averages_from_ends(canonical, {}), {}
     from crible.compute.reconcile import align_periods, reconcile
     from crible.providers.edgar import MIN_PLAUSIBLE_SHARES
 
-    audited = build_canonical(audited_frames)
+    audited = build_canonical(audited_frames, average_from_end=False)
     # raw parsed before the source floor existed still carries MCD's 713.4
     # "shares": a scale error never outranks the scraped count
     for column in ("shares_outstanding", "shares_outstanding_end"):
         audited[column] = audited[column].where(audited[column] >= MIN_PLAUSIBLE_SHARES)
     if canonical.empty:
         fields = {str(p): [c for c in audited.columns if pd.notna(audited.loc[p, c])] for p in audited.index}
-        return audited, fields
+        return _averages_from_ends(audited, fields), fields
     if audited.empty:
-        return canonical, {}
+        return _averages_from_ends(canonical, {}), {}
     result = reconcile(canonical, align_periods(audited, canonical.index), symbol=symbol)
     # again on the union: a source with no flow of its own kept all its dates
-    merged = drop_partial_periods(result.merged)
-    return merged, {p: f for p, f in result.audited_fields.items() if p in merged.index}
+    merged = drop_partial_periods(settle_identities(result.merged, canonical, result.audited_fields))
+    fields = {p: f for p, f in result.audited_fields.items() if p in merged.index}
+    return _averages_from_ends(merged, fields), fields
+
+
+def _averages_from_ends(canonical: pd.DataFrame, audited_fields: dict[str, list[str]]) -> pd.DataFrame:
+    """The period-end share count where no source gives the average of the year,
+    as audited as it is itself: the one of a filing stood for a scraped average
+    that was the right one."""
+    if canonical.empty:
+        return canonical
+    average, end = canonical["shares_outstanding"], canonical["shares_outstanding_end"]
+    for period in canonical.index[average.isna() & end.notna()]:
+        fields = audited_fields.get(str(period), [])
+        if "shares_outstanding_end" in fields:
+            fields.append("shares_outstanding")
+    return canonical.assign(shares_outstanding=average.fillna(end))
 
 
 def _fill_features(primary: dict, fallback: dict | None) -> dict:
@@ -291,10 +309,10 @@ def _split_factor(
     frames: dict[tuple[str, str], pd.DataFrame],
     splits: list[tuple[str, float]],
     price_asof: str | None,
-    audited_fields: dict[str, list[str]],
+    as_filed: set[str],
 ) -> float:
     """Cumulative split ratio between the latest period's share count and the
-    price: splits dated after the period end (and, when the count is Yahoo's,
+    price: splits dated after the period end (and, for a count not ``as_filed``,
     after the statements' fetch — Yahoo restates counts for past splits), up
     to the price date. Sources: the crawled bars' "Stock Splits" column and
     the dump's split events."""
@@ -302,7 +320,10 @@ def _split_factor(
     if pd.isna(end):
         return 1.0
     after = end
-    if "shares_outstanding" not in audited_fields.get(str(canonical.index[-1]), []):
+    # the count the price is multiplied by, not always the average
+    priced = price_shares(canonical).iloc[-1] == canonical["shares_outstanding_end"].iloc[-1]
+    field = "shares_outstanding_end" if priced else "shares_outstanding"
+    if field not in as_filed:
         after = max(after, fetched)
     until = pd.to_datetime(str(price_asof)[:10], errors="coerce") if price_asof else pd.NaT
     return _cumulative_split(frames, splits, after, until)
@@ -335,32 +356,34 @@ def _price_before(
     return None if pd.isna(day) or pd.isna(until) else crawled[0] / _cumulative_split({}, splits, day, until)
 
 
-def _end_shares_as_filed(
+def _shares_as_filed(
     canonical: pd.DataFrame,
     frames: dict[tuple[str, str], pd.DataFrame],
     splits: list[tuple[str, float]],
     audited_fields: dict[str, list[str]],
-) -> pd.DataFrame:
-    """Both share counts of a period on one basis. An audited average counts
-    the shares of before a split that follows the latest year, Yahoo's
-    period-end count those of after it: one price cannot meet both. The
-    period-end count goes back to the filing's basis, in every year where that
-    is what brings the two together."""
+) -> tuple[pd.DataFrame, set[str]]:
+    """Both share counts of a period on one basis, and which of the latest year
+    are on the filing's. An audited one counts the shares of before a split that
+    follows the latest year, Yahoo's those of after it: one price cannot meet
+    both. Yahoo's goes back to the filing's basis, in every year where that is
+    what brings the two together."""
+    latest = set(SHARE_FIELDS) & set(audited_fields.get(str(canonical.index[-1]), []))
     end, fetched = _count_dates(canonical, frames)
     if pd.isna(end) or fetched <= end:
-        return canonical
+        return canonical, latest
     ratio = _cumulative_split(frames, splits, end, fetched)
     if ratio == 1.0:
-        return canonical
-    audited = [audited_fields.get(str(period), []) for period in canonical.index]
-    mixed = np.array(["shares_outstanding" in f and "shares_outstanding_end" not in f for f in audited])
-    average, held = (
-        canonical[field].where(canonical[field] > 0)
-        for field in ("shares_outstanding", "shares_outstanding_end")
-    )
-    closer = np.log(held / ratio / average).abs() < np.log(held / average).abs()
-    as_filed = canonical["shares_outstanding_end"].where(~(mixed & closer), held / ratio)
-    return canonical.assign(shares_outstanding_end=as_filed)
+        return canonical, latest
+    counts = {}
+    for field, other in (SHARE_FIELDS, SHARE_FIELDS[::-1]):
+        audited = [audited_fields.get(str(period), []) for period in canonical.index]
+        mixed = np.array([other in f and field not in f for f in audited])
+        held, filed = (canonical[f].where(canonical[f] > 0) for f in (field, other))
+        closer = np.log(held / ratio / filed).abs() < np.log(held / filed).abs()
+        counts[field] = canonical[field].where(~(mixed & closer), held / ratio)
+        if (mixed & closer).iloc[-1]:
+            latest = latest | {field}
+    return canonical.assign(**counts), latest
 
 
 def _count_dates(
