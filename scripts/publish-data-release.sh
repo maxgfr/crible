@@ -42,9 +42,14 @@
 #     would silently revert its work. Override: CRIBLE_ALLOW_DIVERGED=1.
 #   - SHRINK: snapshot_symbols may not fall below 90% of the live value — a
 #     run that restored nothing (or crawled into a wall) would otherwise
-#     replace a big dataset with a thin one. Override: CRIBLE_ALLOW_SHRINK=1.
+#     replace a big dataset with a thin one. Nor may universe_rows fall below
+#     80%, or any *_eur column below half of its live count (`eur_filled`; a
+#     tenth of the companies next to a manifest from before that field): the
+#     exchange rates were missing. And the archive has every store the live one
+#     has (`stores`: issuers.parquet, the reference mirrors...): a run on older
+#     code leaves out the ones it does not know. Override: CRIBLE_ALLOW_SHRINK=1.
 #   No live release (or a legacy one without manifest.json) = first publish:
-#   nothing to protect, both guards are skipped. A dataset without a restore
+#   nothing to protect, the guards are skipped. A dataset without a restore
 #   record (first run after this guard shipped, or a from-scratch local data
 #   dir) only gets a warning on DIVERGED; SHRINK still applies.
 #
@@ -107,6 +112,9 @@ fi
 workdir="$(mktemp -d)"
 trap 'rm -rf "$workdir"' EXIT
 
+# what the archive will hold: an incomplete dataset stops here
+python3 src/crible/dataset.py data "$data_dir" >"$workdir/data-files"
+
 # ---- pre-publish guards (see header) ----------------------------------------
 live_exists=0
 if release_exists; then live_exists=1; fi
@@ -122,7 +130,7 @@ if [ "$live_exists" = 1 ]; then
     retry 3 gh release download data-latest --pattern manifest.json \
       --dir "$workdir/live" --clobber
     guarded=(--guarded "$workdir/live/manifest.json")
-    python3 - "$workdir/live/manifest.json" site-data/manifest.json "$restored_record" <<'PY'
+    python3 - "$workdir/live/manifest.json" site-data/manifest.json "$restored_record" "$workdir/data-files" <<'PY'
 import json
 import os
 import sys
@@ -134,6 +142,15 @@ record_path = Path(sys.argv[3])
 failed = False
 
 
+def refuse(msg, override="CRIBLE_ALLOW_SHRINK"):
+    global failed
+    if os.environ.get(override) == "1":
+        print(f"WARNING ({override}=1): {msg}", file=sys.stderr)
+    else:
+        print(f"refusing to release: {msg} (override: {override}=1)", file=sys.stderr)
+        failed = True
+
+
 def generation(m):
     return {"generated_at": m.get("generated_at"), "commit": m.get("commit")}
 
@@ -141,17 +158,12 @@ def generation(m):
 if record_path.is_file():
     restored = json.loads(record_path.read_text())
     if generation(restored) != generation(live):
-        msg = (
+        refuse(
             f"live data-latest changed since this dataset was restored: "
-            f"restored {generation(restored)}, live now {generation(live)}"
+            f"restored {generation(restored)}, live now {generation(live)} — publishing "
+            "would revert the newer release; re-run from a fresh restore",
+            "CRIBLE_ALLOW_DIVERGED",
         )
-        if os.environ.get("CRIBLE_ALLOW_DIVERGED") == "1":
-            print(f"WARNING (CRIBLE_ALLOW_DIVERGED=1): {msg}", file=sys.stderr)
-        else:
-            print(f"refusing to release: {msg} — publishing would revert the newer "
-                  "release; re-run from a fresh restore (override: "
-                  "CRIBLE_ALLOW_DIVERGED=1)", file=sys.stderr)
-            failed = True
 else:
     print(f"WARNING: no restore record ({record_path}) — cannot tell whether the live "
           "release changed since this dataset was built", file=sys.stderr)
@@ -159,13 +171,27 @@ else:
 live_n = int(live.get("snapshot_symbols") or 0)
 new_n = int(new.get("snapshot_symbols") or 0)
 if live_n and new_n < 0.9 * live_n:
-    msg = f"snapshot_symbols would shrink {live_n} -> {new_n} (< 90% of the live release)"
-    if os.environ.get("CRIBLE_ALLOW_SHRINK") == "1":
-        print(f"WARNING (CRIBLE_ALLOW_SHRINK=1): {msg}", file=sys.stderr)
-    else:
-        print(f"refusing to release: {msg} (override: CRIBLE_ALLOW_SHRINK=1)",
-              file=sys.stderr)
-        failed = True
+    refuse(f"snapshot_symbols would shrink {live_n} -> {new_n} (< 90% of the live release)")
+
+rows, new_rows = int(live.get("universe_rows") or 0), int(new.get("universe_rows") or 0)
+if new_rows < 0.8 * rows:
+    refuse(f"universe_rows would shrink {rows} -> {new_rows} (< 80% of the live release)")
+
+filled = live.get("eur_filled")
+if filled is None:  # published before the export counted them: only the names are known
+    columns = (live.get("browser") or {}).get("columns") or []
+    floors = {c: 0.1 * new_n for c in columns if c.endswith("_eur")}
+else:
+    floors = {column: 0.5 * count for column, count in filled.items()}
+in_euros = new.get("eur_filled") or {}
+lost = [f"{c} ({in_euros.get(c, 0)} rows)" for c, floor in floors.items() if in_euros.get(c, 0) < floor]
+if lost:
+    refuse(f"the amounts in euros would be gone: {', '.join(sorted(lost))} — no exchange rates?")
+
+packed = Path(sys.argv[4]).read_text().splitlines()
+gone = [s for s in live.get("stores") or () if not any(f == s or f.startswith(f"{s}/") for f in packed)]
+if gone:
+    refuse(f"the archive would lose {', '.join(gone)}, which the live one has")
 print(f"guards: live snapshot_symbols={live_n}, new={new_n}")
 sys.exit(1 if failed else 0)
 PY
@@ -177,11 +203,10 @@ else
 fi
 
 # ---- build the assets -------------------------------------------------------
-# Both lists come first: an incomplete dataset stops here, and so does an
-# export that mixes two, or that is not the one of this dataset. The
-# rolling budget window (budget-state.json) is on the first one, so chained CI
-# crawls resume it instead of double-spending the hour (NFR-007).
-python3 src/crible/dataset.py data "$data_dir" >"$workdir/data-files"
+# The list of the export comes first, like that of the dataset: an export that
+# mixes two, or that is not the one of this dataset, stops here. The rolling
+# budget window (budget-state.json) is on the list of the dataset, so chained
+# CI crawls resume it instead of double-spending the hour (NFR-007).
 cp site-data/inventory.json "$workdir/inventory.json" 2>/dev/null || true # named by the next line
 python3 src/crible/dataset.py site site-data "$data_dir" >"$workdir/site-files"
 

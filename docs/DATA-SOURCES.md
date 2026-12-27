@@ -81,6 +81,16 @@ from the mirror. This is the "self-hosted at the call level" contract.
 Two small mirrors are published with the dataset: the ECB rates and the filers'
 statement currencies (`mirror/fx/rates.json`, `mirror/defeatbeta/company_tickers.json`).
 Every run asks their source again, and has the last-good copy when it is down.
+Every job that publishes asks for them, and a publish without the amounts in
+euros the live release has is refused (`scripts/publish-data-release.sh`).
+
+**A source that comes back with a fraction is a source that is down.** The copy
+held stays, and the next run asks again, when the universe has under 80% of the
+listings held, the ticker directory under 80% of the currencies, the split table
+under 80% of the splits; when a FSDS quarter lacks one of its two files; and when
+an identifier mapping gives more than 1% of a source's listings (and more than
+20) to another company. A listing that really changes company keeps its files
+until the source has answered for the new one, then loses those of every source.
 
 ### New audited sources
 

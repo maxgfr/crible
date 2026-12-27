@@ -440,3 +440,27 @@ def test_export_refuses_a_universe_without_rows(data_dir, tmp_path_factory) -> N
     with pytest.raises(SiteExportError, match="universe"):
         export_site(data_dir, out, min_symbols=2)
     assert not list(out.iterdir())
+
+
+def test_export_says_what_the_next_publish_must_not_lose(data_dir, tmp_path_factory) -> None:
+    """The gate of the publish reads the manifest alone: the amounts in euros
+    a visitor filters on, and the stores the archive will have."""
+    rows = make_snapshot(["AIR.PA", "SAP.DE", "AAPL"])
+    publish_snapshot(rows.assign(revenue_eur=[1.0, 2.0, None], cap_eur=None), data_dir)
+    for name in ("raw/provider=esef/symbol=AIR.PA/income-annual-000000000001000.parquet", "issuers.parquet"):
+        (data_dir / name).parent.mkdir(parents=True, exist_ok=True)
+        (data_dir / name).write_bytes(b"PAR1 rows PAR1")
+    (data_dir / "mirror/fx").mkdir(parents=True)
+    (data_dir / "mirror/fx/rates.json").write_text("{}")
+    (data_dir / "events").mkdir()
+    (data_dir / "events/notes.txt").write_text("not of the dataset")
+
+    manifest = export_site(data_dir, tmp_path_factory.mktemp("site"), min_symbols=2)
+    assert manifest["eur_filled"] == {"cap_eur": 0, "revenue_eur": 2}
+    assert manifest["stores"] == [
+        "raw",
+        "snapshot",
+        "universe.parquet",
+        "issuers.parquet",
+        "mirror/fx/rates.json",
+    ]

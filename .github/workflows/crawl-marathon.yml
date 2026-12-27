@@ -25,8 +25,10 @@
 #   - the 05:13 slot skips Monday — import-prices owns Monday 06:13.
 #
 # Marathon = crawl ONLY: --esef-limit 0 --edgar-limit 0 are hard no-ops (no
-# GLEIF, no entities paging, no SEC), --no-fetch-gleif --no-fetch-fx skip
-# the mirrors. The nightly keeps the audited layers and the price top-up.
+# GLEIF, no entities paging, no SEC), --no-fetch-gleif skips that mirror. The
+# exchange rates and the statement currencies (two small files) are asked for
+# like in every job that publishes: the compute converts with them. The
+# nightly keeps the audited layers and the price top-up.
 
 name: crawl-marathon
 
@@ -118,6 +120,10 @@ jobs:
       CRIBLE_DATA_DIR: data
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # the job may have waited for hours behind another publisher: the code
+          # of the event would then be older than the dataset it restores
+          ref: main
 
       - name: Complete or undo an interrupted publish
         env:
@@ -154,10 +160,11 @@ jobs:
             --deadline "$CRAWL_DEADLINE" \
             --max-minutes 320 \
             --esef-limit 0 --edgar-limit 0 \
-            --no-fetch-gleif --no-fetch-fx
+            --no-fetch-gleif
 
       - name: Export the static site artifacts (min-symbols gate)
-        run: uv run crible export-site --out site-data --min-symbols 50
+        # the manifest names the commit that was checked out, not the event's
+        run: GITHUB_SHA="$(git rev-parse HEAD)" uv run crible export-site --out site-data --min-symbols 50
 
       - name: Publish the rolling data-latest release assets
         env:

@@ -53,6 +53,10 @@ jobs:
       CRIBLE_DATA_DIR: data
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # the job may have waited for hours behind another publisher: the code
+          # of the event would then be older than the dataset it restores
+          ref: main
 
       - name: Complete or undo an interrupted publish
         env:
@@ -150,7 +154,8 @@ jobs:
         run: uv run crible compute
 
       - name: Export the static site artifacts (min-symbols gate)
-        run: uv run crible export-site --out site-data --min-symbols 50
+        # the manifest names the commit that was checked out, not the event's
+        run: GITHUB_SHA="$(git rev-parse HEAD)" uv run crible export-site --out site-data --min-symbols 50
 
       - name: Publish the rolling data-latest release assets
         env:

@@ -84,6 +84,24 @@ _REFERENCES = ("mirror/fx/rates.json", "mirror/defeatbeta/company_tickers.json")
 # request window (budget-state.json) is about this machine's calls, not data
 _REPLACED = (*_DATA, "status.json", ".restored-manifest.json")
 
+
+def held_stores(data_dir: Path) -> list[str]:
+    """The stores this dataset has a file in. The manifest names them: an
+    archive that comes without one of the previous archive's was made by a run
+    that did not know it."""
+    held = []
+    for name in (*_DATA, *_REFERENCES):
+        store = data_dir / name
+        files = (
+            f"{Path(folder).relative_to(data_dir).as_posix()}/{file}"
+            for folder, _, found in os.walk(store)
+            for file in found
+        )
+        if store.is_file() or any(map(is_dataset_file, files)):
+            held.append(name)
+    return held
+
+
 SITE_FILES = (
     "universe.parquet",
     "snapshot.parquet",
