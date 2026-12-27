@@ -434,3 +434,33 @@ def test_defer_covered_symbols_counts_any_dump_series_source(tmp_path) -> None:
     con.execute(SCHEMA)
     con.execute("INSERT INTO crawl_tasks (symbol, priority, next_due) VALUES ('SAP.DE', 1, 0)")
     assert defer_covered_symbols(con, tmp_path, now=1_000_000.0) == 1
+
+
+def test_a_split_table_that_does_not_come_down_holds_the_prices_back(tmp_path) -> None:
+    """2:1 split: the bars already say $50, the filed shares are still those
+    from before. Without the split event the company is worth half, so the
+    prices wait for the night when everything comes down."""
+    import pytest
+
+    _universe(tmp_path)
+    tables = _tables_with_events(tmp_path)
+    import_defeatbeta(tmp_path, tables=tables)
+    stored = [
+        tmp_path / "prices-latest.parquet",
+        tmp_path / "prices" / "defeatbeta.parquet",
+        *sorted((tmp_path / "events").glob("*.parquet")),
+    ]
+    before = {path: path.read_bytes() for path in stored}
+    assert len(before) == 5
+
+    bars = pd.read_parquet(tables["prices"])
+    bars.assign(close=bars["close"] / 2).to_parquet(tables["prices"], index=False)
+    pd.DataFrame({"symbol": ["AAPL"], "report_date": ["2026-05-08"], "amount": [0.5]}).to_parquet(
+        tables["dividends"], index=False
+    )
+    with pytest.raises(Exception, match="gone"):
+        import_defeatbeta(tmp_path, tables=tables | {"shares": str(tmp_path / "gone.parquet")})
+    assert {path: path.read_bytes() for path in stored} == before
+
+    import_defeatbeta(tmp_path, tables=tables)
+    assert load_prices_latest(tmp_path).set_index("symbol").loc["AAPL", "close"] == 56.0

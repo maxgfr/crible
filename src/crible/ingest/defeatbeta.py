@@ -103,6 +103,12 @@ def import_defeatbeta(data_dir: Path | str, tables: dict[str, str] | None = None
     read; ``report_date`` is an ISO string, safe to compare lexically).
     defeatbeta ships split-adjusted bars without a separate adjusted close,
     so ``adj_close`` stays NULL — never fabricated (the Stooq rule).
+
+    Bars and capital events go together: prices from after a split next to
+    the share count from before it halve a company. Every table is read before
+    anything is written, and the distillate, whose ``imported_at`` tells the
+    nightly job that this import is fresh, is written last. A table that does
+    not come down leaves everything as it was, and is retried the next night.
     """
     tables = tables if tables is not None else DB_TABLES
     known = universe_symbols(data_dir)
@@ -130,6 +136,7 @@ def import_defeatbeta(data_dir: Path | str, tables: dict[str, str] | None = None
         ).fetchdf()
     finally:
         con.close()
+    events = _read_events(tables, known)
 
     now = time.time()
     records: list[dict] = []
@@ -140,11 +147,11 @@ def import_defeatbeta(data_dir: Path | str, tables: dict[str, str] | None = None
         records.append({"symbol": symbol, **features, "source": "defeatbeta", "imported_at": now})
     fresh = pd.DataFrame(records)
     skipped = total_symbols - len(fresh)
-    if not fresh.empty:
-        _merge_and_publish(data_dir, fresh)
+    _write_events(data_dir, events)
     if len(series):
         write_series(data_dir, "defeatbeta", series.assign(source="defeatbeta"))
-    _import_events(data_dir, tables, known)
+    if not fresh.empty:
+        _merge_and_publish(data_dir, fresh)
     log.info("import-prices: %d symbols from defeatbeta (%d outside the universe)", len(fresh), skipped)
     return ImportReport(source="defeatbeta", imported=len(fresh), skipped_unknown=skipped)
 
@@ -246,9 +253,9 @@ def import_defeatbeta_fundamentals(
     return ImportReport(source="defeatbeta", imported=len(written), skipped_unknown=len(gap) - len(written))
 
 
-def _import_events(data_dir: Path | str, tables: dict[str, str], known: set[str]) -> None:
-    """Dividends, splits and shares outstanding → data/events/ (published;
-    the release restore→publish cycle is the last-good guarantee)."""
+def _read_events(tables: dict[str, str], known: set[str]) -> dict[str, pd.DataFrame]:
+    """Dividends, splits and shares outstanding of the known symbols."""
+    events: dict[str, pd.DataFrame] = {}
     for name, select in _EVENT_SELECTS.items():
         url = tables.get(name)
         if url is None:
@@ -259,18 +266,26 @@ def _import_events(data_dir: Path | str, tables: dict[str, str], known: set[str]
         finally:
             con.close()
         frame = frame[frame["symbol"].isin(known)].reset_index(drop=True)
-        if not len(frame):
-            continue
-        frame = frame.assign(date=pd.to_datetime(frame["date"]).dt.date, source="defeatbeta")
-        directory = Path(data_dir) / EVENTS_DIR
+        if len(frame):  # an empty table never replaces the last good one
+            events[name] = frame.assign(date=pd.to_datetime(frame["date"]).dt.date, source="defeatbeta")
+    return events
+
+
+def _write_events(data_dir: Path | str, events: dict[str, pd.DataFrame]) -> None:
+    """→ data/events/ (published; the release restore→publish cycle is the
+    last-good guarantee)."""
+    directory = Path(data_dir) / EVENTS_DIR
+    staged: list[tuple[Path, Path]] = []
+    for name, frame in events.items():
         directory.mkdir(parents=True, exist_ok=True)
-        final = directory / f"defeatbeta-{name}.parquet"
         tmp = directory / f".tmp-defeatbeta-{name}.parquet"
         frame.to_parquet(tmp, index=False)
-        tmp.rename(final)
+        staged.append((tmp, directory / f"defeatbeta-{name}.parquet"))
         log.info(
             "import-prices: %d defeatbeta %s events for %d symbols",
             len(frame),
             name,
             frame["symbol"].nunique(),
         )
+    for tmp, final in staged:
+        tmp.rename(final)
