@@ -241,10 +241,21 @@ def map_tv_symbol(country: str, exchange: str, ticker: str) -> tuple[str, ...]:
     return tuple(f"{ticker}{suffix}" for suffix in suffixes)
 
 
-def _scan_body(offset: int) -> dict:
+# American receipts are typed apart (« dr »). Their row gives the company's cap
+# next to the receipt's price: how many receipts the company is worth, what no
+# other source says (compute/receipts.py). Only the US scan asks for them:
+# elsewhere they are receipts on American shares by the thousand
+SCAN_TYPES = {"america": ("stock", "dr")}
+
+
+def _scan_types(country: str) -> tuple[str, ...]:
+    return SCAN_TYPES.get(country, ("stock",))
+
+
+def _scan_body(offset: int, country: str) -> dict:
     return {
         "columns": SCAN_COLUMNS,
-        "filter": [{"left": "type", "operation": "equal", "right": "stock"}],
+        "filter": [{"left": "type", "operation": "in_range", "right": list(_scan_types(country))}],
         "range": [offset, offset + PAGE_SIZE],
         "sort": {"sortBy": "market_cap_basic", "sortOrder": "desc"},
     }
@@ -255,7 +266,7 @@ def scan_country(country: str, http) -> list[dict]:
     rows: list[dict] = []
     offset = 0
     while offset < MAX_ROWS_PER_COUNTRY:
-        response = http.post(SCAN_URL.format(country=country), json=_scan_body(offset))
+        response = http.post(SCAN_URL.format(country=country), json=_scan_body(offset, country))
         response.raise_for_status()
         payload = response.json()
         if "data" not in payload or "totalCount" not in payload:
@@ -399,7 +410,8 @@ def import_tradingview(
         raise TradingViewError(f"every country failed: {', '.join(failed) or 'none requested'}")
 
     table = pd.DataFrame(collected)
-    table = table[table["type"] == "stock"]  # belt and braces vs schema drift
+    # belt and braces vs schema drift
+    table = table[[t in _scan_types(c) for t, c in zip(table["type"], table["country"], strict=True)]]
     known = universe_symbols(data_dir)
     table = _match_universe(table, known, _universe_isin_table(data_dir))
     if "fundamental_currency_code" not in table.columns:
@@ -416,6 +428,7 @@ def import_tradingview(
             "symbol",
             "tv_symbol",
             "description",
+            "type",
             "subtype",
             "isin",
             "market_cap_basic",

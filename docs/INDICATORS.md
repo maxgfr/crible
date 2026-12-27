@@ -724,9 +724,17 @@ recompute ships them):
   bars in dollars are read, by the snapshot and by the price chart. No American price → no bar.
 - **Receipts of a fraction of a share carry no price-based column.** A Brazilian (`COWC34.SA`) or
   Canadian (`COST.TO`, « CDR ») receipt is a fraction of the foreign share in a ratio no source
-  gives, while the share count is the company's: use the company's own listing. American receipts
-  keep their price, and one that stands for several shares (or for a part of one) is off by that
-  ratio.
+  gives, while the share count is the company's: use the company's own listing.
+- **American receipts are counted in receipts.** One stands for several shares (Shell two, HDFC
+  Bank three) or for a part of one (adidas, a half), and Yahoo counts the company in either unit.
+  The TradingView census gives the company's market value and the receipt's price on one row, hence
+  how many receipts the company is worth: each share count that is a whole multiple or fraction of
+  it (a ratio receipts are issued at, within 8 %) is divided by that ratio. When the receipt is
+  not in the census, or the two agree on no whole ratio, the price-based columns are `NaN`; a
+  single count that agrees is enough, and the other is dropped. The ratio also holds for the
+  foreign lines under the receipt's ISIN. A line whose price is not the census's (the share
+  itself, a receipt split since) is not converted, and is priced only if that gives the census's
+  market value.
 - **TTM**: the source (audited 10-Q or scraped) whose last quarter is the most recent wins; once
   the annual report is out, the fiscal year replaces an older window (a 10-K has no separate
   fourth quarter); a window ending more than 200 days before the price date is dropped.

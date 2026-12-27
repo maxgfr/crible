@@ -1,0 +1,165 @@
+"""American depositary receipts that stand for several shares, or for a part
+of one: Shell's is two shares, Vodafone's ten, adidas' a half.
+
+Yahoo serves a receipt the company's statements, and counts the company in
+receipts in one column and in shares in the other. The price of a receipt over
+a count in shares put Shell at twice its value.
+
+No source gives the ratio. The cap census gives both sides of it: on one row,
+the company's market value and the receipt's price, hence how many receipts the
+whole company is worth. A share count that is a whole multiple (or a whole
+fraction) of that is one in shares, and the multiple is the ratio. Two
+independent sources agree then; when they do not, nothing is priced. The line's
+own price has to be the one the census saw: Hermès' receipt was split between a
+stored bar and the census, and a count of after the split met a price of before.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+
+import pandas as pd
+
+from crible.compute.canonical import SHARE_FIELDS, price_shares
+
+# the ratios banks issue receipts at (and their inverses)
+RATIOS = (2, 3, 4, 5, 6, 8, 10, 15, 20, 25, 30, 40, 50, 60, 80, 100, 200, 250, 500, 1000)
+# how far from the ratio the two sources may be: they count a few months apart
+RATIO_TOLERANCE = 0.08
+# a count this close to the census's is already one in receipts (buybacks, an
+# average over the year); two prices this close are those of one security
+SAME = (0.8, 1.25)
+# two counts of one company closer than this are in one unit, whatever was
+# issued during the year: nearer to one another than to the smallest ratio
+ONE_UNIT = (0.7, 1.4)
+
+# what a symbol's record says when the census does not give a count
+NOT_A_RECEIPT = 0.0
+UNKNOWN = -1.0
+
+
+@dataclass(frozen=True)
+class ReceiptCensus:
+    """symbol → how many of its receipts the whole company is worth, or
+    ``UNKNOWN``; any other symbol is no receipt. ``complete`` is False when the
+    census has no receipt at all (an older one, a failed scan of the US):
+    what the rows were built with still holds then."""
+
+    counts: dict[str, float]
+    # the receipt's price in dollars, that the line's own is compared with
+    closes: dict[str, float]
+    complete: bool
+
+    def count(self, symbol: str, stored: float | None = None) -> float:
+        if not self.complete and stored is not None:
+            return stored
+        return self.counts.get(symbol, NOT_A_RECEIPT)
+
+
+def american_receipts(universe: pd.DataFrame) -> pd.Series:
+    """The listings the universe itself gives away as receipts: a US ISIN on a
+    foreign company, or a name that says so."""
+    country = universe["country"].astype("string")
+    foreign = country.notna() & (country != "US").fillna(False)
+    us_isin = universe["isin"].astype("string").str.startswith("US").fillna(False)
+    named = universe["name"].astype("string").str.contains(r"\bAD[RS]s?\b|American Depositary", regex=True)
+    return ((us_isin & foreign) | named.fillna(False)).astype(bool)
+
+
+def load_receipts(data_dir: Path | str) -> ReceiptCensus:
+    try:
+        universe = pd.read_parquet(
+            Path(data_dir) / "universe.parquet", columns=["symbol", "isin", "country", "name"]
+        )
+    except (OSError, ValueError, KeyError):  # nothing says what a receipt is
+        return ReceiptCensus({}, {}, complete=False)
+    try:
+        census = pd.read_parquet(
+            Path(data_dir) / "caps" / "tradingview.parquet",
+            columns=["symbol", "isin", "market_cap", "close", "country", "type"],
+        )
+    except (OSError, ValueError, KeyError):  # none, or older than the type column
+        census = pd.DataFrame(columns=["symbol", "isin", "market_cap", "close", "country", "type"])
+    census = census[census["country"] == "america"]
+    receipts = census[(census["type"] == "dr") & (census["market_cap"] > 0) & (census["close"] > 0)]
+    receipts = receipts.assign(count=receipts["market_cap"] / receipts["close"])
+    shares = census[census["type"] == "stock"]
+
+    symbols, isins = universe["symbol"].astype(str), universe["isin"]
+    listed = ~symbols.str.contains(".", regex=False)
+    # an American line is looked up by its own symbol first: the universe also
+    # gives the receipt's ISIN to some lines of the share itself
+    typed_share = symbols.isin(shares["symbol"].dropna()) | (
+        isins.isin(shares["isin"].dropna()) & ~isins.isin(receipts["isin"].dropna())
+    )
+    by_symbol = receipts.dropna(subset=["symbol"]).drop_duplicates("symbol").set_index("symbol")["count"]
+    by_isin = receipts.dropna(subset=["isin"]).drop_duplicates("isin").set_index("isin")
+    own = symbols.map(by_symbol).where(listed).astype(float)
+    shared = own.isna() & ~typed_share & isins.isin(by_isin.index)
+    count = own.where(~shared, isins.map(by_isin["count"]).astype(float))
+    close_of = receipts.dropna(subset=["symbol"]).drop_duplicates("symbol").set_index("symbol")["close"]
+    close = symbols.map(close_of).where(~shared, isins.map(by_isin["close"])).astype(float)
+    count = count.mask(count.isna() & american_receipts(universe) & ~typed_share, UNKNOWN)
+    known = count.notna()
+    return ReceiptCensus(
+        counts=dict(zip(symbols[known], count[known], strict=True)),
+        closes=dict(zip(symbols[count > 0], close[count > 0], strict=True)),
+        complete=bool(len(receipts)),
+    )
+
+
+def _same(ratio: float) -> bool:
+    return SAME[0] <= ratio <= SAME[1]
+
+
+def whole_ratio(ratio: float) -> float | None:
+    """What a share count is divided by to be one in receipts: 1, a ratio
+    receipts are issued at or its inverse — None for anything else."""
+    if not ratio > 0:
+        return None
+    if _same(ratio):
+        return 1.0
+    size = max(ratio, 1 / ratio)
+    whole = min(RATIOS, key=lambda candidate: abs(size / candidate - 1))
+    if abs(size / whole - 1) > RATIO_TOLERANCE:
+        return None
+    return float(whole) if ratio > 1 else 1 / whole
+
+
+def in_receipts(
+    canonical: pd.DataFrame,
+    receipts: float,
+    split: float = 1.0,
+    parity: float | None = None,
+) -> pd.DataFrame | None:
+    """``canonical`` with its share counts in receipts, so that a receipt's
+    price makes the company's market value; None when the counts and the census
+    do not agree on a whole ratio. One count that agrees is enough: the other is
+    dropped, unless it is plainly in the same unit.
+
+    ``receipts``: how many the whole company is worth. ``split``: splits since
+    the statements. ``parity``: the line's price over the receipt's in the census
+    (NaN when they cannot be compared). Apart, they are not the same security:
+    a receipt split since, or the share itself, to which the universe also gives
+    the receipt's ISIN (Volkswagen in London). Nothing is converted then, and
+    the row is priced only if that makes the census's market value."""
+    if receipts == NOT_A_RECEIPT:
+        return canonical
+    if receipts < 0:
+        return None
+    if parity is not None and not _same(parity):
+        company = float(price_shares(canonical).iloc[-1]) * split / receipts
+        return canonical if _same(company) or _same(company * parity) else None
+    last = canonical.iloc[-1]
+    held = {field: float(last[field]) * split / receipts for field in SHARE_FIELDS if last[field] > 0}
+    ratios = {field: whole_ratio(ratio) for field, ratio in held.items()}
+    sure = next((field for field, ratio in ratios.items() if ratio), None)
+    if held and not sure:
+        return None
+    for field, ratio in ratios.items():
+        if not ratio and ONE_UNIT[0] <= held[field] / held[sure] <= ONE_UNIT[1]:
+            ratios[field] = ratios[sure]
+    return canonical.assign(
+        **{field: canonical[field] / (ratio or float("nan")) for field, ratio in ratios.items()}
+    )

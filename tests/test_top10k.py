@@ -601,3 +601,30 @@ def test_a_cap_read_in_pesos_is_not_carried_over() -> None:
     # offline there is no rate at all: nothing is known, and nothing is thrown away
     offline = build_cap_table(universe, None, None, previous, {}, NOW)
     assert offline["cap_eur"].notna().all()
+
+
+def test_the_cap_of_a_receipt_the_census_does_not_have_is_not_carried_over() -> None:
+    from crible.universe_caps import build_cap_table
+
+    previous = pd.DataFrame(
+        {
+            "symbol": ["TELDY", "GONE"],
+            "cap_eur": [3.2e10, 5e9],
+            "cap_asof": "2026-11-05",
+            "cap_source": "snapshot",
+            "top10k": True,
+        }
+    )
+    universe = _uni(
+        [
+            {"symbol": "TELDY", "isin": "US87939N1028", "country": "DE"},
+            {"symbol": "GONE", "isin": "US1912161007"},
+            {"symbol": "KO"},
+        ]
+    )
+    census = _census([{"symbol": "KO", "market_cap": 1.0}])
+    caps = build_cap_table(universe, census, None, previous, RATES, NOW).set_index("symbol")
+    assert pd.isna(caps.loc["TELDY", "cap_eur"]) and caps.loc["GONE", "cap_eur"] == 5e9
+    # the scan of the US failed: its absence says nothing
+    kept = build_cap_table(universe, None, None, previous, RATES, NOW).set_index("symbol")
+    assert kept.loc["TELDY", "cap_eur"] == 3.2e10

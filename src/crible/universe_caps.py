@@ -144,13 +144,19 @@ def snapshot_caps(data_dir: Path | str) -> pd.DataFrame | None:
 UNRATED_VENUES = {".SN": "CLP", ".BA": "ARS"}
 
 
-def _misread_carryover(symbols: pd.Series, rates: dict[str, float]) -> pd.Series:
-    """Previous caps that can only come from pesos read as dollars: no rate
-    ever converted them (IBM in Santiago ranked fifth in the world at 256
-    trillion euros), so the last known figure is not one to keep. Without
-    rates at all (offline) nothing is said."""
-    venue = symbols.astype(str).str.extract(r"(\.[A-Z]+)$", expand=False).map(UNRATED_VENUES)
-    return venue.notna() & ~venue.isin(set(rates)) & bool(rates)
+def _misread_carryover(caps: pd.DataFrame, rates: dict[str, float]) -> pd.Series:
+    """Previous caps that were never right, so that the last known figure is
+    not one to keep: pesos read as dollars, since no rate ever converted them
+    (IBM in Santiago ranked fifth in the world at 256 trillion euros), and an
+    American receipt the census does not have, sized by the snapshot at the
+    price of a receipt times a count of shares. Without rates (offline) or
+    without the US in the census, nothing is said."""
+    venue = caps["symbol"].astype(str).str.extract(r"(\.[A-Z]+)$", expand=False).map(UNRATED_VENUES)
+    pesos = venue.notna() & ~venue.isin(set(rates)) & bool(rates)
+    receipt = caps["isin"].astype("string").str.startswith("US").fillna(False) & (
+        caps["country"].astype("string") != "US"
+    ).fillna(False)
+    return pesos | (receipt & bool(caps["census_country"].eq("america").any()))
 
 
 def _census_is_fresh(asof, now: float) -> bool:
@@ -201,7 +207,7 @@ def build_cap_table(
         caps = caps.merge(prev, on="symbol", how="left")
     else:
         caps = caps.assign(prev_cap_eur=float("nan"), prev_asof=None, prev_source=None, prev_top10k=None)
-    caps["prev_cap_eur"] = caps["prev_cap_eur"].mask(_misread_carryover(caps["symbol"], rates))
+    caps["prev_cap_eur"] = caps["prev_cap_eur"].mask(_misread_carryover(caps, rates))
 
     cap_eur, cap_asof, cap_source = [], [], []
     for row in caps.itertuples():

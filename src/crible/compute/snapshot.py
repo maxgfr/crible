@@ -32,6 +32,7 @@ from crible.compute.extras import compute_extras
 from crible.compute.momentum import FEATURE_COLUMNS as MOMENTUM_COLUMNS
 from crible.compute.momentum import bars_features
 from crible.compute.ranks import attach_ranks
+from crible.compute.receipts import NOT_A_RECEIPT, in_receipts, load_receipts
 from crible.compute.ttm import TTM_COLUMNS, select_ttm, ttm_ratios
 from crible.compute.ratios import RATIO_DENYLIST, compute_ratios, price_dependent_ratio_columns
 from crible.compute.scores import all_scores
@@ -95,6 +96,8 @@ def build_symbol_snapshot(
     splits: list[tuple[str, float]] | None = None,
     preferred: bool = False,
     unpriced: bool = False,
+    receipts: float = NOT_A_RECEIPT,
+    receipt_close: float | None = None,
 ) -> pd.DataFrame:
     """One symbol's rows: merged canonical fields → price → per-period blocks
     → latest-row overlays (momentum, TTM) → provenance. ±inf never leaves:
@@ -106,7 +109,11 @@ def build_symbol_snapshot(
 
     ``preferred``: known to be a preferred share otherwise than by its symbol.
     ``unpriced``: the price cannot be set against the statements (it is in
-    another currency and theirs is unknown, or it buys a fraction of a share)."""
+    another currency and theirs is unknown, or it buys a fraction of a share).
+    ``receipts``: for an American receipt, how many the whole company is worth
+    (``compute/receipts.py``): its share counts are brought to receipts, and
+    without an answer nothing is priced. ``receipt_close``: the receipt's price
+    in dollars, that of this line unless it is not the receipt."""
     canonical, audited_fields = _merge_audited(build_canonical(frames), audited_frames, symbol)
     if canonical.empty:
         return pd.DataFrame()
@@ -125,15 +132,26 @@ def build_symbol_snapshot(
     if price is not None and (unpriced or preferred or is_preferred(symbol)):
         price = pd.Series(float("nan"), index=price.index)
     reporting = currency[1] if currency else None
+    parity = None
+    if price is not None and receipt_close:
+        quoted, _, rates = currency or (None, None, None)
+        to_dollars = price_factor(quoted, "USD", rates) if quoted else None
+        parity = float(price.iloc[-1]) * (to_dollars or float("nan")) / receipt_close
     if price is not None and currency:
         factor = price_factor(*currency)
         # an all-NaN price keeps the price-ratio columns, empty
         price = price * factor if factor is not None else pd.Series(float("nan"), index=price.index)
     if price is not None:
+        split = _split_factor(canonical, frames, splits or [], price_asof, audited_fields)
+        counted = in_receipts(canonical, receipts, split, parity)
+        if counted is None:
+            price = pd.Series(float("nan"), index=price.index)
+        else:
+            canonical = counted
         # a split after the fiscal year end: the statements still count the
         # old shares, so the price goes back to their basis (BKNG's 25:1 put
         # its market cap at 4 % of the real one)
-        price = price * _split_factor(canonical, frames, splits or [], price_asof, audited_fields)
+        price = price * split
 
     out = _period_blocks(canonical, price)
     _overlay_latest(out, canonical, price, price_asof, features, frames, audited_frames)
@@ -690,7 +708,7 @@ def is_fractional_receipt(symbol: str, name: str | None = None) -> bool:
     serves it the company's own share count. Costco's BDR put the company at
     2.7 % of its value, with a P/E to match; of the receipts set beside other
     listings of the same company, 6 in 10 were off. The row stays, without a
-    price. American receipts are left alone: most stand for one share."""
+    price. American receipts have their ratio (``compute/receipts.py``)."""
     return _BDR.fullmatch(symbol) is not None or bool(name and re.search(r"\bCDR\b", name))
 
 
@@ -904,6 +922,7 @@ def build_symbol_rows(
     # directory maps to its parent's CIK (DAVEW) is not in the universe
     derivatives = derivative_listings(_universe_symbols(data_dir) | set(symbols) | (census or set()))
     typed_preferred = _census_preferred(data_dir)
+    receipts = load_receipts(data_dir)
     # ONE scan of the raw layer for the whole build (it used to be 8 globs
     # per symbol — the dominant cost at 20k symbols)
     inventory = inventory if inventory is not None else RawInventory.scan(data_dir)
@@ -915,12 +934,14 @@ def build_symbol_rows(
         # were built with still holds
         known = (reference or {}).get(symbol, {}).get("preferred")
         preferred = is_preferred(symbol) or bool(typed_preferred.get(symbol, known))
+        per_company = receipts.count(symbol, (reference or {}).get(symbol, {}).get("receipts"))
         record = _reference_record(
             listing_currency=quote_currencies.get(symbol),
             statement_currency=statement_currencies.get(symbol),
             splits=splits.get(symbol),
             derivative=symbol in derivatives,
             preferred=preferred,
+            receipts=per_company,
         )
         if reference is not None:
             reference[symbol] = record
@@ -986,6 +1007,8 @@ def build_symbol_rows(
             splits=splits.get(symbol),
             preferred=preferred,
             unpriced=unpriced or is_fractional_receipt(symbol, names.get(symbol)),
+            receipts=per_company,
+            receipt_close=receipts.closes.get(symbol),
         )
         if not part.empty:
             parts.append(part)
@@ -1011,10 +1034,12 @@ REFERENCE_COLUMNS = [
     "factor",
     "preferred",
     "borrowed_currency",
+    "receipts",
 ]
-# absent from the bases written before they existed: read as « not preferred » and
-# « its own currency », so that only the shares they concern are rebuilt
-OPTIONAL_REFERENCE_COLUMNS = {"preferred", "borrowed_currency"}
+# absent from the bases written before they existed: read as « not preferred »,
+# « its own currency » and « no receipt », so that only the shares they concern
+# are rebuilt
+OPTIONAL_REFERENCE_COLUMNS = {"preferred", "borrowed_currency", "receipts"}
 # rates move every day: a row is rebuilt once the price factor it was built
 # with is this far from today's (rebuilding every cross-currency row nightly
 # would cost a tenth of a full build for a fraction of a percent)
@@ -1032,6 +1057,7 @@ def _reference_record(
     splits: list[tuple[str, float]] | None,
     derivative: bool,
     preferred: bool,
+    receipts: float,
 ) -> dict:
     """The reference inputs of one symbol; the currencies actually used and
     the resulting price factor are filled in once its frames are read."""
@@ -1045,7 +1071,14 @@ def _reference_record(
         "factor": None,
         "preferred": bool(preferred),
         "borrowed_currency": None,
+        "receipts": receipts,
     }
+
+
+def _receipts_moved(before: float, now: float) -> bool:
+    """A buyback moves the count a little every day: past the tolerance of the
+    rates only, or when a receipt becomes one, or known."""
+    return abs(now - before) > FX_REBUILD_TOLERANCE * abs(before)
 
 
 def _reference_frame(records: dict[str, dict]) -> pd.DataFrame:
@@ -1091,6 +1124,7 @@ def _stale_reference(
     rates = load_rates(data_dir)
     derivatives = derivative_listings(_universe_symbols(data_dir) | census)
     typed_preferred = _census_preferred(data_dir)
+    receipts = load_receipts(data_dir)
     stale: set[str] = set()
     for symbol in symbols:
         was = stored.get(symbol)
@@ -1106,6 +1140,9 @@ def _stale_reference(
             or (
                 symbol in typed_preferred
                 and bool(was.get("preferred")) != (typed_preferred[symbol] or is_preferred(symbol))
+            )
+            or _receipts_moved(
+                was.get("receipts") or NOT_A_RECEIPT, receipts.count(symbol, was.get("receipts"))
             )
         ):
             stale.add(symbol)
@@ -1192,7 +1229,8 @@ BASE_REFERENCE_NAME = "base-reference.parquet"
 #     filing, and no price against statements in an unknown foreign currency
 # 25: values only — no price-based figure on a Brazilian or Canadian receipt
 # 26: values only — no price in pesos on a dollar line of Santiago
-ENGINE_SCHEMA_VERSION = 26
+# 27: values only — an American receipt counted in receipts, or not priced
+ENGINE_SCHEMA_VERSION = 27
 
 
 def publish_incremental(
