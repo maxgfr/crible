@@ -610,6 +610,28 @@ _STAGE_PROVIDERS = {
 }
 
 
+def _enriched(stage: dict) -> int | None:
+    """Listings a stage brought something for, None when it does not count."""
+    count = stage.get("enriched")
+    return len(count) if isinstance(count, list) else count
+
+
+def _stage_outcomes(result: dict) -> dict[str, str]:
+    """What each stage of a run did, for the heartbeat: a stage that was
+    skipped, or stopped half-way, is told apart from one that is done."""
+    outcomes: dict[str, str] = {}
+    for key in (*_STAGE_PROVIDERS, "statement_currencies", "prices"):
+        if key not in result:
+            continue
+        stage = result[key] if isinstance(result[key], dict) else {}
+        # the price refresh counts what it skipped: only a reason is one
+        word = next((w for w in ("outage", "skipped", "stopped") if isinstance(stage.get(w), str)), None)
+        told = f"{word}: {stage[word][:200]}" if word else "ok"
+        count = _enriched(stage)
+        outcomes[key] = f"{told} ({count} enriched)" if count else told
+    return outcomes
+
+
 def _crawl_status(fetched: int, failed: int, stopped: str | None) -> str | None:
     """What a crawl says of its provider: every request that failed is an
     outage, one that came back is not. None when nothing was asked."""
@@ -624,8 +646,12 @@ def _provider_statuses(result: dict, crawl_provider: str | None = None, crawl: s
     """The REAL per-provider status of a run (it was hard-coded "healthy").
     ``crawl`` is the _crawl_status of the run, None when it asked nothing; the
     price refresh asks the same provider, and can be the only one that did.
-    With neither, the last known status stays."""
+    With neither, the last known status stays.
+
+    The same goes for an enrichment stage: one that was skipped, stopped before
+    its first listing or found nothing due has not tried its provider."""
     statuses: dict[str, str] = {}
+    known = read_heartbeat().get("providers") or {}
     if crawl_provider:
         stages = [result[k] for k in ("crawl", "prices") if isinstance(result.get(k), dict)]
         found = {crawl, *("rate-limited" for stage in stages if stage.get("stopped") == "rate-limited")}
@@ -634,15 +660,18 @@ def _provider_statuses(result: dict, crawl_provider: str | None = None, crawl: s
         worst = next((status for status in ("rate-limited", "outage", "healthy") if status in found), None)
         if worst:
             statuses[crawl_provider] = worst
-        elif crawl_provider not in (read_heartbeat().get("providers") or {}):
+        elif crawl_provider not in known:
             statuses[crawl_provider] = "healthy"  # nothing was due, nothing is known against it
     for key, provider in _STAGE_PROVIDERS.items():
         if key not in result:
             continue
-        stage = result[key]
-        failed = isinstance(stage, dict) and bool(stage.get("outage"))
-        if statuses.get(provider) != "outage":
-            statuses[provider] = "outage" if failed else "healthy"
+        stage = result[key] if isinstance(result[key], dict) else {}
+        if stage.get("outage"):
+            statuses[provider] = "outage"
+        elif _enriched(stage) == 0 and (stage.get("skipped") or stage.get("stopped") or provider in known):
+            continue
+        else:
+            statuses.setdefault(provider, "healthy")
     return statuses
 
 
@@ -992,7 +1021,8 @@ def run_refresh(
                 "took_seconds",
             )
             if k in result
-        },
+        }
+        | {"stages": _stage_outcomes(result)},
         last_cycle={"fetched": result["fetched"], "failed": result["failed"]},
     )
     return result

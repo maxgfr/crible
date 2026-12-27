@@ -305,3 +305,56 @@ def test_a_price_refresh_without_a_request_left_learns_nothing(service_env, monk
     update_heartbeat(providers={"yfinance": "outage"})
     result = {"prices": run_price_refresh(TokenBucket(capacity=0), provider=_Prices(A=BARS))}
     assert "yfinance" not in _provider_statuses(result, "yfinance")
+
+
+@pytest.mark.parametrize(
+    ("stage", "status"),
+    [
+        ({"enriched": [], "outage": None, "skipped": "limit 0"}, "outage"),
+        ({"enriched": 0, "outage": None, "stopped": "budget"}, "outage"),
+        ({"enriched": [], "outage": None}, "outage"),  # nothing was due: nothing was asked
+        ({"enriched": ["A"], "outage": None, "stopped": "budget"}, "healthy"),
+        ({"enriched": 3, "outage": None, "stopped": "limit"}, "healthy"),
+        ({"enriched": ["A"], "outage": "index page 2: timeout"}, "outage"),
+        ("downloaded", "healthy"),
+    ],
+)
+def test_a_stage_that_asked_nothing_keeps_the_last_known_status(service_env, stage, status) -> None:
+    """filings.xbrl.org was down one night; the marathon of the next morning
+    runs with --esef-limit 0 and wrote « healthy » over it."""
+    from crible.ingest.service import _provider_statuses
+
+    update_heartbeat(providers={"esef": "outage"})
+    known = json.loads((config.data_dir() / "status.json").read_text())["providers"]
+    assert {**known, **_provider_statuses({"esef": stage})}["esef"] == status
+
+
+def test_a_stage_with_nothing_known_against_it_is_healthy(service_env) -> None:
+    from crible.ingest.service import _provider_statuses
+
+    assert _provider_statuses({"esef": {"enriched": [], "outage": None}}) == {"esef": "healthy"}
+    assert _provider_statuses({"esef": {"enriched": [], "skipped": "limit 0"}}) == {}
+
+
+def test_what_each_stage_did_is_told(service_env) -> None:
+    from crible.ingest.service import _stage_outcomes
+
+    result = {
+        "gleif": "operator file",
+        "fx": {"outage": "ECB unreachable"},
+        "esef": {"enriched": ["A", "B"], "outage": None, "stopped": "budget"},
+        "edgar": {"enriched": [], "outage": None, "skipped": "limit 0"},
+        "fsds": {"enriched": 12, "outage": "2026q3: HTTP 503"},
+        "cvm": {"enriched": 4, "outage": None, "skipped": None},
+        "prices": {"refreshed": 9, "skipped": 1, "aborted": False, "stopped": None, "outage": None},
+        "fetched": 3,
+    }
+    assert _stage_outcomes(result) == {
+        "gleif": "ok",
+        "fx": "outage: ECB unreachable",
+        "esef": "stopped: budget (2 enriched)",
+        "edgar": "skipped: limit 0",
+        "fsds": "outage: 2026q3: HTTP 503 (12 enriched)",
+        "cvm": "ok (4 enriched)",
+        "prices": "ok",
+    }
