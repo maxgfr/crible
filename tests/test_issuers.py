@@ -574,8 +574,13 @@ def test_an_issuer_that_fails_does_not_keep_the_others_waiting(tmp_path, monkeyp
     class Unreachable(_DeadDocument):
         def filings_for_lei(self, lei):
             if lei == NEXT:
+                self.asked.append(lei)
                 raise _Refusal(500)
             return super().filings_for_lei(lei)
+
+        def filings_index(self, page_size: int = 100, page_number: int = 1):
+            filings, count = super().filings_index(page_size, page_number)
+            return filings[::-1], count  # the newest is the one that fails
 
     for run in (run_esef_cycle, run_esef_sweep):
         for client in (_DeadDocument(500), Unreachable(500)):
@@ -589,6 +594,7 @@ def test_an_issuer_that_fails_does_not_keep_the_others_waiting(tmp_path, monkeyp
             outcome = run(limit=10, client=client, mapping={ISIN: NEXT, other: FORMER}, history=2)
             assert "AIR.PA" in outcome["enriched"], (run.__name__, client)
             assert "HTTP 500" in outcome["outage"]
+            assert client.asked.count(NEXT) == 1
 
     # the same for the SEC: the new CIK is the first one due, every time
     class Half(_Sec):

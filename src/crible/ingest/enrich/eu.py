@@ -384,6 +384,7 @@ def run_esef_sweep(
             except Exception as exc:  # noqa: BLE001
                 outcome["outage"] = f"{lei}: {exc}"
                 log.warning("esef sweep: %s — going on", outcome["outage"])
+                seen_leis.add(lei)  # nor by the index: it is down for this run
                 continue
             if not named[lei]:
                 for symbol in filter(lambda s: issuers.is_moved("esef", s), by_lei[lei]):
