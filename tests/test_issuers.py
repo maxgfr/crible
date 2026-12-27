@@ -488,6 +488,50 @@ def test_what_an_earlier_job_crawled_is_of_the_former_company(tmp_path, monkeypa
         con.close()
 
 
+def test_a_night_that_leaves_a_listing_out_does_not_mix_two_companies(tmp_path, monkeypatch) -> None:
+    """Its SEC files stayed those of the former company, and the crawl of the
+    same night put the Yahoo figures of the new one next to them."""
+    from crible.ingest.enrich import issuers
+    from crible.ingest.service import run_refresh
+
+    from tests.test_fr001_universe import fixture_frame
+    from tests.test_refresh import FakePriceProvider, FakeYfProvider
+
+    class Sec(_Sec):
+        def company_tickers(self):
+            return {"ABC": 2}
+
+    def night() -> dict:
+        (tmp_path / "crible.duckdb").unlink()  # a runner has none
+        frame = fixture_frame().dropna(subset=["symbol"]).head(1)
+        return run_refresh(
+            deadline_seconds=60,
+            fetch_universe=lambda: frame.assign(symbol="ABC", country="United States", isin=None),
+            provider=provider,
+            price_provider=FakePriceProvider(),
+            edgar_client=Sec(),
+        )
+
+    def yahoo() -> dict:
+        found = tmp_path.glob("raw/provider=yfinance/symbol=ABC/income-*.parquet")
+        return {file.name: file.read_bytes() for file in found}
+
+    monkeypatch.setattr(issuers, "MAX_MOVED_FLOOR", 0)
+    _us_night(tmp_path, monkeypatch)
+    run_edgar_cycle(limit=5, client=_Sec(), ticker_map={"ABC": 1})
+    _raw(tmp_path, "yfinance", revenue=1000.0, at=time.time() - 200 * DAY)
+    before, provider = yahoo(), FakeYfProvider()
+
+    result = night()
+    assert provider.calls == ["ABC"] and "1 of 1 listings" in result["edgar"]["left_out"]
+    assert yahoo() == before
+
+    monkeypatch.setenv(issuers.ACCEPT, "1")
+    result = night()
+    assert result["edgar"]["enriched"] == ["ABC"] and provider.calls == ["ABC", "ABC"]
+    assert len(yahoo()) == 1 and yahoo() != before  # of this night: the new company
+
+
 class _DeadDocument(_Filers):
     """The filings of the next issuer are listed, their document is not served."""
 

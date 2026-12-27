@@ -79,8 +79,9 @@ class IssuerLog:
         their files are no history of the new issuer's, and they stay until
         ``check``. ``known`` has the issuers of an operational database older
         than the log. Returns the mapping to work with: without the changed
-        listings when there are too many of them, and nothing is asked,
-        written or deleted for those."""
+        listings when there are too many of them: nothing is asked or written
+        for those, and what this run scraped of them goes, their files being
+        those of the former company."""
         inventory = RawInventory.scan(self.data_dir, only=provider)
         held, moved = 0, {}
         for symbol, now in mapping.items():
@@ -97,6 +98,9 @@ class IssuerLog:
                 f"{len(moved)} of {held} listings changed issuer at once (to accept them: {ACCEPT}=1)"
             )
             log.warning("%s: %s", provider, self.left_out[provider])
+            for symbol in moved:
+                for file in self._scraped_now(symbol):
+                    file.unlink()
             mapping = {symbol: now for symbol, now in mapping.items() if symbol not in moved}
             moved = {}
         for symbol, now in mapping.items():
