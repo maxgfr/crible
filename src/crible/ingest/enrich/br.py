@@ -8,7 +8,6 @@ from datetime import date
 from crible.ingest.enrich._base import (
     CVM_MAX_AGE,
     IssuerLog,
-    MappingRefused,
     _connect,
     config,
     log,
@@ -128,12 +127,8 @@ def run_cvm(
     outcome["years"] = fetched_years
 
     issuers = IssuerLog(data)
-    try:
-        issuers.settle("cvm", mapping)
-    except MappingRefused as exc:
-        outcome["outage"] = str(exc)
-        log.warning("cvm: %s — nothing was changed", exc)
-        return outcome
+    mapping = issuers.settle("cvm", mapping)
+    outcome["left_out"] = issuers.left_out.get("cvm")
 
     def unread(symbol: str) -> dict:
         """The published years whose file did not come down this time (out of

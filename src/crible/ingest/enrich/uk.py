@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import time
 
-from crible.ingest.enrich._base import CH_MAX_AGE, IssuerLog, MappingRefused, config, log
+from crible.ingest.enrich._base import CH_MAX_AGE, IssuerLog, config, log
 
 
 def load_uk_company_numbers(data_dir) -> dict[str, str]:
@@ -68,14 +68,12 @@ def run_companies_house(
     for number, frames in iter_accounts(result.path, set(by_number)):
         accumulated[number] = merge_filings(accumulated[number], frames) if number in accumulated else frames
     issuers = IssuerLog(data)
-    try:
-        issuers.settle("companies-house", {symbol: number for number, symbol in by_number.items()})
-    except MappingRefused as exc:
-        outcome["outage"] = str(exc)
-        log.warning("companies-house: %s — nothing was changed", exc)
-        return outcome
+    settled = issuers.settle("companies-house", {symbol: number for number, symbol in by_number.items()})
+    outcome["left_out"] = issuers.left_out.get("companies-house")
     for number, frames in accumulated.items():
         symbol = by_number[number]
+        if symbol not in settled:
+            continue
         # the product is monthly: filings that left it stay in the raw layer
         former = issuers.is_moved("companies-house", symbol)
         held = {} if former else latest_raw_frames(data, symbol, provider="companies-house")

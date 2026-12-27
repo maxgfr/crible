@@ -87,11 +87,15 @@ the amounts in euros the live release has, is refused
 
 **A source that comes back with a fraction is a source that is down.** The copy
 held stays, and the next run asks again, when the universe has under 80% of the
-listings held, the ticker directory under 80% of the currencies, the split table
-under 80% of the splits; when a FSDS quarter lacks one of its two files; and when
-an identifier mapping gives more than 1% of a source's listings (and more than
-20) to another company. A listing that really changes company keeps its files
-until the source has answered for the new one, then loses those of every source.
+listings held, the ticker directory under 8,000 currencies, the split table lost
+more than 2% of the splits held, or a FSDS quarter is not whole.
+
+**A listing that changes company** keeps its files until the source has answered
+for the new one, then loses those of every source but what the crawl of the same
+run brought. When more than 1% of a source's listings (and more than 20) change
+at once, those are left out, the others go on, and the heartbeat says `left_out`.
+To accept them: `CRIBLE_ACCEPT_REASSIGNED=1`, or the `accept_reassigned` input of
+the refresh-data workflow.
 
 ### New audited sources
 

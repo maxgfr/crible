@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 
 from crible import config
-from crible.ingest.enrich.issuers import IssuerLog, MappingRefused
+from crible.ingest.enrich.issuers import IssuerLog
 from crible.ingest.state import connect as _connect
 from crible.ingest.state import register_frame, update_heartbeat
 
@@ -15,7 +15,6 @@ __all__ = [
     "update_heartbeat",
     "log",
     "IssuerLog",
-    "MappingRefused",
     "about_nothing",
     "settle_tasks",
     "ESEF_REFRESH_SECONDS",
@@ -96,14 +95,14 @@ def entry_error(exc: BaseException, refusals: tuple[int, ...] = ()) -> bool:
 
 
 def about_nothing(exc: BaseException) -> bool:
-    """The source has no such filing or company (404, 410): an answer. A body
-    that cannot be read is none, and says nothing of who the listing is."""
+    """The source has no such company (404, 410): an answer. A body that
+    cannot be read is none, and says nothing of who the listing is."""
     return getattr(getattr(exc, "response", None), "status_code", None) in (404, 410)
 
 
 def settle_tasks(
     con, issuers: IssuerLog, *, provider: str, table: str, key_column: str, keys: dict, history: bool = False
-) -> None:
+) -> dict:
     """Bring an enrichment table, and the raw files it is about, in line with
     today's mapping (``keys``: symbol → lei / cik).
 
@@ -112,13 +111,16 @@ def settle_tasks(
     had fetched and re-downloaded the same newest ~100 filings every night (the
     observed ~115-symbol coverage plateau). The issuer log says when each
     listing was last checked; a ticker that changed hands takes its new
-    issuer, and is due. Raises ``MappingRefused`` before anything changed."""
+    issuer, and is due. Returns the keys to work with (``IssuerLog.settle``)."""
     import pandas as pd
 
     if not keys:
-        return
+        return keys
     known = dict(con.execute(f"SELECT symbol, {key_column} FROM {table}").fetchall())
-    moved = issuers.settle(provider, keys, known)
+    keys = issuers.settle(provider, keys, known)
+    if not keys:
+        return keys
+    moved = issuers.moved[provider]
     rows = [{} if symbol in moved else issuers.rows.get((provider, symbol)) or {} for symbol in keys]
     frame = pd.DataFrame(
         {
@@ -151,3 +153,4 @@ def settle_tasks(
         )
     finally:
         con.unregister("settled_tasks")
+    return keys

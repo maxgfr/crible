@@ -386,29 +386,42 @@ def test_the_filings_of_a_former_issuer_stay_while_the_index_is_down(tmp_path, m
 
 
 def test_a_mapping_that_moves_everybody_is_not_believed(tmp_path, monkeypatch) -> None:
-    from crible.ingest.enrich.issuers import MAX_MOVED_FLOOR
+    """The listings that moved are left out until the owner accepts them; the
+    whole source waited for them, every night, new companies included."""
+    from crible.ingest.enrich.issuers import ACCEPT, MAX_MOVED_FLOOR
+    from crible.ingest.service import _stage_outcomes
 
     symbols = [f"S{n:03d}" for n in range(200)]
 
     def night(moved: int) -> tuple[dict, _Sec]:
         (tmp_path / "crible.duckdb").unlink(missing_ok=True)
-        _us_universe(tmp_path, symbols)
+        _us_universe(tmp_path, [*symbols, "NEWCO"])
         sec = _Sec()
         mapping = {s: n + (1000 if n <= moved else 0) for n, s in enumerate(symbols, 1)}
+        mapping |= {"NEWCO": 5000} if moved else {}
         return run_edgar_cycle(limit=500, client=sec, ticker_map=mapping), sec
 
     monkeypatch.setenv("CRIBLE_DATA_DIR", str(tmp_path))
     night(0)
-    before = (tmp_path / "issuers.parquet").read_bytes()
+    log = pd.read_parquet(tmp_path / "issuers.parquet")
     files = {f: f.stat().st_mtime for f in tmp_path.glob("raw/*/*/*")}
 
     outcome, sec = night(MAX_MOVED_FLOOR + 1)
-    assert "21 of 200 edgar listings" in outcome["outage"]
-    assert sec.asked == [] and (tmp_path / "issuers.parquet").read_bytes() == before
-    assert {f: f.stat().st_mtime for f in tmp_path.glob("raw/*/*/*")} == files
+    assert "21 of 200 listings changed issuer at once" in outcome["left_out"]
+    assert _stage_outcomes({"edgar": outcome})["edgar"].startswith("left_out: 21 of 200")
+    assert outcome["outage"] is None and outcome["enriched"] == ["NEWCO"] and sec.asked == [5000]
+    after = pd.read_parquet(tmp_path / "issuers.parquet")
+    assert after[after["symbol"] != "NEWCO"].reset_index(drop=True).equals(log)
+    assert {f: t for f, t in files.items() if f.stat().st_mtime != t} == {}
 
-    outcome, sec = night(MAX_MOVED_FLOOR)
-    assert outcome["outage"] is None and len(sec.asked) == MAX_MOVED_FLOOR
+    assert night(MAX_MOVED_FLOOR + 1)[1].asked == []  # as long as nobody has accepted them
+    monkeypatch.setenv(ACCEPT, "1")
+    outcome, sec = night(MAX_MOVED_FLOOR + 1)
+    assert outcome["left_out"] is None and len(sec.asked) == MAX_MOVED_FLOOR + 1
+
+    monkeypatch.delenv(ACCEPT)
+    outcome, sec = night(1)  # twenty go back to their first issuer
+    assert outcome["left_out"] is None and len(sec.asked) == MAX_MOVED_FLOOR
 
 
 def test_the_two_sources_of_the_sec_know_one_company(tmp_path, monkeypatch) -> None:

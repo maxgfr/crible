@@ -18,6 +18,7 @@ the other providers too: they are figures of the same former company.
 from __future__ import annotations
 
 import logging
+import os
 from pathlib import Path
 
 import pandas as pd
@@ -31,10 +32,12 @@ _COLUMNS = ["provider", "symbol", "issuer", "checked_at", "history_depth"]
 
 # Tickers change hands a few at a time (a night of the 5,000 US listings moves
 # a handful). A mapping that gives more than this share of a provider's
-# listings another issuer at once is broken, not news; below the floor a
-# share says nothing (the 346 Brazilian listings).
+# listings another issuer at once may be broken: those listings are left out,
+# until fewer of them move or the owner sets ACCEPT. Below the floor a share
+# says nothing (the 346 Brazilian listings).
 MAX_MOVED_SHARE = 0.01
 MAX_MOVED_FLOOR = 20
+ACCEPT = "CRIBLE_ACCEPT_REASSIGNED"
 
 # the two sources of the SEC know a company by the same number
 _SAME_NUMBER = {"edgar": "edgar-fsds", "edgar-fsds": "edgar"}
@@ -45,10 +48,6 @@ SCRAPED = ("yfinance", "defeatbeta")
 RUN_SECONDS = 6 * 3600
 
 
-class MappingRefused(RuntimeError):
-    """Too many listings would change issuer at once to be believed."""
-
-
 class IssuerLog:
     def __init__(self, data_dir: Path | str) -> None:
         self.data_dir = Path(data_dir)
@@ -56,6 +55,8 @@ class IssuerLog:
         # provider → the listings whose files are still those of another issuer
         # than the mapping's, until their source answers for the new one
         self.moved: dict[str, set[str]] = {}
+        # provider → why its changed listings were left out, for the outcome
+        self.left_out: dict[str, str] = {}
         self._crawl_again: list[str] = []
         try:
             table = pd.read_parquet(self.data_dir / ISSUERS_NAME, columns=_COLUMNS)
@@ -71,13 +72,14 @@ class IssuerLog:
                 "history_depth": None if pd.isna(depth) else int(depth),
             }
 
-    def settle(self, provider: str, mapping: dict, known: dict | None = None) -> set[str]:
+    def settle(self, provider: str, mapping: dict, known: dict | None = None) -> dict:
         """Compare the provider's files with today's ``mapping`` (symbol →
-        issuer). Returns the listings that changed hands, ``moved``: they are
-        due, their files are no history of the new issuer's, and they stay
-        until ``check``. ``known`` has the issuers of an operational database
-        older than the log. A mapping that moves too many of them raises
-        ``MappingRefused``, and nothing has changed."""
+        issuer). The listings that changed hands are ``moved``: they are due,
+        their files are no history of the new issuer's, and they stay until
+        ``check``. ``known`` has the issuers of an operational database older
+        than the log. Returns the mapping to work with: without the changed
+        listings when there are too many of them, and nothing is asked,
+        written or deleted for those."""
         inventory = RawInventory.scan(self.data_dir, only=provider)
         held, moved = 0, {}
         for symbol, now in mapping.items():
@@ -89,10 +91,13 @@ class IssuerLog:
             before = next((issuer for issuer in issuers if issuer != str(now)), None)
             if before is not None:
                 moved[symbol] = before
-        if len(moved) > max(MAX_MOVED_FLOOR, MAX_MOVED_SHARE * held):
-            raise MappingRefused(
-                f"the mapping gives {len(moved)} of {held} {provider} listings another issuer at once"
+        if len(moved) > max(MAX_MOVED_FLOOR, MAX_MOVED_SHARE * held) and os.environ.get(ACCEPT) != "1":
+            self.left_out[provider] = (
+                f"{len(moved)} of {held} listings changed issuer at once (to accept them: {ACCEPT}=1)"
             )
+            log.warning("%s: %s", provider, self.left_out[provider])
+            mapping = {symbol: now for symbol, now in mapping.items() if symbol not in moved}
+            moved = {}
         for symbol, now in mapping.items():
             files = inventory.entries.get((provider, symbol.replace("/", "_")))
             row = self.rows.get((provider, symbol))
@@ -113,7 +118,7 @@ class IssuerLog:
         if moved:
             log.info("%s: %d listing(s) changed issuer, among them %s", provider, len(moved), [*moved][:5])
         self.moved[provider] = set(moved)
-        return self.moved[provider]
+        return mapping
 
     def is_moved(self, provider: str, symbol: str) -> bool:
         """Whether the files there are of another company than today's."""

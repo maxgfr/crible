@@ -23,6 +23,10 @@ on:
         description: "Re-parse every matched ESEF filing with the current concept map (ignores the 90-day freshness gate)"
         type: boolean
         default: false
+      accept_reassigned:
+        description: "Accept the listings a run left out because too many changed issuer at once (the heartbeat says left_out)"
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -126,6 +130,8 @@ jobs:
         # esef_backfill (workflow_dispatch): one-shot re-parse of the whole
         # matched ESEF gisement after a concept-map widening — freshness gate
         # off, limit lifted; scheduled nightlies keep the 90-day cadence
+        env:
+          CRIBLE_ACCEPT_REASSIGNED: ${{ inputs.accept_reassigned && '1' || '' }}
         run: |
           uv run crible refresh --deadline 7200 --max-minutes 240 --esef-limit ${{ inputs.esef_backfill && '20000 --esef-max-age-days 0' || '1500' }} --edgar-bulk --fsds-quarters 2 --cvm-limit 1000 --twse-limit 3000
 

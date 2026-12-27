@@ -10,7 +10,6 @@ from crible.ingest.enrich._base import (
     ESEF_DEFAULT_HISTORY,
     ESEF_REFRESH_SECONDS,
     IssuerLog,
-    MappingRefused,
     _connect,
     about_nothing,
     config,
@@ -183,20 +182,10 @@ def run_esef_cycle(
         update_heartbeat(esef_unmatched=len(unmatched), esef_resolved=len(resolved))
         # a fresh operational DB (after `crible bootstrap`, every CI run) must
         # not re-download every filing the published raw layer already holds
-        try:
-            settle_tasks(
-                con,
-                issuers,
-                provider="esef",
-                table="esef_tasks",
-                key_column="lei",
-                keys=resolved,
-                history=True,
-            )
-        except MappingRefused as exc:
-            outcome["outage"] = str(exc)
-            log.warning("esef: %s — nothing was changed", exc)
-            return outcome
+        resolved = settle_tasks(
+            con, issuers, provider="esef", table="esef_tasks", key_column="lei", keys=resolved, history=True
+        )
+        outcome["left_out"] = issuers.left_out.get("esef")
         # a filer is due on staleness OR when a deeper backfill is requested
         due = con.execute(
             "SELECT symbol, lei FROM esef_tasks WHERE last_fetched_at IS NULL"
@@ -351,20 +340,17 @@ def run_esef_sweep(
         )
         # a fresh operational DB (every CI run) must not forget what previous
         # runs fetched
-        try:
-            settle_tasks(
-                con,
-                issuers,
-                provider="esef",
-                table="esef_tasks",
-                key_column="lei",
-                keys={s: lei for lei, symbols in by_lei.items() for s in symbols},
-                history=True,
-            )
-        except MappingRefused as exc:
-            outcome["outage"] = str(exc)
-            log.warning("esef sweep: %s — nothing was changed", exc)
-            return outcome
+        keys = settle_tasks(
+            con,
+            issuers,
+            provider="esef",
+            table="esef_tasks",
+            key_column="lei",
+            keys={s: lei for lei, symbols in by_lei.items() for s in symbols},
+            history=True,
+        )
+        outcome["left_out"] = issuers.left_out.get("esef")
+        by_lei = {lei: [s for s in symbols if s in keys] for lei, symbols in by_lei.items()}
 
         # refresh_seconds=0 is the BACKFILL mode: every matched filing is due
         # again — how a widened concept map reaches already-fetched filings

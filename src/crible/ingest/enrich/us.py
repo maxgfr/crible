@@ -9,7 +9,6 @@ from crible.ingest.enrich._base import (
     EDGAR_SCHEMA,
     FSDS_MAX_AGE,
     IssuerLog,
-    MappingRefused,
     _connect,
     about_nothing,
     config,
@@ -90,12 +89,10 @@ def run_edgar_cycle(limit: int = 5, client=None, ticker_map: dict[str, int] | No
         update_heartbeat(edgar_unmatched=len(unmatched), edgar_resolved=len(resolved))
         # fresh operational DB (every CI run): the cycle advances instead of
         # re-fetching, and a reassigned ticker follows its new CIK
-        try:
-            settle_tasks(con, issuers, provider="edgar", table="edgar_tasks", key_column="cik", keys=resolved)
-        except MappingRefused as exc:
-            outcome["outage"] = str(exc)
-            log.warning("edgar: %s — nothing was changed", exc)
-            return outcome
+        resolved = settle_tasks(
+            con, issuers, provider="edgar", table="edgar_tasks", key_column="cik", keys=resolved
+        )
+        outcome["left_out"] = issuers.left_out.get("edgar")
         due = con.execute(
             "SELECT symbol, cik FROM edgar_tasks WHERE last_fetched_at IS NULL"
             " OR last_fetched_at < ? ORDER BY last_fetched_at NULLS FIRST",
@@ -253,13 +250,12 @@ def run_edgar_bulk(
                 # would stamp every issuer as fetched today
                 return outcome
 
-        try:
-            settle_tasks(con, issuers, provider="edgar", table="edgar_tasks", key_column="cik", keys=resolved)
-        except MappingRefused as exc:
-            outcome["outage"] = str(exc)
-            log.warning("edgar bulk: %s — nothing was changed", exc)
-            return outcome
         by_cik = symbols_by_cik(resolved)
+        resolved = settle_tasks(
+            con, issuers, provider="edgar", table="edgar_tasks", key_column="cik", keys=resolved
+        )
+        outcome["left_out"] = issuers.left_out.get("edgar")
+        by_cik = {cik: [s for s in symbols if s in resolved] for cik, symbols in by_cik.items()}
 
         def stamp(symbol: str, cik: int, at: float) -> None:
             con.execute(
@@ -373,13 +369,10 @@ def run_fsds(
                 return outcome
         resolved, unmatched = resolve_ciks(companies, ticker_map)
         outcome["unmatched"] = len(unmatched)
-        try:
-            issuers.settle("edgar-fsds", resolved)
-        except MappingRefused as exc:
-            outcome["outage"] = str(exc)
-            log.warning("fsds: %s — nothing was changed", exc)
-            return outcome
         by_cik = symbols_by_cik(resolved)
+        resolved = issuers.settle("edgar-fsds", resolved)
+        outcome["left_out"] = issuers.left_out.get("edgar-fsds")
+        by_cik = {cik: [s for s in symbols if s in resolved] for cik, symbols in by_cik.items()}
         headers = {"User-Agent": config.sec_user_agent()}
         # one archive holds ~2 fiscal years per filer: accumulate every
         # quarter's frames per CIK (the first quarter given wins the figures it

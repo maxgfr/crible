@@ -681,7 +681,12 @@ def _stage_outcomes(result: dict) -> dict[str, str]:
         stage = result[key] if isinstance(result[key], dict) else {}
         # the price refresh counts what it skipped: only a reason is one
         word = next(
-            (w for w in ("outage", "last_good", "skipped", "stopped") if isinstance(stage.get(w), str)), None
+            (
+                w
+                for w in ("outage", "last_good", "left_out", "skipped", "stopped")
+                if isinstance(stage.get(w), str)
+            ),
+            None,
         )
         told = f"{word}: {stage[word][:200]}" if word else "ok"
         count = _enriched(stage)
