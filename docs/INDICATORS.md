@@ -1130,7 +1130,7 @@ an ISIN nor a name stay apart when their total assets differ in the newest year 
 3. it trades in the company's country;
 4. it trades in the country of its ISIN;
 5. it is the `primary_listing` of its ISIN (the one ranked by `cap_rank_global`);
-6. the largest turnover of the last census, in euros;
+6. the largest turnover of the last census (average volume of 30 days), in euros;
 7. the shortest symbol, then the alphabet.
 
 Two listings whose figures differ (one source before minority interests, another after, under two

@@ -6,6 +6,8 @@ listings the universe does not know (symbol=NULL)."""
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pandas as pd
 from typer.testing import CliRunner
 
@@ -16,6 +18,7 @@ from crible.ingest.tradingview import (
     TradingViewReport,
     import_tradingview,
     map_tv_symbol,
+    scan_country,
 )
 
 runner = CliRunner()
@@ -339,3 +342,20 @@ def test_a_line_left_without_a_quote_is_one_to_price(tmp_path) -> None:
         {"close": "float64"}
     ).to_parquet(tmp_path / "prices-latest.parquet")
     assert price_gap_symbols(tmp_path) == ["OTCF"]
+
+
+def test_the_volume_of_a_listing_is_its_average_not_that_of_the_day() -> None:
+    """Half a session on December 24 made Frankfurt the main market of Airbus."""
+    lines = {
+        "EURONEXT:AIR": {"volume": 159_343.0, "average_volume_30d_calc": 1_030_778.0},
+        "EURONEXT:NEW": {"volume": 500.0, "average_volume_30d_calc": None},
+    }
+
+    class Http:
+        def post(self, url, json):
+            data = [{"s": s, "d": [line.get(c) for c in json["columns"]]} for s, line in lines.items()]
+            return SimpleNamespace(
+                raise_for_status=lambda: None, json=lambda: {"totalCount": len(data), "data": data}
+            )
+
+    assert [row["volume"] for row in scan_country("france", Http())] == [1_030_778.0, 500.0]

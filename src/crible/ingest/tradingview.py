@@ -36,6 +36,10 @@ PAGE_SIZE = 10_000
 MAX_ROWS_PER_COUNTRY = 80_000
 REQUEST_JITTER_S = (1.0, 3.0)
 
+# the volume that says where a company trades. One day of it does not: Paris
+# closes early on December 24, which made a Frankfurt share of Airbus
+AVERAGE_VOLUME = "average_volume_30d_calc"
+
 SCAN_COLUMNS = [
     "name",
     "description",
@@ -51,6 +55,7 @@ SCAN_COLUMNS = [
     # share in Santiago is quoted in dollars and its company sized in pesos, a
     # London line is quoted in pence and sized in pounds
     "fundamental_currency_code",
+    AVERAGE_VOLUME,
 ]
 
 CAPS_DIR = "caps"
@@ -278,6 +283,7 @@ def scan_country(country: str, http) -> list[dict]:
                 raise TradingViewError(f"{country}: unexpected scan row shape")
             exchange_code, ticker = symbol.split(":", 1)
             row = dict(zip(SCAN_COLUMNS, values, strict=True))
+            row["volume"] = row.pop(AVERAGE_VOLUME) or row["volume"]  # none yet for a new line
             row["tv_symbol"] = symbol
             row["tv_exchange"] = exchange_code
             row["tv_ticker"] = ticker
