@@ -50,7 +50,8 @@ jobs:
       # npm ci: install exactly the lockfile, fail if it is out of sync
       - run: npm --prefix ui ci --no-audit --no-fund
       - run: npm --prefix ui run test -- --run
-      - run: npm --prefix ui run build
+      - run: npx --prefix ui playwright install --with-deps chromium
+      - run: npm --prefix ui run test:e2e
       # the Pages static build must never rot
       - run: npm --prefix ui run build
         env:

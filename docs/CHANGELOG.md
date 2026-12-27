@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased — 2026-12-27 (your own storage)
+
+- **Saved presets can be kept on a storage of your own**, and shared between devices: GitHub,
+  GitLab, Codeberg, S3, WebDAV or a folder of yours, encrypted on the device first by localkeep.
+  Set up from the presets menu; off by default, and nothing of it is loaded until then.
+- **A saved preset that cannot be read stays where it is** when another one is saved or deleted,
+  and the menu follows what another tab changes.
+
 ## Unreleased — 2026-12-27 (whose earnings, whose debt)
 
 - **Upgrade before you compute.** A dataset crawled by this version marks the debts that no

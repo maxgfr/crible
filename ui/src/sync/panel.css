@@ -1,0 +1,55 @@
+.storage {
+  --lk-accent: var(--color-primary);
+  --lk-on-accent: var(--color-on-primary);
+  --lk-bg: var(--color-bg);
+  --lk-fg: var(--color-fg);
+  --lk-muted: var(--color-muted);
+  --lk-line: color-mix(in srgb, var(--color-muted) 60%, transparent);
+  --lk-danger: var(--color-danger);
+  --lk-radius: var(--radius-sm);
+  --lk-font: var(--font-sans);
+
+  box-sizing: border-box;
+  width: min(560px, calc(100vw - 2 * var(--space-3)));
+  max-height: calc(100dvh - 2 * var(--space-3));
+  padding: var(--space-4);
+  overflow: auto;
+  overscroll-behavior: contain;
+  color: var(--color-fg);
+  background: var(--color-bg-raised);
+  border: 1px solid color-mix(in srgb, var(--color-muted) 40%, transparent);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-md);
+}
+
+.storage::backdrop {
+  background: rgba(0, 0, 0, 0.5);
+}
+
+.storage-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.storage-head h2 {
+  margin: 0;
+  font-size: var(--scale-h1);
+}
+
+.storage p {
+  color: var(--color-muted);
+  line-height: 1.5;
+}
+
+.storage .storage-left-out {
+  color: var(--color-warn);
+}
+
+.storage-left-out:empty {
+  display: none;
+}
+
+.storage localkeep-panel {
+  display: block;
+}

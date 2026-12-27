@@ -30,6 +30,7 @@ uv run ruff check src tests     # lint
 
 npm --prefix ui install
 npm --prefix ui run test -- --run   # vitest suite
+npm --prefix ui run test:e2e        # production build, then the sync tests in Chromium
 npm --prefix ui run dev             # SPA on :5173, proxies /api to :8000
 ```
 

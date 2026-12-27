@@ -13,6 +13,9 @@ ui/dist/
 # tsc -b incremental state (build output, never source)
 *.tsbuildinfo
 ui/tsconfig.tsbuildinfo
+# end-to-end tests
+ui/test-results/
+ui/playwright-report/
 
 # data (parquet/duckdb live outside git; the demo-data branch is the one
 # exception, published as an orphan commit by refresh-data.yml).

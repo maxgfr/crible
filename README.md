@@ -292,6 +292,12 @@ product, running on the published dataset.
   series (~400-day window) as size-bounded Parquet shards — worldwide, not US-only (the
   yfinance Europe/US crawl, the weekly defeatbeta US dump plus optional Stooq worldwide
   dumps) — so the company drawer draws a real 1-year price chart, not just derived ratios.
+- **Your own storage**: saved presets stay in the browser. Off unless you set it up (Presets → Your
+  own storage…, self-hosted too), they can also be kept on GitHub, GitLab, Codeberg, S3, WebDAV, or
+  a folder of yours, synced by Google Drive or iCloud for example, and shared between devices.
+  [localkeep](https://github.com/maxgfr/localkeep) encrypts them on the device first. A preset
+  changed on two devices shows one version; the panel holds the other. Recent filters, the theme
+  and the company panel's settings stay on each device.
 - **Last-good guarantee**: a refresh that fails or covers too few symbols never publishes —
   the site keeps the previous dataset, and its Status view shows data freshness honestly.
 

@@ -2,7 +2,8 @@
 // Custom) where every entry shows its FULL DSL (visible, editable — never
 // hidden logic). Picking one loads the DSL into the query bar; the active
 // preset is named on the trigger. The current query saves inline as a named
-// custom preset (stored locally, FR-009 AC-2); custom presets can be deleted.
+// custom preset (stored locally, FR-009 AC-2); custom presets can be deleted,
+// and kept on a storage of the user's own (sync/), set up from here.
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { presets as fetchPresets, type Preset } from "../data";
@@ -12,8 +13,10 @@ import {
   deleteCustomPreset,
   findCustomPreset,
   loadCustomPresets,
+  PRESETS_KEY,
   saveCustomPreset,
 } from "../presets-store";
+import { loadPanel } from "../sync/switch";
 
 interface Props {
   /** the whole preset: the DSL to run + the columns it wants visible */
@@ -41,12 +44,25 @@ export function PresetsMenu({ onPick, currentQuery, activeDsl, mainOnly }: Props
   const [saveName, setSaveName] = useState("");
   // the last change could not be stored: say so rather than look saved
   const [unsaved, setUnsaved] = useState(false);
+  const [panelFailed, setPanelFailed] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     fetchPresets().then(setShipped).catch(() => setShipped([]));
     setCustom(loadCustomPresets());
   }, []);
+
+  // changed by another tab or by a sync (no key: the storage was cleared).
+  // A change that is only on this page stays there: the alert says so
+  useEffect(() => {
+    if (unsaved) return;
+    const onStorage = ({ key }: StorageEvent) => {
+      if (key === PRESETS_KEY || key === null) setCustom(loadCustomPresets());
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, [unsaved]);
 
   useEffect(() => {
     if (!open) return;
@@ -72,6 +88,18 @@ export function PresetsMenu({ onPick, currentQuery, activeDsl, mainOnly }: Props
     setCustom(presets);
     setUnsaved(!persisted);
   };
+  const openPanel = () => {
+    setPanelFailed(false);
+    loadPanel().then(
+      (show) => {
+        // the panel gives the focus back to it when it closes
+        triggerRef.current?.focus();
+        setOpen(false);
+        show();
+      },
+      () => setPanelFailed(true),
+    );
+  };
 
   return (
     <div
@@ -81,7 +109,7 @@ export function PresetsMenu({ onPick, currentQuery, activeDsl, mainOnly }: Props
         if (event.key === "Escape") setOpen(false);
       }}
     >
-      <button onClick={() => setOpen((v) => !v)} aria-expanded={open} aria-haspopup="true">
+      <button ref={triggerRef} onClick={() => setOpen((v) => !v)} aria-expanded={open} aria-haspopup="true">
         {active ? `Preset: ${active.name}` : "Presets"}
       </button>
       {open && (
@@ -149,6 +177,14 @@ export function PresetsMenu({ onPick, currentQuery, activeDsl, mainOnly }: Props
           {unsaved && (
             <p className="preset-unsaved" role="alert">
               Storage for this site is full or blocked — this change will be lost on reload.
+            </p>
+          )}
+          <button className="preset-storage" onClick={openPanel}>
+            Your own storage…
+          </button>
+          {panelFailed && (
+            <p className="preset-unsaved" role="alert">
+              This part of crible could not be loaded. Check the connection, or reload the page.
             </p>
           )}
         </div>

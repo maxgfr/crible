@@ -1,0 +1,5 @@
+{
+  "crible.query-history": "[\"piotroski_f >= 7\",\"price_to_earnings_ratio > 12\",\"price_to_earnings_ratio < 12\",\"fcf_margin >= 0.05\"]",
+  "crible.custom-presets": "[{\"id\":\"custom-cash-cows\",\"name\":\"Cash cows\",\"description\":\"custom preset\",\"dsl\":\"fcf_margin >= 0.05\",\"listings\":\"main\"},{\"id\":\"custom-p-e-12\",\"name\":\"P/E < 12\",\"description\":\"custom preset\",\"dsl\":\"price_to_earnings_ratio < 12\",\"listings\":\"main\"},{\"id\":\"custom-p-e-12-106tzuc\",\"name\":\"P/E > 12\",\"description\":\"custom preset\",\"dsl\":\"price_to_earnings_ratio > 12\",\"listings\":\"main\"},{\"id\":\"custom-va9xti\",\"name\":\"価値株\",\"description\":\"custom preset\",\"dsl\":\"piotroski_f >= 7\"}]",
+  "crible-theme": "auto"
+}
