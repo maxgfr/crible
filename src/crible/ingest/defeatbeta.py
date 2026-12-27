@@ -280,10 +280,11 @@ def _read_events(tables: dict[str, str], known: set[str]) -> dict[str, pd.DataFr
 
 def _check_splits(data_dir: Path | str, splits: pd.DataFrame | None, known: set[str]) -> None:
     """Raises when splits that are held, of listings still in the universe,
-    are not in the new table."""
+    are not in the new table with a factor the compute can read."""
+    from crible.compute.snapshot import split_ratio
 
     def events(frame: pd.DataFrame) -> set:
-        frame = frame[frame["symbol"].isin(known)]
+        frame = frame[frame["symbol"].isin(known) & frame["split_factor"].map(split_ratio).notna()]
         return set(zip(frame["symbol"], pd.to_datetime(frame["date"]).dt.date))
 
     if splits is None:
@@ -291,7 +292,7 @@ def _check_splits(data_dir: Path | str, splits: pd.DataFrame | None, known: set[
     file = Path(data_dir) / EVENTS_DIR / "defeatbeta-splits.parquet"
     if not file.exists():
         return
-    held = events(pd.read_parquet(file, columns=["symbol", "date"]))
+    held = events(pd.read_parquet(file, columns=["symbol", "date", "split_factor"]))
     lost = held - events(splits)
     if len(lost) > MAX_LOST_SPLITS * len(held):
         raise DumpSourceError(f"the split table lost {len(lost)} of the {len(held)} splits held")

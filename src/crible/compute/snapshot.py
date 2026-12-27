@@ -348,6 +348,16 @@ def _cumulative_split(
     return factor
 
 
+def split_ratio(text) -> float | None:
+    """« 25:1 » → 25.0; None when it says no ratio."""
+    try:
+        new, old = str(text).split(":", 1)
+        ratio = float(new) / float(old)
+    except (ValueError, ZeroDivisionError):
+        return None
+    return ratio if 0 < ratio < float("inf") else None
+
+
 def _load_splits(data_dir: Path | str) -> dict[str, list[tuple[str, float]]]:
     """symbol → [(date, ratio)] from the dump's split events ("25:1")."""
     path = Path(data_dir) / "events" / "defeatbeta-splits.parquet"
@@ -357,12 +367,9 @@ def _load_splits(data_dir: Path | str) -> dict[str, list[tuple[str, float]]]:
     for symbol, day, text in pd.read_parquet(path, columns=["symbol", "date", "split_factor"]).itertuples(
         index=False
     ):
-        try:
-            new, old = str(text).split(":", 1)
-            ratio = float(new) / float(old)
-        except (ValueError, ZeroDivisionError):
-            continue
-        out.setdefault(str(symbol), []).append((str(day)[:10], ratio))
+        ratio = split_ratio(text)
+        if ratio is not None:
+            out.setdefault(str(symbol), []).append((str(day)[:10], ratio))
     return out
 
 

@@ -531,6 +531,9 @@ def _split_rows(count: int, symbol: str = "AAPL", start: int = 0) -> pd.DataFram
         (_split_rows(89), False),
         (_split_rows(97), False),
         (_split_rows(110, start=11), False),
+        # the days are there, their factors are not: the compute reads none
+        (_split_rows(100).assign(split_factor=[None] * 5 + ["2:1"] * 95), False),
+        (_split_rows(100).assign(split_factor=["0:1", "2:0", "nan:1", "2"] + ["2:1"] * 96), False),
         (_split_rows(98), True),
         (_split_rows(105), True),
     ],
