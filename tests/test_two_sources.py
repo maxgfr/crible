@@ -205,6 +205,12 @@ def test_the_sum_of_the_segments_is_no_operating_income(tmp_path) -> None:
     row = build_symbol_rows(tmp_path, ["X"]).iloc[-1]
     assert row["net_income"] == -167.1
     assert pd.isna(row["operating_income"])
+    # the other file is read later: the year after the last one it has
+    _written(tmp_path, "edgar-fsds", {"income": _frame(["2024-12-31"], NetIncome=[-430.3])})
+    assert build_symbol_rows(tmp_path, ["X"])["operating_income"].isna().all()
+    # it says nothing of a year it is far from
+    _written(tmp_path, "edgar-fsds", {"income": _frame(["2020-12-31"], NetIncome=[180.0])})
+    assert build_symbol_rows(tmp_path, ["X"]).iloc[-1]["operating_income"] == 418.7
     # published in one year at least: the company has the line
     _written(tmp_path, "edgar-fsds", {"income": _frame(**income, OperatingIncome=[425.9, None])})
     assert build_symbol_rows(tmp_path, ["X"]).iloc[-1]["operating_income"] == 418.7

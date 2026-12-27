@@ -29,9 +29,11 @@ from crible.compute.canonical import (
     FIELD_CANDIDATES,
     IDENTITIES,
     OUTFLOW_FIELDS,
+    PRIOR_GAP_DAYS,
     SHARE_FIELDS,
     build_canonical,
     drop_partial_periods,
+    period_dates,
     price_shares,
     read_canonical,
     same_fiscal_year,
@@ -415,8 +417,6 @@ def _count_dates(
 ) -> tuple[pd.Timestamp, pd.Timestamp]:
     """The latest period's end, and when its scraped statements were fetched
     (the end itself when no frame says)."""
-    from crible.compute.canonical import period_dates
-
     end = period_dates(pd.Index([canonical.index[-1]])).iloc[0]
     fetched = [
         pd.to_datetime(frame["_fetched_at"].max(), unit="s")
@@ -515,8 +515,6 @@ def _last_year_with_flows(canonical: pd.DataFrame, price_asof: str | None) -> pd
 
 
 def _stale_period(period, price_asof: str) -> bool:
-    from crible.compute.canonical import period_dates
-
     end = period_dates(pd.Index([period])).iloc[0]
     priced = pd.to_datetime(str(price_asof)[:10], errors="coerce")
     return pd.notna(end) and pd.notna(priced) and (priced - end).days > MAX_PRICED_PERIOD_AGE_DAYS
@@ -983,7 +981,7 @@ def _without_segment_totals(
     of a company that publishes none is the sum of its segments, before what they
     leave out (Ingevity: 418.7 million dollars, on a loss of 142). The other file
     of the SEC holds the statements alone: an operating income none of its years
-    has is in no statement."""
+    has is in no statement, in those years and the ones next to them."""
     income = ("income", "annual")
     facts, stated = per_provider.get("edgar", {}), per_provider.get("edgar-fsds", {}).get(income)
     held = facts.get(income)
@@ -991,11 +989,11 @@ def _without_segment_totals(
         return per_provider
     if stated["NetIncome"].notna().sum() == 0 or stated.get("OperatingIncome", pd.Series()).notna().any():
         return per_provider
-    trimmed = {
-        key: frame.drop(columns="OperatingIncome", errors="ignore") if key[0] == "income" else frame
-        for key, frame in facts.items()
-    }
-    return per_provider | {"edgar": trimmed}
+    covered = period_dates(stated.loc[stated["NetIncome"].notna(), "period"])
+    apart = [(covered - end).abs().min().days for end in period_dates(held["period"])]
+    told = pd.Series(apart, index=held.index) <= PRIOR_GAP_DAYS[1]
+    trimmed = held.assign(OperatingIncome=held["OperatingIncome"].mask(told))
+    return per_provider | {"edgar": facts | {income: trimmed}}
 
 
 # overlapping audited/scraped cells further apart than this, consistently,
