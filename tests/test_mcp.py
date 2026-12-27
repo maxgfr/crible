@@ -108,7 +108,7 @@ def test_mcp_fields_presets_company_status(data_dir) -> None:
 
 
 def test_mcp_surface_is_read_only() -> None:
-    """Guard: only the seven read tools exist — no crawl/refresh/compute."""
+    """Guard: only the eight read tools exist — no crawl/refresh/compute."""
     tools = asyncio.run(mcp_server.mcp.list_tools())
     assert sorted(t.name for t in tools) == [
         "company",
@@ -116,6 +116,7 @@ def test_mcp_surface_is_read_only() -> None:
         "presets",
         "prices",
         "screen",
+        "search",
         "stats",
         "status",
     ]
@@ -143,3 +144,55 @@ def test_mcp_screen_pages_with_an_offset(data_dir) -> None:
 def test_mcp_type_mismatch_is_a_readable_error(data_dir) -> None:
     with pytest.raises(ValueError, match="numeric field"):
         mcp_server.screen("piotroski_f = 'high'")
+
+
+@pytest.fixture()
+def wide_dir(tmp_path, monkeypatch):
+    """Thirty columns nobody asked for, next to two that are."""
+    monkeypatch.setenv("CRIBLE_DATA_DIR", str(tmp_path))
+    publish_snapshot(
+        pd.DataFrame(
+            {
+                "symbol": ["AIR.PA", "AIR.PA"],
+                "period": ["2025", "2024"],
+                "name": ["Airbus"] * 2,
+                "roic": [0.28, 0.33],
+                "revenue": [73.0, 69.0],
+                "price_asof": ["2026-12-25"] * 2,
+                **{f"extra_{i}": [1.0, 2.0] for i in range(30)},
+            }
+        ),
+        tmp_path,
+    )
+    return tmp_path
+
+
+def test_mcp_screen_gives_the_fields_it_is_about(wide_dir) -> None:
+    """50 rows of every column were 520 kB: more than an agent can read."""
+    row = mcp_server.screen("roic > 0.1")["rows"][0]
+    assert list(row) == ["symbol", "name", "roic", "price_asof"]
+    row = mcp_server.screen("roic > 0.1", columns=["extra_3"])["rows"][0]
+    assert list(row) == ["symbol", "name", "roic", "extra_3", "price_asof"]
+    assert "extra_29" in mcp_server.screen("", columns=["*"])["rows"][0]
+    with pytest.raises(ValueError, match="unknown field 'extra_99'"):
+        mcp_server.screen("", columns=["extra_99"])
+
+
+def test_mcp_company_gives_the_main_figures_or_those_asked_for(wide_dir) -> None:
+    periods = mcp_server.company("AIR.PA")["periods"]
+    assert [p["period"] for p in periods] == ["2025", "2024"]
+    assert {"revenue", "roic"} <= set(periods[0]) and "extra_1" not in periods[0]
+    assert set(mcp_server.company("AIR.PA", fields=["extra_1"])["periods"][0]) == {
+        "symbol",
+        "period",
+        "extra_1",
+    }
+    assert "extra_29" in mcp_server.company("AIR.PA", fields=["*"])["periods"][0]
+
+
+def test_mcp_search_finds_a_symbol_by_name(wide_dir) -> None:
+    pd.DataFrame(
+        {"symbol": ["AIR.PA"], "name": ["Airbus"], "country": ["NL"], "sector": ["Industrials"]}
+    ).to_parquet(wide_dir / "universe.parquet")
+    assert [hit["symbol"] for hit in mcp_server.search("airb")] == ["AIR.PA"]
+    assert mcp_server.search("nobody") == []

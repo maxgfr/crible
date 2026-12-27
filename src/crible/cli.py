@@ -43,6 +43,7 @@ def _configure(
     import os
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
+    logging.getLogger("httpx").setLevel(logging.WARNING)  # one line per request, with signed URLs
     if data_dir is not None:
         os.environ["CRIBLE_DATA_DIR"] = str(data_dir)
 
@@ -63,7 +64,37 @@ def _fail(message: str) -> None:
     raise typer.Exit(code=1)
 
 
+_COLUMNS = typer.Option(
+    None,
+    "--columns",
+    help="Comma-separated fields to print next to the symbol (default: in a table, those of the query;"
+    " in csv and json, all of them)",
+)
 _LISTINGS = typer.Option("all", "--listings", help="all | main (one row per company, its main listing)")
+
+
+def _named(columns: str | None) -> list[str] | None:
+    """What --columns lists; None when it was not given."""
+    if columns is None:
+        return None
+    names = [name.strip() for name in columns.split(",") if name.strip()]
+    if not names:
+        _fail("--columns names no field — `crible fields` lists them")
+    return names
+
+
+def _needs_complete() -> None:
+    """Stop a command that would compute or publish from a light dataset: its
+    snapshot would shrink to the few companies crawled since."""
+    from crible import config
+    from crible.dataset import is_light
+
+    data = config.data_dir()
+    if is_light(data):
+        _fail(
+            f"{data} holds the published snapshot only (bootstrap --light), without the statements behind it"
+            " — `crible bootstrap` brings the complete dataset, or choose another --data-dir"
+        )
 
 
 def _main_only(listings: str) -> bool:
@@ -91,6 +122,7 @@ def screen(
     limit: int = typer.Option(50, "--limit", min=0, help="Rows to print (0 = count only)"),
     offset: int = typer.Option(0, "--offset", min=0),
     listings: str = _LISTINGS,
+    columns: str = _COLUMNS,
 ) -> None:
     """Screen the snapshot with the filter DSL."""
     if fmt not in ("table", "csv", "json"):
@@ -98,8 +130,12 @@ def screen(
     main_only = _main_only(listings)
     dsl = _resolve_query(query, preset)
     try:
-        rows, total = Runtime.from_env().screen(
-            dsl, sort=sort, limit=limit, offset=offset, main_only=main_only
+        runtime = Runtime.from_env()
+        shown = _named(columns)
+        if shown is None and fmt == "table":
+            shown = runtime.shown_columns(dsl, sort, PRESETS[preset].columns if preset else None)
+        rows, total = runtime.screen(
+            dsl, sort=sort, limit=limit, offset=offset, main_only=main_only, columns=shown
         )
     except SnapshotMissingError as exc:
         _fail(str(exc))
@@ -110,23 +146,9 @@ def screen(
     elif fmt == "json":
         typer.echo(json.dumps({"total": total, "rows": json.loads(rows.to_json(orient="records"))}))
     else:
-        columns = [
-            c
-            for c in (
-                "symbol",
-                "name",
-                "country",
-                "sector",
-                "piotroski_f",
-                "altman_z",
-                "beneish_m",
-                "return_on_equity",
-            )
-            if c in rows.columns
-        ]
         if not rows.empty:  # --limit 0 is a count: no pandas "Empty DataFrame" banner
-            typer.echo(rows[columns].to_string(index=False) if columns else rows.to_string(index=False))
-        typer.echo(f"({len(rows)} of {total} matching rows)")
+            typer.echo(rows.to_string(index=False))
+        typer.echo(f"({len(rows)} of {total} matching rows)" if limit else f"{total} matching rows")
 
 
 @app.command()
@@ -137,12 +159,13 @@ def stats(
         "", "--query", help="Peer group as a DSL filter (default: the symbol's region×sector)"
     ),
     fmt: str = typer.Option("table", "--format", help="table | json"),
+    listings: str = _LISTINGS,
 ) -> None:
     """Distribution of numeric fields over a peer group, and one symbol's percentile."""
     if fmt not in ("table", "json"):
         _fail(f"unknown --format {fmt!r} — table or json")
     try:
-        out = Runtime.from_env().stats(fields, query=query, symbol=symbol)
+        out = Runtime.from_env().stats(fields, query=query, symbol=symbol, main_only=_main_only(listings))
     except SnapshotMissingError as exc:
         _fail(str(exc))
     except DslError as exc:
@@ -177,12 +200,71 @@ def stats(
 
 
 @app.command()
+def search(
+    text: str = typer.Argument(..., help="Part of a company name, or a symbol"),
+    limit: int = typer.Option(10, "--limit", min=1),
+) -> None:
+    """Find the symbol of a company by its name — its main listing first."""
+    runtime = Runtime.from_env()
+    if not runtime.universe_path().exists():
+        _fail(f"no list of companies in {runtime.data_dir} — run `crible bootstrap --light` first")
+    hits = runtime.search(text, limit)
+    if not hits:
+        _fail(f"no company matches {text!r}")
+    for hit in hits:
+        typer.echo("\t".join(str(hit[k] or "—") for k in ("symbol", "name", "country", "sector")))
+
+
+@app.command()
+def company(
+    symbol: str = typer.Argument(..., help="e.g. AIR.PA — `crible search` finds it by name"),
+    fields: list[str] = typer.Argument(None, help="Fields to print (default: the main figures)"),
+    fmt: str = typer.Option("table", "--format", help="table | json"),
+) -> None:
+    """One company over its fiscal periods, newest first."""
+    if fmt not in ("table", "json"):
+        _fail(f"unknown --format {fmt!r} — table or json")
+    runtime = Runtime.from_env()
+    try:
+        found = runtime.company(symbol, fields or (runtime.main_figures() if fmt == "table" else None))
+    except SnapshotMissingError as exc:
+        _fail(str(exc))
+    except DslError as exc:
+        _fail(f"invalid field: {exc}")
+    if found is None:
+        _fail(f"unknown symbol {symbol!r} — `crible search` finds it by name")
+    if fmt == "json":
+        typer.echo(json.dumps(found, default=str))
+        return
+    profile = found["profile"]
+    about = [str(profile[k]) for k in ("symbol", "name", "country", "sector", "currency") if profile.get(k)]
+    if found["periods"] and (asof := runtime.price_date(symbol)):
+        about.append(f"price of {asof}")
+    typer.echo(" · ".join(about))
+    if not found["periods"]:
+        typer.echo("no figures: this company is listed, but not in the snapshot")
+        return
+    import pandas as pd
+
+    # one line per field: periods are few, fields can be many
+    table = pd.DataFrame(found["periods"]).set_index("period").drop(columns="symbol", errors="ignore").T
+    table = table.dropna(axis="columns", how="all")  # a year the source only names
+    if table.empty:
+        typer.echo("none of these fields is known for this company")
+        return
+    typer.echo(
+        table.map(lambda v: "—" if pd.isna(v) else f"{v:.6g}" if isinstance(v, float) else v).to_string()
+    )
+
+
+@app.command()
 def export(
     query: str = typer.Argument(None, help="Filter DSL"),
     preset: str = typer.Option(None, "--preset"),
     out: Path = typer.Option(..., "--out", help="CSV file to write the result set (≤ 10,000 rows) to"),
     sort: str = typer.Option(None, "--sort"),
     listings: str = _LISTINGS,
+    columns: str = typer.Option(None, "--columns", help="Comma-separated fields to write (default: all)"),
 ) -> None:
     """Write a query's result set to CSV, up to 10,000 rows (same rows as GET
     /screen.csv) — a warning says when it was truncated."""
@@ -192,7 +274,12 @@ def export(
     dsl = _resolve_query(query, preset)
     try:
         rows, total = Runtime.from_env().screen(
-            dsl, sort=sort, limit=store.EXPORT_LIMIT, offset=0, main_only=main_only
+            dsl,
+            sort=sort,
+            limit=store.EXPORT_LIMIT,
+            offset=0,
+            main_only=main_only,
+            columns=_named(columns),
         )
     except SnapshotMissingError as exc:
         _fail(str(exc))
@@ -220,7 +307,7 @@ def fields(fmt: str = typer.Option("table", "--format", help="table | json")) ->
     """List every filterable snapshot column with its type (the DSL whitelist)."""
     listed = Runtime.from_env().fields()
     if not listed:
-        _fail("no snapshot yet — run `crible bootstrap` (or ingest + compute) first")
+        _fail("no snapshot yet — run `crible bootstrap --light` (or ingest + compute) first")
     if fmt == "json":
         typer.echo(json.dumps(listed, indent=2))
     else:
@@ -245,6 +332,7 @@ _DATASET_MARKERS = (
     "raw/provider=*/symbol=*",
     "snapshot/base-schema.json",
     ".restored-manifest.json",
+    ".light.json",
 )
 
 
@@ -311,6 +399,9 @@ def ingest(
     from crible import config
     from crible.ingest.service import run_bootstrap, run_loop, run_once
 
+    if bootstrap or once or loop:
+        _needs_complete()
+
     if fetch_gleif:
         from crible.providers.gleif import fetch_gleif as _fetch_gleif
 
@@ -348,20 +439,37 @@ def bootstrap(
     force: bool = typer.Option(
         False, "--force", help="Replace the data already there, once the new dataset is complete"
     ),
+    light: bool = typer.Option(
+        False,
+        "--light",
+        help="Only what screens need, about 170 MB instead of 2 GB: no price series and no recompute."
+        " Run it again to bring it up to date",
+    ),
 ) -> None:
     """Initialize data/ from the published open dataset — screen with zero crawl."""
     from crible import config
-    from crible.bootstrap import BootstrapError, bootstrap_data
+    from crible.bootstrap import BootstrapError, bootstrap_data, bootstrap_light
 
     # a caller's timeout ends the process with SIGTERM: unwind like Ctrl-C
     # does, so that the gigabytes being unpacked are removed
     previous = signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
     try:
-        report = bootstrap_data(config.data_dir(), repo=repo, force=force)
+        if light:
+            report = bootstrap_light(config.data_dir(), repo=repo)
+        else:
+            report = bootstrap_data(config.data_dir(), repo=repo, force=force)
     except BootstrapError as exc:
         _fail(str(exc))
     finally:
         signal.signal(signal.SIGTERM, previous)
+    if light:
+        facts = Runtime.from_env().status()
+        done = "already up to date" if report.source == "current" else "downloaded"
+        typer.echo(
+            f"published snapshot {done} in {config.data_dir()}:"
+            f" {facts.get('snapshot_symbols')} listings, prices up to {facts.get('price_asof')}"
+        )
+        return
     typer.echo(f"bootstrapped {report.files} files from the {report.source} into {config.data_dir()}")
     # the ECB rates and the filers' statement currencies: a local compute
     # without them drops every *_eur column and prices ADRs in the wrong
@@ -390,6 +498,7 @@ def import_prices(
     """Import a price DUMP (no API): the windowed OHLCV series into
     data/prices/ plus the per-symbol distillate (last close, as-of date,
     trailing 6-month return) into data/prices-latest.parquet (ADR-0007)."""
+    _needs_complete()
     import time
 
     from crible import config
@@ -455,6 +564,7 @@ def import_fundamentals(
     raw (EDGAR/ESEF/…) and without crawled yfinance statements are filled;
     audited data always reconciles on top (assumed-risk tier, see
     docs/DATA-SOURCES.md)."""
+    _needs_complete()
     from crible import config
     from crible.ingest.defeatbeta import import_defeatbeta_fundamentals
 
@@ -642,6 +752,7 @@ def refresh(
     ),
 ) -> None:
     """One bounded keyless refresh pass (the nightly dataset run)."""
+    _needs_complete()
     from crible.ingest.service import run_refresh
 
     result = run_refresh(
@@ -684,6 +795,7 @@ def export_site_cmd(
     ),
 ) -> None:
     """Export the static artifacts the hosted screener runs on."""
+    _needs_complete()
     from crible import config
     from crible.site_export import SiteExportError, export_site
 
@@ -701,6 +813,7 @@ def export_site_cmd(
 @app.command()
 def compute() -> None:
     """Build and atomically publish the wide snapshot from the raw layer."""
+    _needs_complete()
     from crible import config
     from crible.compute.snapshot import SNAPSHOT_NAME, ComputeBusy, publish_incremental
 

@@ -45,6 +45,7 @@ _DATASET_FILE = re.compile(
     | status\.json
     | budget-state\.json
     | \.restored-manifest\.json
+    | \.light\.json
     | issuers\.parquet
     | snapshot/(snapshot|base|base-quotes|base-reference)\.parquet
     | snapshot/base-schema\.json
@@ -79,7 +80,11 @@ _REFERENCES = ("mirror/fx/rates.json", "mirror/defeatbeta/company_tickers.json")
 # what a new dataset replaces, whether it has one or not: prices of the old
 # one next to the statements of the new would be computed together. The
 # request window (budget-state.json) is about this machine's calls, not data
-_REPLACED = (*_DATA, "status.json", ".restored-manifest.json")
+# written by `bootstrap --light`: this directory holds the published snapshot
+# and nothing it was computed from
+LIGHT_MARKER = ".light.json"
+_REPLACED = (*_DATA, "status.json", ".restored-manifest.json", LIGHT_MARKER)
+_LIGHT_STORES = ("snapshot", "universe.parquet")
 
 SITE_FILES = (
     "universe.parquet",
@@ -142,6 +147,16 @@ def held_data(data_dir: Path) -> str | None:
         if next(_files(store.resolve() if store.is_symlink() else store), None) is not None:
             return name
     return None
+
+
+def is_light(data_dir: Path) -> bool:
+    """Only the published snapshot and its universe are here: a download can
+    replace them, and a compute from the little that would be crawled into this
+    directory must not."""
+    if not (data_dir / LIGHT_MARKER).is_file():
+        return False
+    others = (data_dir / name for name in _DATA if name not in _LIGHT_STORES)
+    return all(next(_files(s.resolve() if s.is_symlink() else s), None) is None for s in others)
 
 
 def site_files(manifest: dict) -> list[str]:

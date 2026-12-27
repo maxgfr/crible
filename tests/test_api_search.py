@@ -97,3 +97,30 @@ def test_search_puts_the_main_listing_first(tmp_path) -> None:
     # the symbol typed in full wins over a larger company
     assert runtime.search("fcmc.pa")[0]["symbol"] == "FCMC.PA"
     assert runtime.search("lvmh.ti")[0]["symbol"] == "LVMH.TI"
+
+
+def test_search_takes_the_main_listing_the_snapshot_names(tmp_path) -> None:
+    """primary_listing is one per ISIN and can be a line over the counter:
+    "airbus" gave EADSF before AIR.PA."""
+    import pandas as pd
+
+    from crible.compute.snapshot import publish_snapshot
+    from crible.runtime import Runtime
+
+    pd.DataFrame(
+        {
+            "symbol": ["AIR.BE", "AIR.PA", "EADSF"],
+            "name": ["Airbus SE"] * 3,
+            "country": ["NL"] * 3,
+            "sector": ["Industrials"] * 3,
+            "primary_listing": [False, False, True],
+            "cap_rank_global": [290] * 3,
+        }
+    ).to_parquet(tmp_path / "universe.parquet")
+    runtime = Runtime(tmp_path)
+    assert [r["symbol"] for r in runtime.search("airbus")] == ["EADSF", "AIR.BE", "AIR.PA"]
+    publish_snapshot(
+        pd.DataFrame({"symbol": ["AIR.PA", "AIR.BE"], "period": ["2025"] * 2, "main_listing": [True, False]}),
+        tmp_path,
+    )
+    assert [r["symbol"] for r in runtime.search("airbus")] == ["AIR.PA", "EADSF", "AIR.BE"]

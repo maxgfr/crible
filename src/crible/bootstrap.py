@@ -15,6 +15,7 @@ from __future__ import annotations
 import errno
 import hashlib
 import io
+import json
 import logging
 import os
 import shutil
@@ -28,10 +29,12 @@ from pathlib import Path, PurePosixPath
 
 from crible import archive_parts
 from crible.dataset import (
+    LIGHT_MARKER,
     SwapError,
     finish_interrupted,
     held_data,
     is_dataset_file,
+    is_light,
     is_statement,
     missing_parts,
     one_swap_at_a_time,
@@ -59,9 +62,20 @@ class BootstrapError(RuntimeError):
     pass
 
 
+# asset of the release → its place in the dataset, and where the manifest of the
+# release says what it must contain (its name ends with the first digits of the
+# SHA-256: site_export.py)
+LIGHT_FILES = {
+    "universe.parquet": ("universe.parquet", "universe"),
+    "snapshot.parquet": ("snapshot/snapshot.parquet", "latest"),
+}
+MAX_LIGHT_BYTES = 2 * 1024**3
+MAX_MANIFEST_BYTES = 4 * 1024**2
+
+
 @dataclass(frozen=True)
 class BootstrapDataReport:
-    source: str  # always "release"
+    source: str  # "release", or "current" when a light dataset was up to date
     files: int
 
 
@@ -206,7 +220,7 @@ def _check_complete(staged: Path, repo: str) -> None:
 
 def _refuse_held(data_dir: Path) -> None:
     held = held_data(data_dir)
-    if held:
+    if held and not is_light(data_dir):  # a light one is a copy of what is published
         raise BootstrapError(f"{data_dir} already contains a dataset ({held}) — pass --force to overwrite it")
 
 
@@ -373,3 +387,130 @@ def _download_and_extract(data_dir: Path, repo: str, http, force: bool) -> Boots
             ) from exc
         log.info("bootstrap: restored %d files from the release (%s)", files, url)
         return BootstrapDataReport(source="release", files=files)
+
+
+# ------------------------------------------------------------- the light dataset
+
+
+class _BeingReplaced(Exception):
+    """The files of the release are not those of one publish: wait for its end."""
+
+
+def bootstrap_light(data_dir: Path | str, repo: str | None = None, http=None) -> BootstrapDataReport:
+    """The published snapshot and its universe, without what they were computed
+    from: 170 MB instead of 2 GB, and every screen of the complete dataset.
+
+    Called again, it brings the copy up to date, and downloads nothing when it
+    is. It never takes the place of a dataset somebody crawled or imported.
+    """
+    data_dir = Path(data_dir)
+    repo = repo or default_repo()
+    try:
+        finish_interrupted(data_dir, STAGING_PREFIX)
+    except (SwapError, OSError) as exc:
+        raise BootstrapError(f"an interrupted bootstrap could not be finished — {exc}") from exc
+    _refuse_complete(data_dir)
+    owned = http is None
+    if owned:
+        import httpx
+
+        http = httpx.Client(timeout=120, follow_redirects=True)
+    try:
+        for delay in (*RETRY_DELAYS_S, None):
+            try:
+                return _light(data_dir, repo, http)
+            except _BeingReplaced as exc:
+                if delay is None:
+                    raise BootstrapError(
+                        f"the {DATA_RELEASE_TAG} release of {repo} is being replaced ({exc}) — try again later"
+                    ) from exc
+                log.warning("bootstrap: %s, a publish is under way — trying again in %d s", exc, delay)
+                time.sleep(delay)
+        raise AssertionError("unreachable")
+    except (BootstrapError, AssertionError):
+        raise
+    except SwapError as exc:
+        raise BootstrapError(str(exc)) from exc
+    except Exception as exc:  # noqa: BLE001 — network, HTTP and disk failures surface as one error
+        if isinstance(exc, OSError) and exc.errno == errno.ENOSPC:
+            raise _disk_full(data_dir) from exc
+        raise BootstrapError(f"the published snapshot could not be downloaded — {exc}") from exc
+    finally:
+        if owned:
+            http.close()
+
+
+def _refuse_complete(data_dir: Path) -> None:
+    held = held_data(data_dir)
+    if held and not is_light(data_dir):
+        raise BootstrapError(
+            f"{data_dir} already contains a dataset ({held}) that is more than the light one"
+            " — screen it as it is, or choose another --data-dir"
+        )
+
+
+def _published_light(repo: str, http) -> tuple[dict[str, str], float | None]:
+    """What each light file must contain, by the manifest of the release."""
+    with http.stream("GET", release_asset_url(repo, "manifest.json")) as response:
+        if response.status_code == 404:
+            with http.stream("GET", release_api_url(repo)) as lookup:
+                if lookup.status_code == 404:
+                    raise BootstrapError(f"no published dataset found for {repo}")
+            raise _BeingReplaced("its manifest is missing")
+        response.raise_for_status()
+        text = io.BytesIO()
+        _save(response, text, MAX_MANIFEST_BYTES, repo)
+    try:
+        manifest = json.loads(text.getvalue())
+        named = {asset: manifest["browser"][key] for asset, (_, key) in LIGHT_FILES.items()}
+        digests = {asset: name.removesuffix(".parquet").rsplit("-", 1)[1] for asset, name in named.items()}
+    except (ValueError, KeyError, TypeError, AttributeError, IndexError) as exc:
+        raise BootstrapError(
+            f"the published dataset of {repo} has no light version — run the bootstrap without --light"
+        ) from exc
+    return digests, manifest.get("generated_at")
+
+
+def _light(data_dir: Path, repo: str, http) -> BootstrapDataReport:
+    import pyarrow.parquet as pq
+
+    digests, published_at = _published_light(repo, http)
+    if is_light(data_dir) and all((data_dir / place).is_file() for place, _ in LIGHT_FILES.values()):
+        try:
+            held = json.loads((data_dir / LIGHT_MARKER).read_text())
+        except (OSError, ValueError):
+            held = None
+        if isinstance(held, dict) and held.get("files") == digests:
+            return BootstrapDataReport(source="current", files=0)
+    with _staging(data_dir) as tmp:
+        staged = tmp / "data"
+        for asset, (place, _) in LIGHT_FILES.items():
+            target = staged / place
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with http.stream("GET", release_asset_url(repo, asset)) as response:
+                if response.status_code == 404:
+                    raise _BeingReplaced(f"{asset} is missing")
+                response.raise_for_status()
+                needed = int(response.headers.get("content-length") or 0)
+                free = shutil.disk_usage(data_dir).free
+                if needed > free:
+                    raise BootstrapError(
+                        f"not enough disk space in {data_dir}: {_gb(needed)} needed, {_gb(free)} free"
+                    )
+                with open(target, "wb") as out:
+                    _, digest = _save(response, out, MAX_LIGHT_BYTES, repo)
+            if not digests[asset] or not digest.startswith(digests[asset]):
+                raise _BeingReplaced(f"{asset} is not the one its manifest names")
+            try:
+                pq.read_metadata(target)
+            except (OSError, ValueError) as exc:
+                raise BootstrapError(
+                    f"the published dataset of {repo} is damaged ({asset}: {exc}) — nothing was replaced"
+                ) from exc
+        marker = {"files": digests, "published_at": published_at, "repo": repo}
+        (staged / LIGHT_MARKER).write_text(json.dumps(marker, indent=2))
+        with one_swap_at_a_time(data_dir):
+            _refuse_complete(data_dir)  # a crawl or a bootstrap may have ended since
+            swap_in(tmp, data_dir)
+    log.info("bootstrap: the published snapshot is in %s", data_dir)
+    return BootstrapDataReport(source="release", files=len(LIGHT_FILES))

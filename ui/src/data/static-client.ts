@@ -50,12 +50,17 @@ function normalizeRow(row: Record<string, unknown>): Record<string, unknown> {
 }
 
 // A company can have twenty listings, the main one of the largest comes
-// first. A dataset without browser files can be older than the cap census, which
-// gives both columns: the alphabet alone orders it
-const searchSelect = (ranked: boolean): string =>
-  `SELECT symbol, name, country, sector, ${
-    ranked ? "row_number() OVER (ORDER BY coalesce(primary_listing, FALSE) DESC, cap_rank_global NULLS LAST, symbol)" : "0"
+// first: the snapshot says which it is (primary_listing, one per ISIN, can be a
+// line over the counter: EADSF before AIR.PA). A dataset without browser files
+// can be older than the cap census, which gives the two other columns: the
+// alphabet alone orders it. The same order as crible/runtime.py
+const searchSelect = (ranked: boolean, main: boolean): string => {
+  const first = main ? "symbol IN (SELECT symbol FROM snapshot_latest WHERE main_listing) DESC, " : "";
+  const order = `${first}coalesce(primary_listing, FALSE) DESC, cap_rank_global NULLS LAST, symbol`;
+  return `SELECT symbol, name, country, sector, ${
+    ranked ? `row_number() OVER (ORDER BY ${order})` : "0"
   } AS listing_rank FROM universe`;
+};
 
 /** The one shard that can hold the symbol — the last whose first symbol is not
  * after it (compared as code points, the order the export sorted in). */
@@ -392,7 +397,8 @@ export function createStaticClient(options: StaticClientOptions = {}): DataClien
       // a literal substring, like the API: LIKE's own % and _ are escaped
       const needle = q.trim().replace(/\\/g, "\\\\").replace(/%/g, "\\%").replace(/_/g, "\\_");
       const rows = await engine.attempt(async () => {
-        await engine.query(`CREATE TEMP TABLE IF NOT EXISTS search_names AS ${searchSelect(Boolean(site.browser))}`);
+        const select = searchSelect(Boolean(site.browser), (await whitelist()).has("main_listing"));
+        await engine.query(`CREATE TEMP TABLE IF NOT EXISTS search_names AS ${select}`);
         return engine.query(
           "SELECT symbol, name, country, sector FROM search_names" +
             " WHERE symbol ILIKE ? ESCAPE '\\' OR name ILIKE ? ESCAPE '\\'" +

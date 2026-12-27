@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import inspect
+import json
 import re
 import time
 
@@ -310,4 +311,88 @@ def test_fr005_screen_limit_zero_prints_only_the_count(data_dir) -> None:
     result = runner.invoke(app, ["screen", "--limit", "0"])
     assert result.exit_code == 0, result.output
     assert "Empty DataFrame" not in result.output
-    assert "(0 of " in result.output
+    # "(0 of 4 matching rows)" read like no match
+    assert result.output.strip() == "4 matching rows"
+
+
+def test_screen_table_shows_the_fields_of_the_query(data_dir) -> None:
+    """It printed eight fixed columns: the field screened by was not one."""
+    head = runner.invoke(app, ["screen", "altman_z > 3", "--sort", "-beneish_m"]).output.splitlines()[0]
+    assert head.split() == ["symbol", "name", "country", "sector", "altman_z", "beneish_m"]
+
+
+def test_screen_columns_names_what_to_print(data_dir, tmp_path) -> None:
+    csv = runner.invoke(app, ["screen", "--format", "csv", "--columns", "name, altman_z"]).output
+    assert csv.splitlines()[0] == "symbol,name,altman_z"
+    shown = json.loads(runner.invoke(app, ["screen", "--format", "json", "--columns", "name"]).output)
+    assert set(shown["rows"][0]) == {"symbol", "name"} and shown["total"] == 4
+    out = tmp_path / "out.csv"
+    assert runner.invoke(app, ["export", "--columns", "altman_z", "--out", str(out)]).exit_code == 0
+    assert out.read_text().splitlines()[0] == "symbol,altman_z"
+    unknown = runner.invoke(app, ["screen", "--columns", "altman"])
+    assert unknown.exit_code == 1 and "did you mean 'altman_z'" in unknown.output
+    assert runner.invoke(app, ["screen", "--columns", " ,"]).exit_code == 1
+
+
+def test_company_prints_its_periods(data_dir) -> None:
+    result = runner.invoke(app, ["company", "AIR.PA"])
+    assert result.exit_code == 0, result.output
+    assert result.output.startswith("AIR.PA · Airbus")
+    assert re.search(r"piotroski_f\s+8", result.output)
+    assert "altman_z" not in runner.invoke(app, ["company", "AIR.PA", "beneish_m"]).output
+    full = json.loads(runner.invoke(app, ["company", "AIR.PA", "--format", "json"]).output)
+    assert full["periods"][0]["altman_z"] == 3.2
+    assert "crible search" in runner.invoke(app, ["company", "NOPE"]).output
+    assert runner.invoke(app, ["company", "AIR.PA", "nope"]).exit_code == 1
+
+
+def test_search_finds_the_symbol_of_a_company(data_dir) -> None:
+    result = runner.invoke(app, ["search", "airb"])
+    assert result.exit_code == 0 and result.output.startswith("AIR.PA\t")
+    assert runner.invoke(app, ["search", "nobody at all"]).exit_code == 1
+
+
+def test_status_says_how_old_the_prices_are(data_dir) -> None:
+    held = json.loads(runner.invoke(app, ["status"]).output)
+    assert held["snapshot_symbols"] == 4 and held["price_asof"] is None and "dataset" not in held
+
+
+def test_company_leaves_out_the_years_without_a_figure(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("CRIBLE_DATA_DIR", str(tmp_path))
+    publish_snapshot(
+        pd.DataFrame(
+            {
+                "symbol": ["A", "A"],
+                "period": ["2025", "2018"],
+                "name": ["Alpha"] * 2,
+                "revenue": [5.0, None],
+                "roic": [None, None],
+                "price_asof": ["2026-12-25"] * 2,
+            }
+        ).astype({"roic": float}),
+        tmp_path,
+    )
+    output = runner.invoke(app, ["company", "A"]).output
+    assert "2025" in output and "2018" not in output
+    # today's price belongs to no past year: it is said once
+    assert output.count("2026-12-25") == 1
+    assert "none of these fields" in runner.invoke(app, ["company", "A", "roic"]).output
+
+
+def test_stats_counts_a_company_once_with_main_listings(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("CRIBLE_DATA_DIR", str(tmp_path))
+    publish_snapshot(
+        pd.DataFrame(
+            {
+                "symbol": ["A.PA", "A.F", "A.MI", "B.PA"],
+                "period": ["2025"] * 4,
+                "roic": [0.4, 0.4, 0.4, 0.1],
+                "main_listing": [True, False, False, True],
+            }
+        ),
+        tmp_path,
+    )
+    args = ["stats", "roic", "--format", "json"]
+    assert json.loads(runner.invoke(app, args).output)["fields"]["roic"]["n"] == 4
+    main = json.loads(runner.invoke(app, [*args, "--listings", "main"]).output)
+    assert main["fields"]["roic"]["n"] == 2 and main["fields"]["roic"]["median"] == 0.25

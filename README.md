@@ -99,7 +99,9 @@ carries its wheel and sdist, and the Homebrew formula follows the releases:
 brew install maxgfr/tap/crible                          # macOS / Linux, from the locked dependencies
 uv tool install git+https://github.com/maxgfr/crible    # or one-shot: uvx --from git+https://github.com/maxgfr/crible crible …
 uv tool install --python 3.12 <the .whl URL of a release>  # one exact release, e.g. to match a pin
-crible --data-dir ~/.crible-data bootstrap                # pull the FULL published dataset — no crawl
+crible --data-dir ~/.crible-data bootstrap --light        # the published snapshot: 170 MB; again to update it
+crible --data-dir ~/.crible-data search airbus            # the symbol of a company
+crible --data-dir ~/.crible-data company AIR.PA           # its figures over the years
 crible --data-dir ~/.crible-data screen "price_to_earnings_ratio <= 15 AND region = 'europe'"
 crible --data-dir ~/.crible-data fields                   # every filterable column + type
 crible --data-dir ~/.crible-data stats --symbol MC.PA roic gross_margin   # where it sits among its peers
@@ -111,11 +113,15 @@ is `--query` (a DSL filter) when given, else the symbol's region×sector (at lea
 else the whole universe, the percentile ranks' own rule). The API serves it at
 `GET /api/stats?fields=roic,gross_margin&symbol=MC.PA`.
 
+`bootstrap --light` is enough for every screen. `crible bootstrap`, without it, brings the complete
+dataset (2 GB, 4.5 GB on disk): the statements behind the snapshot and the price series, to
+crawl, compute or publish yourself. Those commands refuse to run on a light dataset.
+
 `--data-dir` (or `CRIBLE_DATA_DIR`) selects the dataset location; the default is `./data`
 relative to the current directory — outside a clone, always pass it.
 
-Agents can screen through MCP — a read-only tool surface (`screen`, `fields`, `presets`,
-`company`, `stats`, `prices`, `status`) over stdio. Register it with your agent's own command (any other MCP
+Agents can screen through MCP — a read-only tool surface (`screen`, `search`,
+`company`, `stats`, `fields`, `presets`, `prices`, `status`) over stdio. Register it with your agent's own command (any other MCP
 client: run `crible mcp` with `CRIBLE_DATA_DIR` set):
 
 ```bash

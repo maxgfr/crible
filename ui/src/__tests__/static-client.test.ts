@@ -233,7 +233,7 @@ describe("static client — company / search", () => {
     const search = calls.find((c) => c.sql.includes("ILIKE"));
     expect(search?.params).toEqual(["%air%", "%air%", "air", 20]);
     // the searched columns are read when somebody searches, not at boot
-    expect(calls.map((c) => c.sql.split(" AS ")[0])).toEqual([
+    expect(calls.map((c) => c.sql.split(" AS ")[0]).filter((sql) => !sql.startsWith("DESCRIBE"))).toEqual([
       "CREATE TEMP TABLE IF NOT EXISTS search_names",
       search?.sql,
     ]);
@@ -242,13 +242,32 @@ describe("static client — company / search", () => {
   it("orders the hits by symbol typed in full, then by main listing, then by symbol", async () => {
     const { runner, calls } = scriptedRunner();
     await makeClient(runner).search("mc.pa");
-    expect(calls[0].sql).toContain("ORDER BY coalesce(primary_listing, FALSE) DESC, cap_rank_global NULLS LAST, symbol");
-    expect(calls[1].sql).toContain("ORDER BY upper(symbol) = upper(?) DESC, listing_rank, symbol LIMIT ?");
+    const [create, search] = calls.filter((c) => c.sql.includes("search_names"));
+    expect(create.sql).toContain("ORDER BY coalesce(primary_listing, FALSE) DESC, cap_rank_global NULLS LAST, symbol");
+    expect(search.sql).toContain("ORDER BY upper(symbol) = upper(?) DESC, listing_rank, symbol LIMIT ?");
     // a dataset older than the browser files may not have these columns
     const older = scriptedRunner();
     const { browser: _none, ...manifest } = FILES["manifest.json"];
     await makeClient(older.runner, { ...FILES, "manifest.json": manifest }).search("mc.pa");
-    expect(older.calls[0].sql).not.toContain("primary_listing");
+    const plain = older.calls.find((c) => c.sql.includes("search_names"));
+    expect(plain?.sql).not.toContain("primary_listing");
+  });
+
+  it("takes the main listing from the snapshot when it says which one it is", async () => {
+    // primary_listing is one per ISIN and can be a line over the counter:
+    // "airbus" gave EADSF before AIR.PA
+    const { runner, calls } = scriptedRunner();
+    const described: typeof runner = {
+      ...runner,
+      query: async (sql, ...rest) => {
+        const rows = await runner.query(sql, ...rest);
+        return sql.startsWith("DESCRIBE") ? [...rows, { column_name: "main_listing", column_type: "BOOLEAN" }] : rows;
+      },
+    };
+    await makeClient(described).search("airbus");
+    expect(calls.find((c) => c.sql.includes("CREATE TEMP TABLE"))?.sql).toContain(
+      "ORDER BY symbol IN (SELECT symbol FROM snapshot_latest WHERE main_listing) DESC, coalesce(primary_listing, FALSE) DESC",
+    );
   });
 
   it("searches a literal substring: % and _ are not wildcards (the API's rule)", async () => {

@@ -11,7 +11,7 @@ import duckdb
 import pandas as pd
 
 from crible.dsl.compiler import _check_field, compile_query, compile_sort, field_kind
-from crible.dsl.parser import DslError, parse
+from crible.dsl.parser import BoolOp, Comparison, DslError, InList, Not, parse
 
 # the one cap on a single read — screen pages and the "full" CSV export alike
 EXPORT_LIMIT = MAX_LIMIT = 10_000
@@ -46,6 +46,35 @@ def _compile_where(query: str, whitelist: set[str], types: dict[str, str] | None
     if not query or not query.strip():
         return "TRUE", []
     return compile_query(parse(query), whitelist, types)
+
+
+def named_fields(query: str, sort: str | None = None) -> list[str]:
+    """The fields a query filters and sorts on, in the order it names them:
+    what a reader of its result wants to see."""
+    names: list[str] = []
+
+    def walk(node: object) -> None:
+        if isinstance(node, BoolOp):
+            for operand in node.operands:
+                walk(operand)
+        elif isinstance(node, Not):
+            walk(node.operand)
+        elif isinstance(node, Comparison | InList):
+            names.append(node.field)
+
+    if query and query.strip():
+        walk(parse(query))
+    names += [part.strip().lstrip("+-") for part in (sort or "").split(",") if part.strip()]
+    return list(dict.fromkeys(names))
+
+
+def projection(columns: list[str] | None, whitelist: set[str]) -> str:
+    """``symbol`` ahead of the columns asked for: a row without it is nobody's."""
+    if columns is None:
+        return "*"
+    checked = [_check_field(column, whitelist, 0) for column in columns]
+    ordered = dict.fromkeys([*(["symbol"] if "symbol" in whitelist else []), *checked])
+    return ", ".join(f'"{column}"' for column in ordered)
 
 
 def _query(con: duckdb.DuckDBPyConnection, sql: str, params: list) -> pd.DataFrame:
@@ -102,6 +131,7 @@ def screen_with_total(
     offset: int = 0,
     types: dict[str, str] | None = None,
     main_only: bool = False,
+    columns: list[str] | None = None,
 ) -> tuple[pd.DataFrame, int]:
     """One page plus the total match count from ONE pass (count(*) OVER ())."""
     where, params = _compile_where(query, whitelist, types)
@@ -109,7 +139,7 @@ def screen_with_total(
     order = compile_sort(sort, whitelist)
     limit, offset = _paging(limit, offset)
     sql = (
-        f"SELECT *, count(*) OVER () AS __total FROM snapshot_latest WHERE {where}{order}"
+        f"SELECT {projection(columns, whitelist)}, count(*) OVER () AS __total FROM snapshot_latest WHERE {where}{order}"
         f" LIMIT {limit} OFFSET {offset}"
     )
     rows = _query(con, sql, params)
@@ -213,6 +243,7 @@ def stats(
     whitelist: set[str],
     types: dict[str, str],
     min_peers: int,
+    main_only: bool = False,
 ) -> dict | None:
     """The distribution of numeric fields over a peer group, and — with a
     symbol — that symbol's value and percentile within it.
@@ -221,7 +252,8 @@ def stats(
     region×sector (≥ min_peers rows, else the universe), else the universe.
     Non-finite values and NULLs are left out of every statistic; `n` is per
     field. The percentile is the mid-rank share of the group below the value
-    (ties count half), 0–100. None when `symbol` is not in the snapshot.
+    (ties count half), 0–100. ``main_only`` counts each company once, not once
+    per exchange. None when `symbol` is not in the snapshot.
     """
     names = _stats_fields(list(fields), whitelist, types)
     if (
@@ -236,6 +268,9 @@ def stats(
         where, params, group = _peer_group(con, symbol, types, min_peers)
     else:
         where, params, group = "TRUE", [], {"basis": "universe"}
+    where = _main_where(where, whitelist, main_only)
+    if main_only:
+        group["listings"] = "main"
     group["rows"] = int(
         _query(con, f"SELECT count(*) AS n FROM snapshot_latest WHERE {where}", params)["n"].iloc[0]
     )
