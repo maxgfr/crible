@@ -82,33 +82,44 @@ def as_meant(
     ]
     out = {}
     for provider, frames in per_provider.items():
-        out[provider] = dict(frames)
-        for key, frame in frames.items():
-            if key[1] != "annual":
-                continue
-            out[provider][key] = _corrected(
-                frame, crawl.get(key[0], []), MAGNITUDES.get(provider, ()), counts, splits or []
+        annual = {key: frame for key, frame in frames.items() if key[1] == "annual"}
+        units = {
+            str(row["period"]): unit
+            for (statement, _), frame in annual.items()
+            for row in frame.to_dict("records")
+            if (unit := _whole_unit(*_side_by_side(row, crawl.get(statement, []))))
+        }
+        out[provider] = frames | {
+            key: _corrected(
+                frame, crawl.get(key[0], []), units, MAGNITUDES.get(provider, ()), counts, splits or []
             )
+            for key, frame in annual.items()
+        }
     return out
+
+
+def _side_by_side(row: dict, crawled: list[dict]) -> tuple[dict[str, float], dict[str, float]]:
+    """The figures of a year as filed, and those of them that the crawl has."""
+    year = str(row["period"])
+    held = {c: float(v) for c, v in row.items() if c != "period" and not c.startswith("_") and _known(v)}
+    same = next((r for r in crawled if same_fiscal_year(year, str(r["period"]))), {})
+    return held, {c: float(same[c]) for c in held if _known(same.get(c))}
 
 
 def _corrected(
     filed: pd.DataFrame,
     crawled: list[dict],
+    units: dict[str, float],
     magnitudes: tuple[str, ...],
     counts: list[float],
     splits: list[tuple[str, float]],
 ) -> pd.DataFrame:
-    figures = [c for c in filed.columns if c != "period" and not c.startswith("_")]
     ends = period_dates(filed["period"])
     out = filed.copy()
-    for i, row in enumerate(filed[["period", *figures]].to_dict("records")):
-        year = str(row.pop("period"))
-        held = {c: float(v) for c, v in row.items() if pd.notna(v) and v}
-        same = next((r for r in crawled if same_fiscal_year(year, str(r["period"]))), {})
-        known = {c: float(same[c]) for c in held if _known(same.get(c))}
+    for i, row in enumerate(filed.to_dict("records")):
+        held, known = _side_by_side(row, crawled)
         factor = math.prod(ratio for day, ratio in splits if pd.isna(ends[i]) or day > str(ends[i])[:10])
-        meant = held | _in_units(held, known, counts, factor)
+        meant = held | _in_units(held, known, units.get(str(row["period"])), counts, factor)
         meant |= {c: abs(meant[c]) for c in magnitudes if c in meant}
         meant |= {c: -abs(meant[c]) for c in OUTFLOWS if c in meant}
         meant |= _signed(meant, known)
@@ -132,28 +143,46 @@ def _adds_up(before: float, tax: float, net: float) -> bool:
     return _same(before - tax, net) and abs(before - tax - net) <= PART_OF_TAX * abs(tax)
 
 
+def _whole_unit(
+    filed: dict[str, float], crawled: dict[str, float], elsewhere: float | None = None
+) -> float | None:
+    """The unit that a whole statement is in: most of its amounts are the crawl's
+    that far away, or some are and the others are nearer to the crawl's in it
+    too (Zest: the results to the digit, and a revenue of another perimeter).
+    ``elsewhere``: the one of another statement of the same year."""
+    amounts = {c: math.log(abs(value)) for c, value in crawled.items() if c not in SHARE_COUNTS}
+    for unit in UNITS:
+        alike = sum(_same(filed[c] * unit, crawled[c]) for c in amounts)
+        nearer = all(_gap(filed[c] * unit, other) < _gap(filed[c], other) for c, other in amounts.items())
+        if 2 * alike > max(len(amounts), 2) or (amounts and nearer and (alike >= 2 or unit == elsewhere)):
+            return unit
+    return None
+
+
 def _in_units(
-    filed: dict[str, float], crawled: dict[str, float], counts: list[float], split: float
+    filed: dict[str, float],
+    crawled: dict[str, float],
+    elsewhere: float | None,
+    counts: list[float],
+    split: float,
 ) -> dict[str, float]:
     """The figures that are the crawl's a thousand times away, in its unit when it
     is nearer to the rest: the other amounts of the statement, or every share
-    count of the crawl. The whole statement when most of it is."""
-    apart = {c: next((u for u in UNITS if _same(filed[c] * u, crawled[c])), None) for c in crawled}
-    amounts = [c for c in apart if c not in SHARE_COUNTS]
-    for unit in UNITS:
-        if 2 * sum(apart[c] == unit for c in amounts) > max(len(amounts), 2):
-            return {
-                c: value * unit
-                for c, value in filed.items()
-                if c not in SHARE_COUNTS and not _same(value, crawled.get(c, 0.0))
-            }
+    count of the crawl. The whole statement when it is in another unit."""
+    if unit := _whole_unit(filed, crawled, elsewhere):
+        return {
+            c: value * unit
+            for c, value in filed.items()
+            if c not in SHARE_COUNTS and not _same(value, crawled.get(c, 0.0))
+        }
     out = {}
-    for column, unit in apart.items():
+    for column, value in crawled.items():
+        unit = next((u for u in UNITS if _same(filed[column] * u, value)), None)
         if unit is None or (column in SHARE_COUNTS and _same(split, unit)):
             continue
-        others = [math.log(abs(crawled[c])) for c in amounts if c != column]
+        others = [math.log(abs(crawled[c])) for c in crawled if c not in SHARE_COUNTS and c != column]
         rest = counts if column in SHARE_COUNTS else others
-        if rest and _gap(crawled[column], median(rest)) < _gap(filed[column], median(rest)):
+        if rest and _gap(value, median(rest)) < _gap(filed[column], median(rest)):
             out[column] = filed[column] * unit
     return out
 

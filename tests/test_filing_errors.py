@@ -103,6 +103,33 @@ def test_a_statement_in_thousands_is_put_in_units_whole() -> None:
     assert _meant(filed, crawled) == pytest.approx({c: v * 1e3 for c, v in filed.items()})
 
 
+def test_every_statement_of_a_filing_is_in_its_unit() -> None:
+    """Zest: the balance sheet and the results of the crawl, a thousand times over,
+    and a revenue of 11,230 million where the crawl has one of 8.4."""
+    results = {"TotalRevenue": 11230.3e6, "PretaxIncome": -903.742e6, "NetIncome": -1157.728e6}
+    crawled = {"TotalRevenue": 8.389e6, "PretaxIncome": -0.903742e6, "NetIncome": -1.157728e6}
+    crawled |= {"GrossProfit": 4.637e6, "EBITDA": 2e6, "TaxProvision": 62395.0}
+    assert _meant(results, crawled) == pytest.approx({c: v / 1e3 for c, v in results.items()})
+    # the year before, no result is the same: the balance sheet tells the unit
+    filed = {
+        "esef": {
+            ("income", "annual"): pd.DataFrame([{"period": "2024", "NetIncome": -2170.7e6}]),
+            ("balance", "annual"): pd.DataFrame(
+                [{"period": "2024", "TotalAssets": 42.784e9, "CurrentAssets": 9.1e9}]
+            ),
+        }
+    }
+    crawl = {
+        ("income", "annual"): pd.DataFrame([{"period": YEAR, "NetIncome": -3.159e6}]),
+        ("balance", "annual"): pd.DataFrame(
+            [{"period": YEAR, "TotalAssets": 42.784e6, "CurrentAssets": 9.1e6}]
+        ),
+    }
+    meant = as_meant(filed, crawl)["esef"]
+    assert meant["income", "annual"]["NetIncome"].tolist() == pytest.approx([-2170.7e3])
+    assert meant["balance", "annual"]["TotalAssets"].tolist() == pytest.approx([42.784e6])
+
+
 def test_a_share_count_with_three_digits_too_many() -> None:
     filed = {"BasicAverageShares": 56.80896e9}
     crawled = {"BasicAverageShares": 56.80896e6, "OrdinarySharesNumber": 56.95844e6}
