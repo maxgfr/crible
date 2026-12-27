@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import errno
 import io
+import json
 import os
 import shutil
 import signal
@@ -14,6 +15,7 @@ import sys
 import tarfile
 import textwrap
 import threading
+import time
 from pathlib import Path
 
 import pandas as pd
@@ -1033,7 +1035,13 @@ def test_the_rates_come_with_the_dataset_and_serve_when_their_source_is_down(tmp
     mine = data / "mirror/sec/companyfacts.zip"
     mine.parent.mkdir(parents=True)
     mine.write_bytes(b"gigabytes of mine")
+    former = data / "mirror/fx/rates.json"  # downloaded here a minute ago, unlike the one to come
+    former.parent.mkdir()
+    former.write_bytes(b'{"base": "EUR", "rates": {"USD": 1.2}}')
+    age = former.with_name("rates.json.meta.json")
+    age.write_text(json.dumps({"etag": "mine", "fetched_at": time.time()}))
     bootstrap_data(data, repo=REPO, http=_release(body.getvalue()), force=True)
+    assert not age.exists()
     assert mine.read_bytes() == b"gigabytes of mine"
 
     asked = FakeHttp({})  # asked again, since nothing dates the copy, and down

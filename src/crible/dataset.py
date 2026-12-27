@@ -86,7 +86,9 @@ _REFERENCES = ("mirror/fx/rates.json", "mirror/defeatbeta/company_tickers.json")
 # written by `bootstrap --light`: this directory holds the published snapshot
 # and nothing it was computed from
 LIGHT_MARKER = ".light.json"
-_REPLACED = (*_DATA, "status.json", ".restored-manifest.json", LIGHT_MARKER)
+# in every complete dataset: the manifest of the release it is
+RESTORED = ".restored-manifest.json"
+_REPLACED = (*_DATA, "status.json", RESTORED, LIGHT_MARKER)
 # the published name of each of its files, as its marker lists their digests
 LIGHT_PLACES = {"universe.parquet": "universe.parquet", "snapshot.parquet": "snapshot/snapshot.parquet"}
 
@@ -174,8 +176,10 @@ def held_data(data_dir: Path) -> str | None:
 def is_light(data_dir: Path) -> bool:
     """The snapshot here was downloaded without what it was computed from: a
     compute from the little that would be crawled next to it must not replace
-    it. True until a complete dataset takes its place, whatever is added."""
-    return (data_dir / LIGHT_MARKER).is_file()
+    it. True until a complete dataset takes its place, whatever is added: that
+    one says which release it is, and a version of before this marker leaves it
+    there."""
+    return (data_dir / LIGHT_MARKER).is_file() and not (data_dir / RESTORED).is_file()
 
 
 def light_marker(data_dir: Path) -> dict:
@@ -498,6 +502,9 @@ def _settle(work: Path, data_dir: Path) -> None:
         written_as = relative.with_name(file.name.removeprefix(".tmp-")).as_posix()
         if is_dataset_file(written_as):
             continue
+        dated = written_as.removesuffix(".meta.json")
+        if dated != written_as and dated in _REFERENCES and (data_dir / dated).exists():
+            continue  # the age of the copy that was here, not of the one in its place
         target = data_dir / relative
         if os.path.lexists(target):
             raise SwapError(

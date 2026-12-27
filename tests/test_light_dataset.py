@@ -268,3 +268,10 @@ def test_a_company_without_figures_is_not_offered_a_crawl(light) -> None:
 def test_clean_removes_a_light_dataset(light) -> None:
     assert CliRunner().invoke(app, ["clean", "--yes"]).exit_code == 0
     assert not light.exists()
+
+
+def test_the_complete_dataset_of_an_older_version_is_complete(light) -> None:
+    """It knows nothing of the marker and left it there: this one then refused
+    to compute from the whole dataset."""
+    (light / ".restored-manifest.json").write_text("{}")  # in every complete one
+    assert not is_light(light)
