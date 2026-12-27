@@ -258,6 +258,22 @@ def test_a_scan_that_failed_does_not_give_the_price_back(tmp_path, rebuilt) -> N
     assert pd.isna(_latest(again, "METAM")["market_cap"])
 
 
+def test_a_scan_that_failed_the_night_of_a_new_engine_keeps_the_type(tmp_path, monkeypatch) -> None:
+    """The full rebuild started from no record at all: METAM, whose country the
+    census of the night had not, came back with a P/E of 2.5."""
+    issuers = {"META": "US", "METAM": "US"}
+    for symbol in issuers:
+        _company(tmp_path, symbol)
+    _census(tmp_path, {"META": ("NASDAQ", "common"), "METAM": ("NASDAQ", "preferred")}, issuers)
+    assert pd.isna(_latest(snap.publish_incremental(tmp_path), "METAM")["market_cap"])
+
+    _census(tmp_path, {"SAP.DE": ("XETR", "common")}, issuers)
+    monkeypatch.setattr(snap, "ENGINE_SCHEMA_VERSION", snap.ENGINE_SCHEMA_VERSION + 1)
+    again = snap.publish_incremental(tmp_path)
+    assert pd.isna(_latest(again, "METAM")["market_cap"])
+    assert _latest(again, "META")["market_cap"] == pytest.approx(500.0)
+
+
 def test_a_base_from_before_the_type_is_not_rebuilt_whole(tmp_path, rebuilt) -> None:
     issuers = {"META": "US", "METAM": "US"}
     for symbol in issuers:

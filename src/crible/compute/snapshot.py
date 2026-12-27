@@ -1807,7 +1807,9 @@ def _incremental_rows(
     # restores base.parquet from the last release), or one that predates the
     # reference record → full rebuild
     if not base_path.exists() or _cached_schema_version(data_dir) != ENGINE_SCHEMA_VERSION or stored is None:
-        records: dict[str, dict] = {}
+        # what the census of the day cannot say is still read from the former
+        # records, as it is for the listings of an incremental pass
+        records = {symbol: record for symbol, record in (stored or {}).items() if symbol in census}
         rows = build_rows(
             data_dir,
             symbols,
