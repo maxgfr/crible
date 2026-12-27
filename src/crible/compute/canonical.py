@@ -167,6 +167,11 @@ def yoy_growth(obj: pd.Series | pd.DataFrame) -> pd.Series | pd.DataFrame:
     return ((obj - prev) / prev).where(prev > 0)
 
 
+def finite(ratio: pd.Series) -> pd.Series:
+    """NaN for a ratio over zero, which is neither high nor rising."""
+    return ratio.where(np.isfinite(ratio.astype(float)))
+
+
 def average(series: pd.Series) -> pd.Series:
     """Opening/closing average over the fiscal year (NaN across a gap)."""
     return (series + prior_period(series)) / 2

@@ -321,6 +321,29 @@ def test_fr003_montier_c_null_when_a_flag_input_is_missing() -> None:
     assert pd.isna(out.loc["2025", "montier_c"])  # a missing flag nulls the score
 
 
+def test_a_ratio_over_zero_gives_no_point() -> None:
+    """Current assets over no current liabilities is not an improvement."""
+    frame = canonical_from(
+        {
+            "income": {"TotalRevenue": [100.0, 0.0], "CostOfRevenue": [60.0, 1.0], "NetIncome": [1.0, 2.0]},
+            "balance": {
+                "CurrentAssets": [10.0, 20.0],
+                "CurrentLiabilities": [5.0, 0.0],
+                "TotalAssets": [100.0, 110.0],
+                "AccountsReceivable": [10.0, 10.0],
+            },
+        },
+        ["2024", "2025"],
+    )
+    last = piotroski(frame).iloc[-1]
+    assert pd.isna(last["piotroski_current_ratio_improving"])
+    assert pd.isna(last["piotroski_gross_margin_improving"])
+    flags = montier_components(frame).iloc[-1]
+    assert pd.isna(flags["montier_dso_rising"])
+    # exactly ten percent more assets is not more than ten percent
+    assert flags["montier_asset_growth_high"] == 0.0
+
+
 def test_a_share_count_of_zero_is_none() -> None:
     """Jio Platforms was listed with no share at all, and a market value of 0."""
     frames = {

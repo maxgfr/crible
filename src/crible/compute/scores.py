@@ -13,7 +13,7 @@ import numpy as np
 import pandas as pd
 
 from crible.compute.beneish import beneish_components
-from crible.compute.canonical import average, price_shares, prior_period
+from crible.compute.canonical import average, finite, price_shares, prior_period
 from crible.compute.montier import montier_components
 
 PIOTROSKI_CRITERIA = [
@@ -42,11 +42,11 @@ def piotroski(canonical: pd.DataFrame) -> pd.DataFrame:
     and piotroski_f is NULL unless all nine are decidable (never imputed)."""
     c = canonical
     avg_assets = average(c["total_assets"])
-    roa = c["net_income"] / avg_assets
-    leverage = c["total_debt"] / c["total_assets"]
-    current_ratio = c["current_assets"] / c["current_liabilities"]
-    gross_margin = (c["revenue"] - c["cost_of_goods_sold"]) / c["revenue"]
-    turnover = c["revenue"] / avg_assets
+    roa = finite(c["net_income"] / avg_assets)
+    leverage = finite(c["total_debt"] / c["total_assets"])
+    current_ratio = finite(c["current_assets"] / c["current_liabilities"])
+    gross_margin = finite((c["revenue"] - c["cost_of_goods_sold"]) / c["revenue"])
+    turnover = finite(c["revenue"] / avg_assets)
     # a parsed cash-flow statement without an issuance line is a genuine
     # non-issuer (the shareholder_yield reading); no statement at all stays NULL
     issued = c["common_stock_issuance"].mask(
