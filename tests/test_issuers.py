@@ -679,7 +679,9 @@ def test_an_error_page_of_the_index_is_no_answer(tmp_path, monkeypatch) -> None:
                     client.entities_index()
             assert "without a list" in outcome["outage"], (run.__name__, page)
             assert _esef_revenue(data) == {"2024": 100.0}
-            assert pd.read_parquet(data / "issuers.parquet").equals(before)
+            after = pd.read_parquet(data / "issuers.parquet")
+            assert after["checked_at"].tolist() == [0.0]  # nothing of the new one is known
+            assert after.assign(checked_at=before["checked_at"]).equals(before)
 
 
 def test_a_company_left_out_does_not_use_up_the_limit_of_fsds(tmp_path, monkeypatch) -> None:
@@ -713,3 +715,45 @@ def test_a_company_left_out_does_not_use_up_the_limit_of_fsds(tmp_path, monkeypa
     outcome = run_fsds([(2024, 1)], ticker_map={"ABC": 2, "XYZ": 3}, http=http, limit=1)
     assert outcome["left_out"] and outcome["enriched"] == 1
     assert _sources(tmp_path, "XYZ") == ["edgar-fsds"] and _sources(tmp_path) == ["edgar"]
+
+
+def test_two_companies_are_not_merged_while_the_new_one_does_not_answer(tmp_path, monkeypatch) -> None:
+    """The former company's 100 of 2024 next to the 1,000 of 2025 that Yahoo has of the
+    next one: 900 % of growth, and no year in common to tell them apart."""
+    from crible.compute.snapshot import publish_incremental
+
+    class Sec:
+        def __init__(self, down: bool) -> None:
+            self.down = down
+
+        def companyfacts(self, cik):
+            if self.down:
+                raise RuntimeError("503")
+            revenue = {"form": "10-K", "fp": "FY", "filed": "2025-02-01", "val": 100.0}
+            revenue |= {"start": "2024-01-01", "end": "2024-12-31"}
+            return {"facts": {"us-gaap": {"Revenues": {"units": {"USD": [revenue]}}}}}
+
+    def night(cik: int, down: bool = False) -> dict[str, float]:
+        (tmp_path / "crible.duckdb").unlink(missing_ok=True)
+        _us_universe(tmp_path, ["XYZ"])
+        run_edgar_cycle(limit=5, client=Sec(down), ticker_map={"XYZ": cik})
+        snapshot = publish_incremental(tmp_path)
+        snapshot = pd.read_parquet(tmp_path / "snapshot/snapshot.parquet") if snapshot is None else snapshot
+        return {p[:4]: r for p, r in zip(snapshot["period"], snapshot["revenue"], strict=True)}
+
+    monkeypatch.setenv("CRIBLE_DATA_DIR", str(tmp_path))
+    assert night(1) == {"2024": 100.0}
+    write_raw_statement(
+        tmp_path,
+        symbol="XYZ",
+        provider="yfinance",
+        statement_type="income",
+        freq="annual",
+        frame=pd.DataFrame([{"period": "2025-12-31", "TotalRevenue": 1000.0}]),
+        fetched_at=time.time(),
+    )
+    assert night(2, down=True) == {"2025": 1000.0}
+    # and back again, with nothing of its own that moved: the raw files are the same
+    assert night(1) == {"2024": 100.0, "2025": 1000.0}
+    assert night(2, down=True) == {"2025": 1000.0}
+    assert night(2) == {"2024": 100.0}  # its own; the crawl of before the answer went

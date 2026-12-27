@@ -1240,6 +1240,21 @@ def compute_lock(data_dir: Path | str):
             fcntl.flock(handle, fcntl.LOCK_UN)
 
 
+# when a source was last asked about a listing (issuers.parquet): never about the
+# issuer it has now, whose ticker was another company's
+NEVER_CHECKED = 0.0
+
+
+def pending_issuers(data_dir: Path | str) -> set[str] | None:
+    """The listings whose audited files are still those of the company that had the
+    ticker before; None when nothing says."""
+    try:
+        issuers = pd.read_parquet(Path(data_dir) / "issuers.parquet", columns=["symbol", "checked_at"])
+    except (OSError, ValueError, KeyError):
+        return None
+    return set(issuers.loc[issuers["checked_at"] == NEVER_CHECKED, "symbol"])
+
+
 def build_symbol_rows(
     data_dir: Path | str,
     symbols: list[str],
@@ -1273,6 +1288,7 @@ def build_symbol_rows(
     derivatives = derivative_listings(_universe_symbols(data_dir) | set(symbols) | (census or set()))
     typed_preferred = _census_preferred(data_dir)
     receipts = load_receipts(data_dir)
+    pending = pending_issuers(data_dir) or set()
     # ONE scan of the raw layer for the whole build (it used to be 8 globs
     # per symbol — the dominant cost at 20k symbols)
     inventory = inventory if inventory is not None else RawInventory.scan(data_dir)
@@ -1298,6 +1314,7 @@ def build_symbol_rows(
             share_census=counted,
             class_ratio=share_census.class_ratios.get(symbol),
             splits_until=splits_until,
+            pending_issuer=symbol in pending,
         )
         if reference is not None:
             reference[symbol] = record
@@ -1315,9 +1332,9 @@ def build_symbol_rows(
                 scraped_provider = "defeatbeta"
         # the audited layer, per region (a listing realistically has one)
         per_provider = {
-            audited_provider: latest_raw_frames(
-                data_dir, symbol, provider=audited_provider, inventory=inventory
-            )
+            audited_provider: {}
+            if symbol in pending
+            else latest_raw_frames(data_dir, symbol, provider=audited_provider, inventory=inventory)
             for audited_provider in AUDITED_PRECEDENCE
         }
         for of_sec in ("edgar", "edgar-fsds"):
@@ -1432,6 +1449,7 @@ REFERENCE_COLUMNS = [
     # the currency its multiples say the statements are in, instead of the declared
     "misread",
     "unpriced",
+    "pending_issuer",
 ]
 # absent from the bases written before they existed: read as « not preferred »,
 # « its own currency », « no receipt » and « no American price », so that only the
@@ -1450,6 +1468,7 @@ OPTIONAL_REFERENCE_COLUMNS = {
     "priced_count",
     "misread",
     "unpriced",
+    "pending_issuer",
 }
 # rates move every day: a row is rebuilt once the price factor it was built
 # with is this far from today's (rebuilding every cross-currency row nightly
@@ -1474,6 +1493,7 @@ def _reference_record(
     share_census: tuple[float, float] | None,
     class_ratio: float | None,
     splits_until: str | None,
+    pending_issuer: bool,
 ) -> dict:
     """The reference inputs of one symbol; the currencies actually used and
     the resulting price factor are filled in once its frames are read."""
@@ -1497,6 +1517,7 @@ def _reference_record(
         "class_ratio": class_ratio,
         "splits_until": splits_until,
         "priced_count": None,
+        "pending_issuer": pending_issuer,
     }
 
 
@@ -1567,6 +1588,7 @@ def _stale_reference(
     share_census = load_share_census(data_dir, rates)
     at_home, quoted_at_home = home_closes(data_dir), _quoted_at_home(data_dir)
     countries, names = _issuers(data_dir, "country"), _issuers(data_dir, "name")
+    pending = pending_issuers(data_dir)
     stale: set[str] = set()
     for symbol in symbols:
         was = stored.get(symbol)
@@ -1578,6 +1600,7 @@ def _stale_reference(
         if (
             (listing and was["listing_currency"] != listing.get(symbol))
             or (statements_present and was["statement_currency"] != statements.get(symbol))
+            or (pending is not None and bool(was.get("pending_issuer")) != (symbol in pending))
             or (splits_present and was["splits"] != _splits_key(splits.get(symbol)))
             or (
                 symbol in typed_preferred

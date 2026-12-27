@@ -20,6 +20,7 @@ from crible.ingest.enrich._base import (
     log,
     next_due,
     parser_error,
+    settle,
     settle_tasks,
     update_heartbeat,
 )
@@ -457,7 +458,7 @@ def run_fsds(
         resolved, unmatched = resolve_ciks(companies, ticker_map)
         outcome["unmatched"] = len(unmatched)
         by_cik = symbols_by_cik(resolved)
-        resolved = issuers.settle("edgar-fsds", resolved)
+        resolved = settle(issuers, "edgar-fsds", resolved)
         outcome["left_out"] = issuers.left_out.get("edgar-fsds")
         by_cik = _those_of(by_cik, resolved)
         headers = {"User-Agent": config.sec_user_agent()}

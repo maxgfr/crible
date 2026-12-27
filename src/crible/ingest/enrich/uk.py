@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import time
 
-from crible.ingest.enrich._base import CH_MAX_AGE, IssuerLog, config, log
+from crible.ingest.enrich._base import CH_MAX_AGE, IssuerLog, config, log, settle
 
 
 def load_uk_company_numbers(data_dir) -> dict[str, str]:
@@ -69,7 +69,7 @@ def run_companies_house(
     for number, frames in iter_accounts(result.path, set(by_number)):
         accumulated[number] = merge_filings(accumulated[number], frames) if number in accumulated else frames
     issuers = IssuerLog(data, run_started)
-    settled = issuers.settle("companies-house", {symbol: number for number, symbol in by_number.items()})
+    settled = settle(issuers, "companies-house", {symbol: number for number, symbol in by_number.items()})
     outcome["left_out"] = issuers.left_out.get("companies-house")
     for number, frames in accumulated.items():
         symbol = by_number[number]

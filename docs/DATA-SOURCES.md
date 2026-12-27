@@ -92,7 +92,8 @@ more than 2% of the splits held, or a FSDS quarter is not whole.
 
 **A listing that changes company** keeps its files until the source has answered
 for the new one, then loses those of every source but what the crawl of the same
-run brought. When more than 1% of a source's listings (and more than 20) change
+run brought. In between, its audited files are left out of the compute: they are
+the former company's, and the crawl may be the next one's. When more than 1% of a source's listings (and more than 20) change
 at once, those stay as they were, without what the run crawled of them, the
 others go on, and the heartbeat says `left_out`. To accept them:
 `CRIBLE_ACCEPT_REASSIGNED=1`, or the `accept_reassigned` input of the
