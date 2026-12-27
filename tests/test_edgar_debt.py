@@ -165,6 +165,8 @@ def test_the_revenue(facts: dict[str, float], revenue: float) -> None:
         # nothing says so
         ({"Revenues": 62.6, "CostOfGoodsAndServicesSold": 16.1}, False),
         ({"CostOfGoodsAndServicesSold": 16.1}, False),
+        # Asure files no revenue: it is the sum of the two
+        ({"CostOfGoodsAndServicesSold": 45.6, "GrossProfit": 94.9}, True),
     ],
 )
 def test_a_cost_of_goods_is_the_cost_of_the_revenue_when_it_covers_it(

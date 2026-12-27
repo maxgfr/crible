@@ -45,6 +45,14 @@ def _income(data_dir, provider: str, symbol: str = "GOOGL") -> pd.DataFrame:
     return latest_raw_frames(data_dir, symbol, provider=provider)[("income", "annual")].set_index("period")
 
 
+def test_a_cost_next_to_its_gross_profit_is_kept() -> None:
+    """AAON: its revenue was not read, and is the sum of the two."""
+    figures = {"period": "2025-12-31", "CostOfRevenue": 1056.4, "GrossProfit": 385.7}
+    costless = {"period": "2024-12-31", "GrossProfit": 397.1}
+    income = as_read_now({("income", "annual"): pd.DataFrame([figures, costless])})[("income", "annual")]
+    assert income["CostOfRevenue"].dropna().tolist() == [1056.4]
+
+
 class _Sec:
     """The quarterly archives, and which were asked for."""
 

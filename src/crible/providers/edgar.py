@@ -352,8 +352,13 @@ def _covers_the_revenue(facts: dict[str, float], columns: dict[str, float]) -> b
     revenue: the filed gross profit says so, or the operating income once the
     operating expenses are off. Costco's is; UnitedHealth's is the drugs it sells
     and no medical cost, which made a gross margin of 89 %."""
+    if "CostOfGoodsSold" not in columns:
+        return False
     revenue = columns.get("TotalRevenue")
-    if not revenue or revenue < 0 or "CostOfGoodsSold" not in columns:
+    if revenue is None:
+        # what the revenue is worked out of, when it is not filed
+        return "GrossProfit" in columns
+    if revenue <= 0:
         return False
     margin = revenue - columns["CostOfGoodsSold"]
     if "GrossProfit" in columns:
