@@ -137,6 +137,14 @@ def test_a_reported_figure_goes_before_one_worked_out() -> None:
     assert _latest(scraped, audited)["revenue"] == 632.0
 
 
+def test_a_total_debt_without_the_loans_is_no_total() -> None:
+    """Exosens: Yahoo's debt of 16.6 million is its leases, its loan is of 249."""
+    scraped = {("balance", "annual"): _frame(TotalAssets=[850.0, 900.0], TotalDebt=[311.8, 16.6])}
+    filed = _frame(LongTermDebt=[300.8, 249.3], CurrentDebt=[7.0, 0.5])
+    rows = build_symbol_snapshot("X", scraped, computed_at=1.0, audited_frames={("balance", "annual"): filed})
+    assert rows["total_debt"].tolist() == pytest.approx([311.8, 249.8])
+
+
 def test_a_cost_of_part_of_the_sales_makes_no_gross_profit() -> None:
     income = _frame(TotalRevenue=[400.0, 448.0], CostOfGoodsSold=[45.0, 51.0])
     alone = build_canonical({("income", "annual"): income}).iloc[-1]

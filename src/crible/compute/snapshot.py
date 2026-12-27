@@ -242,6 +242,10 @@ def _merge_audited(
     if audited.empty:
         return canonical, {}
     reported = (canonical.notna() & ~derived).reindex(audited.index, fill_value=False)
+    # Yahoo's debt is that of the leases where it has not got the loans: Exosens
+    # with 17 million, next to a loan of 249 million in its filing
+    loans = audited[["long_term_debt", "short_term_debt"]].max(axis=1)
+    reported["total_debt"] &= ~(canonical["total_debt"].reindex(audited.index) < loans)
     worked_out = align_periods(worked_out, canonical.index).reindex(audited.index)
     # ``settle_identities`` has the last word on its own
     outranked = (worked_out & reported).drop(columns=list(IDENTITIES))
