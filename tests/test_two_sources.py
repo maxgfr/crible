@@ -311,17 +311,25 @@ def test_two_totals_in_another_currency_are_enough(tmp_path) -> None:
     assert pd.isna(row["total_equity"])
 
 
-def test_the_filing_of_another_company_is_not_a_currency(tmp_path) -> None:
-    """MLP SE at 1,000 million of sales had those of a group of 26 billion: figures
-    30, 6 and 45 times apart are in no currency."""
+@pytest.mark.parametrize(
+    ("sales", "profits", "assets", "equity"),
+    [
+        # a group of 26 billion of sales for MLP SE: 30, 6 and 45 times apart
+        ([25.2e9, 26.0e9], [2.7e9, 0.4e9], [50.3e9, 49.6e9], [23.4e9, 25.4e9]),
+        # of its size, as for Aurubis
+        ([370e6, 360e6], [165e6, 41e6], [3.4e9, 3.0e9], [340e6, 330e6]),
+    ],
+)
+def test_the_filing_of_another_company_is_not_merged(tmp_path, sales, profits, assets, equity) -> None:
     own = _frame(TotalRevenue=[950e6, 1000e6], NetIncome=[60e6, 66e6])
     balance = _frame(TotalAssets=[3.9e9, 4.0e9], StockholdersEquity=[530e6, 560e6])
     _written(tmp_path, "yfinance", {"income": own, "balance": balance})
-    theirs = _frame(TotalRevenue=[25.2e9, 26.0e9], NetIncome=[2.7e9, 0.4e9])
-    balance = _frame(TotalAssets=[50.3e9, 49.6e9], StockholdersEquity=[23.4e9, 25.4e9])
+    theirs = _frame(TotalRevenue=sales, NetIncome=profits, PretaxIncome=[2.0 * p for p in profits])
+    balance = _frame(TotalAssets=assets, StockholdersEquity=equity)
     _written(tmp_path, "esef", {"income": theirs, "balance": balance})
     row = build_symbol_rows(tmp_path, ["X"]).iloc[-1]
     assert row[["revenue", "net_income", "total_equity"]].tolist() == [1000e6, 66e6, 560e6]
+    assert pd.isna(row["income_before_tax"])
 
 
 def test_a_filing_in_another_unit_is_not_taken(tmp_path) -> None:

@@ -1024,6 +1024,14 @@ BALANCE_TOTALS = (
 )
 SHARED_FIGURES = ("revenue", "net_income", "operating_cashflow", *BALANCE_TOTALS)
 SAME_GAP = 1.25
+# a currency puts most figures at one ratio: 86 % of them at least in the raw
+# layer, and half of them at most where the filing is of another company
+CONSTANT_SHARE = 2 / 3
+# two sources of one company agree on nine figures in ten; on a fifth at most, of
+# enough of them, they are not of one
+SAME_COMPANY_GAP = 1.05
+SAME_COMPANY_CELLS = 6
+SAME_COMPANY_SHARE = 0.2
 
 
 def _gaps(audited: pd.DataFrame, scraped: pd.DataFrame) -> tuple[pd.DataFrame, pd.Series]:
@@ -1042,39 +1050,44 @@ def _gaps(audited: pd.DataFrame, scraped: pd.DataFrame) -> tuple[pd.DataFrame, p
     return ratios, agreed | (ratios.count(axis=1) >= 3)
 
 
-def _currency_conflict(
+def _conflict(
     scraped: dict[tuple[str, str], pd.DataFrame],
     audited: dict[tuple[str, str], pd.DataFrame],
     audited_currency: str | None,
     of_register: bool = False,
-) -> bool:
-    """True when the scraped and audited statements are not in one currency:
-    both declare theirs and they differ, or the overlapping values sit
-    wholesale apart (median ratio beyond 2× across at least three cells, or two
-    totals of one year, see ``_gaps``): raw written before currencies were
-    recorded, or a register that has only one (``of_register``) — Yahoo gives
-    Petrobras in dollars and says reais. A currency puts every figure as far
-    apart: when they are not, the filing is of another company (MLP SE's is a
-    group of 26 billion of sales) or of the parent alone, see ``_on_scale``."""
+) -> str | None:
+    """Why the scraped and audited statements are not to be merged, if they are
+    not.
+
+    "currency": both declare theirs and they differ, or the overlapping values
+    sit wholesale apart (median ratio beyond 2× across at least three cells, or
+    two totals of one year, see ``_gaps``), every one as far: raw written before
+    currencies were recorded, or a register that has only one (``of_register``) —
+    Yahoo gives Petrobras in dollars and says reais.
+
+    "company": they have next to no figure in common, and no constant between
+    them. The filing kept for the listing is another issuer's (Baxter had BT's,
+    Aurubis one of 6,534 million of sales instead of 18,172), or of another
+    perimeter: Yahoo looks its figures up by the symbol that is quoted."""
     scraped_currency = _reporting_currency(scraped)
-    if scraped_currency and audited_currency:
-        if scraped_currency != audited_currency:
-            return True
-        if not of_register:
-            return False
+    one_currency = bool(scraped_currency and audited_currency)
+    if one_currency and scraped_currency != audited_currency:
+        return "currency"
     a, s = build_canonical(audited), build_canonical(scraped)
     if a.empty or s.empty:
-        return False
+        return None
     from crible.compute.reconcile import align_periods
 
     ratios, told = _gaps(align_periods(a, s.index), s)
     cells = ratios.stack().dropna()
     if len(cells) < 3 and not told.any():
-        return False
+        return None
     median = float(cells.median())
-    if 1 / CURRENCY_CONFLICT_FACTOR <= median <= CURRENCY_CONFLICT_FACTOR:
-        return False
-    return bool((cells / median).between(1 / SAME_GAP, SAME_GAP).mean() >= 0.5)
+    if (cells / median).between(1 / SAME_GAP, SAME_GAP).mean() >= CONSTANT_SHARE:
+        apart = not 1 / CURRENCY_CONFLICT_FACTOR <= median <= CURRENCY_CONFLICT_FACTOR
+        return "currency" if apart and (of_register or not one_currency) else None
+    alike = cells.between(1 / SAME_COMPANY_GAP, SAME_COMPANY_GAP).mean()
+    return "company" if len(cells) >= SAME_COMPANY_CELLS and alike <= SAME_COMPANY_SHARE else None
 
 
 def _holds_flows(frames: dict[tuple[str, str], pd.DataFrame]) -> bool:
@@ -1312,8 +1325,13 @@ def build_symbol_rows(
             continue
         audited_currency = _audited_currency(per_provider)
         of_register = _audited_source(per_provider) in AUDITED_CURRENCIES
-        conflict = scraped and audited and _currency_conflict(scraped, audited, audited_currency, of_register)
-        if conflict and _holds_flows(scraped) and not _holds_flows(audited):
+        conflict = (scraped and audited or None) and _conflict(
+            scraped, audited, audited_currency, of_register
+        )
+        if conflict == "company":
+            log.warning("snapshot %s: the filing of another company is not merged", symbol)
+            audited, audited_currency = {}, None
+        elif conflict and _holds_flows(scraped) and not _holds_flows(audited):
             # a register with two totals and no result is not the statements
             log.warning("snapshot %s: a balance sheet in another currency is not merged", symbol)
             audited, audited_currency = {}, None

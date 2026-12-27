@@ -771,7 +771,9 @@ recompute ships them):
   (MCD tags millions as units) and are dropped; a period more than 1,000× off the company's
   median count likewise. When a filing and Yahoo report in different currencies (CVM in BRL,
   Yahoo in USD for VALE3.SA) — declared, or visible as values wholesale apart — the filing
-  stands alone instead of being merged cell by cell. US listings take their statements'
+  stands alone instead of being merged cell by cell. When the two have next to no figure in common
+  and no constant ratio, the filing is another company's (BT's had been kept for Baxter) or has another
+  perimeter, and Yahoo's stands. US listings take their statements'
   currency from the SEC directory mirror (TM files in JPY, TSM in TWD, BABA in CNY).
 - **Warrants, units and rights** (a listed US base symbol + W/WS/WT/U/UN/R/RT) get no snapshot
   row: Yahoo serves them the company's statements, and ratios on their price are noise. The
