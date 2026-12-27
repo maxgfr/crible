@@ -258,8 +258,10 @@ needs at least two of them (a momentum-only listing has no composite).
 Unlike proprietary StockRanks, every rank decomposes in the company drawer down
 to its component values. Ranks are computed at snapshot build time: after
 upgrading, run `crible compute` (or wait for the next crawl cycle) to get the
-columns. A full rebuild goes one listing at a time; `CRIBLE_COMPUTE_WORKERS=4` shares it
-out to four processes (about 1 GB of memory each).
+columns. Upgrade every machine that computes first: an older crible does not know the
+marks a newer one leaves in the raw files, and works out figures that were refused (a
+total debt without its loans). A full rebuild goes one listing at a time;
+`CRIBLE_COMPUTE_WORKERS=4` shares it out to four processes (about 1 GB of memory each).
 
 A standalone **`magic_formula_rank`** (Greenblatt) is published alongside — the same
 peer-group percentile blend, over earnings yield (EBIT/EV) and return on capital — but

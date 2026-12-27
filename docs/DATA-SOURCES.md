@@ -93,11 +93,19 @@ more than 2% of the splits held, or a FSDS quarter is not whole.
 **A listing that changes company** keeps its files until the source has answered
 for the new one, then loses those of every source but what the crawl of the same
 run brought. In between, its audited files are left out of the compute: they are
-the former company's, and the crawl may be the next one's. When more than 1% of a source's listings (and more than 20) change
-at once, those stay as they were, without what the run crawled of them, the
-others go on, and the heartbeat says `left_out`. To accept them:
+the former company's, and the crawl may be the next one's. When more than 1% of a
+source's listings (and more than 20) change at once, those stay as they were,
+without what the run crawled of them, the others go on, and the heartbeat says
+`left_out`. To accept them:
 `CRIBLE_ACCEPT_REASSIGNED=1`, or the `accept_reassigned` input of the
 refresh-data workflow.
+
+**What the SEC parser of a former version read** carries no revision, or an older
+one (`PARSER_REVISION` in `src/crible/providers/edgar.py`, to raise with every
+change of what a tag is read as). The next run reads those listings again: from
+the bulk archive it takes every night, and from five quarters of FSDS that once,
+about a minute more. Until then the compute leaves out the figures that the
+parser of today would not give.
 
 ### New audited sources
 

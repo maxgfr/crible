@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased — 2026-12-27 (whose earnings, whose debt)
+
+- **Upgrade before you compute.** A dataset crawled by this version marks the debts that no
+  total can be worked out of (`DebtUnsettled` in the raw files). An older `crible compute` on it
+  ignores the mark and publishes a total debt that leaves the loans out. Reading, screening and
+  the published snapshot are not concerned.
+- **The earnings of a share are those of the common stock**: EPS, P/E, earnings yield, PEG,
+  Graham number, payout, coverage, dividend yields and P/E (TTM) no longer count what goes to
+  the preferred shares or to another class, when the source tells them and its own EPS agrees
+  (`docs/INDICATORS.md` §21). Fannie Mae had a P/E of 1.5. ROE, margins and scores do not change.
+- **The SEC files of an older parser are read again** by the next nightly run
+  (`docs/DATA-SOURCES.md`).
+
 ## Unreleased — 2026-11-10 (cash & balance-sheet quality, audit)
 
 - **Seven indicators, all from fields already collected** (no new source): `croic`,
