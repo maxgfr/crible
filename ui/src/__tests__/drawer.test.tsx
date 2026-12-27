@@ -74,6 +74,19 @@ describe("on-demand fetch (FR-012)", () => {
   });
 });
 
+describe("a dataset nothing crawls into", () => {
+  it("offers no fetch and promises no queue", async () => {
+    companyMock.mockImplementation(async () => ({
+      profile: { name: "Acme" }, periods: [], queue: { state: "unavailable" },
+    }));
+    const { unmount } = render(<CompanyDrawer symbol="ACME" onClose={() => {}} />);
+    await waitFor(() => expect(rtl.getByText(/No figures for this listing/)).toBeInTheDocument());
+    expect(rtl.queryByRole("button", { name: /fetch this company now/i })).not.toBeInTheDocument();
+    expect(rtl.queryByText(/queued/i)).not.toBeInTheDocument();
+    unmount();
+  });
+});
+
 describe("on-demand fetch races", () => {
   it("a fetch request answered after switching company never marks the new one queued", async () => {
     let answer: (value: { queued: boolean }) => void = () => {};

@@ -237,9 +237,17 @@ def company(
         typer.echo(json.dumps(found, default=str))
         return
     profile = found["profile"]
-    about = [str(profile[k]) for k in ("symbol", "name", "country", "sector", "currency") if profile.get(k)]
-    if found["periods"] and (asof := runtime.price_date(symbol)):
-        about.append(f"price of {asof}")
+    about = [str(profile[k]) for k in ("symbol", "name", "country", "sector") if profile.get(k)]
+    # a line quoted in euros can be of a company that reports in dollars
+    facts = (
+        runtime.latest(symbol, ("reporting_currency", "currency", "price_asof")) if found["periods"] else {}
+    )
+    if facts.get("reporting_currency"):
+        about.append(f"figures in {facts['reporting_currency']}")
+    if quoted := facts.get("currency") or profile.get("currency"):
+        about.append(f"quoted in {quoted}")
+    if facts.get("price_asof"):
+        about.append(f"price of {str(facts['price_asof'])[:10]}")
     typer.echo(" · ".join(about))
     if not found["periods"]:
         typer.echo("no figures: this company is listed, but not in the snapshot")
@@ -247,7 +255,8 @@ def company(
     import pandas as pd
 
     # one line per field: periods are few, fields can be many
-    table = pd.DataFrame(found["periods"]).set_index("period").drop(columns="symbol", errors="ignore").T
+    table = pd.DataFrame(found["periods"]).set_index("period").T
+    table = table.drop(index=["symbol", "reporting_currency"], errors="ignore")
     table = table.dropna(axis="columns", how="all")  # a year the source only names
     if table.empty:
         typer.echo("none of these fields is known for this company")
@@ -672,6 +681,8 @@ def stooq_download_cmd(
     fetched in CI."""
     from crible.ingest.stooq_fetch import StooqError, download_stooq
 
+    if do_import:
+        _needs_complete()
     target = out or Path(f"{dataset}.zip")
     try:
         path = download_stooq(dataset, target, attempts=attempts)

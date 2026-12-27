@@ -84,7 +84,8 @@ _REFERENCES = ("mirror/fx/rates.json", "mirror/defeatbeta/company_tickers.json")
 # and nothing it was computed from
 LIGHT_MARKER = ".light.json"
 _REPLACED = (*_DATA, "status.json", ".restored-manifest.json", LIGHT_MARKER)
-_LIGHT_STORES = ("snapshot", "universe.parquet")
+# the published name of each of its files, as its marker lists their digests
+LIGHT_PLACES = {"universe.parquet": "universe.parquet", "snapshot.parquet": "snapshot/snapshot.parquet"}
 
 SITE_FILES = (
     "universe.parquet",
@@ -150,13 +151,33 @@ def held_data(data_dir: Path) -> str | None:
 
 
 def is_light(data_dir: Path) -> bool:
-    """Only the published snapshot and its universe are here: a download can
-    replace them, and a compute from the little that would be crawled into this
-    directory must not."""
-    if not (data_dir / LIGHT_MARKER).is_file():
-        return False
-    others = (data_dir / name for name in _DATA if name not in _LIGHT_STORES)
-    return all(next(_files(s.resolve() if s.is_symlink() else s), None) is None for s in others)
+    """The snapshot here was downloaded without what it was computed from: a
+    compute from the little that would be crawled next to it must not replace
+    it. True until a complete dataset takes its place, whatever is added."""
+    return (data_dir / LIGHT_MARKER).is_file()
+
+
+def light_marker(data_dir: Path) -> dict:
+    """What `bootstrap --light` noted, {} when it is not there or not whole."""
+    try:
+        marker = json.loads((data_dir / LIGHT_MARKER).read_text())
+    except (OSError, ValueError):
+        return {}
+    return marker if isinstance(marker, dict) and isinstance(marker.get("files"), dict) else {}
+
+
+def is_untouched_light(data_dir: Path) -> bool:
+    """Everything here is a copy of what was published, byte for byte: a
+    download may replace it. A file that is missing is no work of anybody."""
+    digests = light_marker(data_dir).get("files") or {}
+    copies = {data_dir / place: digests.get(asset) for asset, place in LIGHT_PLACES.items()}
+    for name in _DATA:
+        store = data_dir / name
+        for file in _files(store.resolve() if store.is_symlink() else store):
+            digest = copies.get(file)
+            if not digest or not content(file).startswith(str(digest)):
+                return False
+    return bool(digests)
 
 
 def site_files(manifest: dict) -> list[str]:
@@ -471,8 +492,18 @@ def finish_interrupted(data_dir: Path, prefix: str) -> bool:
     """End the change of dataset a process left half done: complete it (the
     new one had been checked before the first rename), or put the previous one
     back when it had been called off. True when there was one."""
+    if not data_dir.is_dir() or not any(s.get("step") == "swap" for _, s in _abandoned(data_dir, prefix)):
+        return False
+    with one_swap_at_a_time(data_dir):
+        return finish_held(data_dir, prefix)
+
+
+def finish_held(data_dir: Path, prefix: str) -> bool:
+    """The same for who holds the lock of one_swap_at_a_time() already. To be
+    called before every swap_in(): finished after it, the old change would put
+    its last files next to those of the new one."""
     finished = False
-    for work, state in _abandoned(data_dir, prefix) if data_dir.is_dir() else ():
+    for work, state in _abandoned(data_dir, prefix):
         if state.get("step") != "swap":
             continue
         names, retired = list(state.get("names") or ()), list(state.get("retired") or ())

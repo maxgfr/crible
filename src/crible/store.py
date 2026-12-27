@@ -200,7 +200,7 @@ def _stats_fields(fields: list[str], whitelist: set[str], types: dict[str, str])
 
 
 def _peer_group(
-    con: duckdb.DuckDBPyConnection, symbol: str, types: dict[str, str], min_peers: int
+    con: duckdb.DuckDBPyConnection, symbol: str, types: dict[str, str], min_peers: int, main_only: bool
 ) -> tuple[str, list, dict]:
     """region×sector of `symbol` when it holds ≥ min_peers latest rows, else the
     whole snapshot — the rule compute/ranks.py applies to the percentile ranks."""
@@ -212,7 +212,8 @@ def _peer_group(
     if region is None or sector is None:
         return "TRUE", [], {"basis": "universe", "reason": "the symbol has no region or sector"}
     where, params = "region = ? AND sector = ?", [region, sector]
-    n = con.execute(f"SELECT count(*) FROM snapshot_latest WHERE {where}", params).fetchone()[0]
+    counted = _main_where(where, set(types), main_only)
+    n = con.execute(f"SELECT count(*) FROM snapshot_latest WHERE {counted}", params).fetchone()[0]
     if n < min_peers:
         return (
             "TRUE",
@@ -265,7 +266,7 @@ def stats(
         where, params = _compile_where(query, whitelist, types)
         group: dict = {"basis": "query", "query": query}
     elif symbol is not None:
-        where, params, group = _peer_group(con, symbol, types, min_peers)
+        where, params, group = _peer_group(con, symbol, types, min_peers, main_only)
     else:
         where, params, group = "TRUE", [], {"basis": "universe"}
     where = _main_where(where, whitelist, main_only)

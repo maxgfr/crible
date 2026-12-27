@@ -9,7 +9,6 @@ import json
 import threading
 import time
 from collections.abc import Iterable
-from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -18,7 +17,7 @@ import pandas as pd
 
 from crible import config
 from crible.compute.snapshot import SNAPSHOT_NAME
-from crible.dataset import LIGHT_MARKER, is_light
+from crible.dataset import is_light, light_marker
 from crible.dsl.parser import DslError
 from crible import store
 from crible.store import field_types_from_relation, screen_with_total
@@ -43,6 +42,7 @@ def latest_select(relation: str) -> str:
 IDENTITY = ("symbol", "name", "country", "sector")
 # a company read over its periods, when nobody named the fields
 COMPANY_FIELDS = (
+    "reporting_currency",
     "revenue",
     "net_income",
     "free_cash_flow",
@@ -197,29 +197,33 @@ class Runtime:
 
     def main_figures(self) -> list[str]:
         """What to show of a company when nobody named the fields."""
+        if not self.snapshot_path().exists():
+            return []
         con, types = _latest(self.snapshot_path())
         con.close()
         return [c for c in COMPANY_FIELDS if c in types]
 
-    def price_date(self, symbol: str) -> str | None:
-        """The day of the price behind the latest figures of a symbol."""
+    def latest(self, symbol: str, fields: Iterable[str]) -> dict:
+        """Those of ``fields`` the latest period of a symbol has a value for."""
         con, types = _latest(self.snapshot_path())
         try:
-            if "price_asof" not in types:
-                return None
-            row = con.execute("SELECT price_asof FROM snapshot_latest WHERE symbol = ?", [symbol]).fetchone()
+            columns = store.projection([f for f in fields if f in types], set(types))
+            row = con.execute(f"SELECT {columns} FROM snapshot_latest WHERE symbol = ?", [symbol]).fetchone()
+            names = [column[0] for column in con.description]
         finally:
             con.close()
-        return str(row[0])[:10] if row and row[0] is not None else None
+        return {k: v for k, v in zip(names, row or (), strict=False) if v is not None}
 
     def company(self, symbol: str, fields: list[str] | None = None) -> dict | None:
         """Profile (universe) + full period history (snapshot) for one symbol,
         with every field or those asked for."""
-        columns = "*"
-        if fields is not None:
+        columns, asked = "*", None
+        if fields is not None and self.snapshot_path().exists():
             con, types = _latest(self.snapshot_path())
             con.close()
-            columns = store.projection(["period", *fields], set(types))
+            asked = [c for c in dict.fromkeys(["symbol", "period", *fields]) if c in types or c in fields]
+            identity = [c for c in (*IDENTITY, "region") if c in types]  # for a profile without a universe
+            columns = store.projection([*asked, *identity], set(types))
         profile: dict | None = None
         if self.universe_path().exists():
             con = duckdb.connect()
@@ -247,6 +251,8 @@ class Runtime:
             if profile is None and periods:
                 profile = {k: periods[0].get(k) for k in ("symbol", "name", "country", "region", "sector")}
 
+        if asked is not None:
+            periods = [{k: row[k] for k in asked} for row in periods]
         if profile is None:
             return None
         clean_profile = {k: (None if pd.isna(v) else v) for k, v in profile.items()}
@@ -289,8 +295,11 @@ class Runtime:
             if snapshot.exists() and "main_listing" in columns(snapshot.as_posix()):
                 ranking = "symbol IN (SELECT symbol FROM read_parquet(?) WHERE main_listing) DESC, "
                 mains = [snapshot.as_posix()]
-            if {"primary_listing", "cap_rank_global"} <= columns(path):
-                ranking += "coalesce(primary_listing, FALSE) DESC, cap_rank_global NULLS LAST, "
+            known = columns(path)
+            if "primary_listing" in known:
+                ranking += "coalesce(primary_listing, FALSE) DESC, "
+            if "cap_rank_global" in known:
+                ranking += "cap_rank_global NULLS LAST, "
             rows = con.execute(
                 "SELECT symbol, name, country, sector FROM read_parquet(?)"
                 " WHERE symbol ILIKE ? ESCAPE '\\' OR name ILIKE ? ESCAPE '\\'"
@@ -340,10 +349,7 @@ class Runtime:
             out.update(self._snapshot_facts())
         if is_light(self.data_dir):
             out["dataset"] = "light"
-            with suppress(OSError, ValueError, AttributeError):
-                out["published_at"] = json.loads((self.data_dir / LIGHT_MARKER).read_text()).get(
-                    "published_at"
-                )
+            out["published_at"] = light_marker(self.data_dir).get("published_at")
         out["generated_at"] = time.time()
         return out
 

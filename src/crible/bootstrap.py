@@ -30,12 +30,15 @@ from pathlib import Path, PurePosixPath
 from crible import archive_parts
 from crible.dataset import (
     LIGHT_MARKER,
+    LIGHT_PLACES,
     SwapError,
+    finish_held,
     finish_interrupted,
     held_data,
     is_dataset_file,
-    is_light,
     is_statement,
+    is_untouched_light,
+    light_marker,
     missing_parts,
     one_swap_at_a_time,
     swap_in,
@@ -62,13 +65,11 @@ class BootstrapError(RuntimeError):
     pass
 
 
-# asset of the release → its place in the dataset, and where the manifest of the
-# release says what it must contain (its name ends with the first digits of the
-# SHA-256: site_export.py)
-LIGHT_FILES = {
-    "universe.parquet": ("universe.parquet", "universe"),
-    "snapshot.parquet": ("snapshot/snapshot.parquet", "latest"),
-}
+# asset of the release → the file of its manifest whose name ends with the first
+# digits of the asset's SHA-256 (site_export.py)
+LIGHT_DIGESTS = {"universe.parquet": "universe", "snapshot.parquet": "latest"}
+# what crible looks for in the tables it starts from
+_NEEDED = {"universe.parquet": {"symbol"}, "snapshot/snapshot.parquet": {"symbol", "period"}}
 MAX_LIGHT_BYTES = 2 * 1024**3
 MAX_MANIFEST_BYTES = 4 * 1024**2
 
@@ -178,12 +179,34 @@ def _disk_full(data_dir: Path) -> BootstrapError:
     )
 
 
+def _check_table(file: Path, name: str, repo: str) -> tuple[int, set[str]]:
+    """The rows and the columns of a downloaded table, which opens; those
+    crible starts from have what it looks for."""
+    import pyarrow.parquet as pq
+
+    try:
+        table = pq.read_metadata(file)
+        wanted = name in _NEEDED or is_statement(name)
+        columns = set(table.schema.to_arrow_schema().names) if wanted else set()
+    except (OSError, ValueError) as exc:
+        raise BootstrapError(
+            f"the published dataset of {repo} is damaged ({name}: {exc}) — nothing was replaced"
+        ) from exc
+    without = _NEEDED.get(name, set()) - columns
+    if without:
+        raise BootstrapError(
+            f"the published dataset of {repo} is damaged ({name} has no {', '.join(sorted(without))})"
+            " — nothing was replaced"
+        )
+    if name in _NEEDED and not table.num_rows:
+        raise BootstrapError(f"the published dataset of {repo} is empty ({name}) — nothing was replaced")
+    return table.num_rows, columns
+
+
 def _check_complete(staged: Path, repo: str) -> None:
     """Before anything is replaced: the parts a dataset cannot do without are
     there, every table opens (compute stops on one that does not), and those
     crible starts from have the columns it looks for, and rows."""
-    import pyarrow.parquet as pq
-
     names = [f.relative_to(staged).as_posix() for f in staged.rglob("*") if f.is_file()]
     missing = missing_parts(names)
     if missing:
@@ -191,27 +214,11 @@ def _check_complete(staged: Path, repo: str) -> None:
             f"the published dataset of {repo} is incomplete (no {', no '.join(missing)})"
             " — nothing was replaced"
         )
-    needed = {"universe.parquet": {"symbol"}, "snapshot/snapshot.parquet": {"symbol", "period"}}
     statements = 0
     for name in sorted(n for n in names if n.endswith(".parquet")):
-        try:
-            table = pq.read_metadata(staged / name)
-            columns = (
-                set(table.schema.to_arrow_schema().names) if name in needed or is_statement(name) else set()
-            )
-        except (OSError, ValueError) as exc:
-            raise BootstrapError(
-                f"the published dataset of {repo} is damaged ({name}: {exc}) — nothing was replaced"
-            ) from exc
+        rows, columns = _check_table(staged / name, name, repo)
         if is_statement(name):
-            statements += table.num_rows > 0 and "period" in columns
-        elif not needed.get(name, set()) <= columns:
-            without = ", ".join(sorted(needed[name] - columns))
-            raise BootstrapError(
-                f"the published dataset of {repo} is damaged ({name} has no {without}) — nothing was replaced"
-            )
-        elif not table.num_rows and name in needed:
-            raise BootstrapError(f"the published dataset of {repo} is empty ({name}) — nothing was replaced")
+            statements += rows > 0 and "period" in columns
     if not statements:
         raise BootstrapError(
             f"the statements of the published dataset of {repo} are empty — nothing was replaced"
@@ -220,7 +227,7 @@ def _check_complete(staged: Path, repo: str) -> None:
 
 def _refuse_held(data_dir: Path) -> None:
     held = held_data(data_dir)
-    if held and not is_light(data_dir):  # a light one is a copy of what is published
+    if held and not is_untouched_light(data_dir):  # that is a copy of what is published
         raise BootstrapError(f"{data_dir} already contains a dataset ({held}) — pass --force to overwrite it")
 
 
@@ -374,6 +381,7 @@ def _download_and_extract(data_dir: Path, repo: str, http, force: bool) -> Boots
         _check_complete(staging, repo)
         try:
             with one_swap_at_a_time(data_dir):
+                finish_held(data_dir, STAGING_PREFIX)
                 if not force:
                     _refuse_held(data_dir)  # a crawl, an import or a bootstrap may have ended since
                 swap_in(tmp, data_dir)
@@ -442,7 +450,7 @@ def bootstrap_light(data_dir: Path | str, repo: str | None = None, http=None) ->
 
 def _refuse_complete(data_dir: Path) -> None:
     held = held_data(data_dir)
-    if held and not is_light(data_dir):
+    if held and not is_untouched_light(data_dir):
         raise BootstrapError(
             f"{data_dir} already contains a dataset ({held}) that is more than the light one"
             " — screen it as it is, or choose another --data-dir"
@@ -462,7 +470,7 @@ def _published_light(repo: str, http) -> tuple[dict[str, str], float | None]:
         _save(response, text, MAX_MANIFEST_BYTES, repo)
     try:
         manifest = json.loads(text.getvalue())
-        named = {asset: manifest["browser"][key] for asset, (_, key) in LIGHT_FILES.items()}
+        named = {asset: manifest["browser"][key] for asset, key in LIGHT_DIGESTS.items()}
         digests = {asset: name.removesuffix(".parquet").rsplit("-", 1)[1] for asset, name in named.items()}
     except (ValueError, KeyError, TypeError, AttributeError, IndexError) as exc:
         raise BootstrapError(
@@ -472,19 +480,13 @@ def _published_light(repo: str, http) -> tuple[dict[str, str], float | None]:
 
 
 def _light(data_dir: Path, repo: str, http) -> BootstrapDataReport:
-    import pyarrow.parquet as pq
-
     digests, published_at = _published_light(repo, http)
-    if is_light(data_dir) and all((data_dir / place).is_file() for place, _ in LIGHT_FILES.values()):
-        try:
-            held = json.loads((data_dir / LIGHT_MARKER).read_text())
-        except (OSError, ValueError):
-            held = None
-        if isinstance(held, dict) and held.get("files") == digests:
-            return BootstrapDataReport(source="current", files=0)
+    whole = all((data_dir / place).is_file() for place in LIGHT_PLACES.values())
+    if whole and light_marker(data_dir).get("files") == digests:
+        return BootstrapDataReport(source="current", files=0)
     with _staging(data_dir) as tmp:
         staged = tmp / "data"
-        for asset, (place, _) in LIGHT_FILES.items():
+        for asset, place in LIGHT_PLACES.items():
             target = staged / place
             target.parent.mkdir(parents=True, exist_ok=True)
             with http.stream("GET", release_asset_url(repo, asset)) as response:
@@ -501,16 +503,18 @@ def _light(data_dir: Path, repo: str, http) -> BootstrapDataReport:
                     _, digest = _save(response, out, MAX_LIGHT_BYTES, repo)
             if not digests[asset] or not digest.startswith(digests[asset]):
                 raise _BeingReplaced(f"{asset} is not the one its manifest names")
-            try:
-                pq.read_metadata(target)
-            except (OSError, ValueError) as exc:
-                raise BootstrapError(
-                    f"the published dataset of {repo} is damaged ({asset}: {exc}) — nothing was replaced"
-                ) from exc
+            _check_table(target, place, repo)
         marker = {"files": digests, "published_at": published_at, "repo": repo}
         (staged / LIGHT_MARKER).write_text(json.dumps(marker, indent=2))
         with one_swap_at_a_time(data_dir):
+            finish_held(data_dir, STAGING_PREFIX)
             _refuse_complete(data_dir)  # a crawl or a bootstrap may have ended since
+            if _is_newer(light_marker(data_dir).get("published_at"), published_at):
+                return BootstrapDataReport(source="current", files=0)  # another one was faster
             swap_in(tmp, data_dir)
     log.info("bootstrap: the published snapshot is in %s", data_dir)
-    return BootstrapDataReport(source="release", files=len(LIGHT_FILES))
+    return BootstrapDataReport(source="release", files=len(LIGHT_PLACES))
+
+
+def _is_newer(held: object, staged: object) -> bool:
+    return isinstance(held, int | float) and isinstance(staged, int | float) and held > staged

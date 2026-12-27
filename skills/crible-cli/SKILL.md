@@ -7,14 +7,14 @@ description: Screen stocks by fundamentals with the crible CLI, compare a compan
 
 `crible` filters a local snapshot of company fundamentals, one row per symbol (its latest fiscal period), with a small query language. It needs no API key. Your answer comes from what the command printed: give the query you ran, the number of matches and the date of the prices (`price_asof`), and do not complete a missing figure from memory.
 
-In a clone of the repository, prefix every command with `uv run` (`uv sync` once). Elsewhere, install it with `brew install maxgfr/tap/crible` or `uv tool install git+https://github.com/maxgfr/crible`, and name the data directory in **every** command, before the subcommand: the default is `./data` under the current directory, and a variable you export (`CRIBLE_DATA_DIR`) may be gone at your next command. The examples below leave it out.
+In a clone of the repository, prefix every command with `uv run` (`uv sync` once). Elsewhere, install it with `brew install maxgfr/tap/crible` or `uv tool install git+https://github.com/maxgfr/crible`, and name the data directory in **every** command, before the subcommand: the default is `./data` under the current directory, and a variable you export (`CRIBLE_DATA_DIR`) may be gone at your next command. Examples omit it.
 
 ```bash
 crible --data-dir ~/.crible-data bootstrap --light    # first run: 170 MB, under a minute. Later: updates, or says it is up to date
 crible --data-dir ~/.crible-data screen "piotroski_f >= 7" --sort -composite_rank --listings main
 ```
 
-Run `bootstrap --light` at the start of a task: it is free when nothing changed, and the dataset is published every night. If it answers that the directory already contains a dataset, the user has a complete one: screen it as it is. `crible status` shows how old the prices are.
+Run `bootstrap --light` at the start of a task: it is free when nothing changed, and the dataset is published every night. If it refuses because the directory already contains a dataset, that one is the user's: screen it as it is when `crible status` says `"snapshot": true`, else use another directory. `status` also gives the age of the prices.
 
 ## Query
 
@@ -25,15 +25,15 @@ crible company AIR.PA revenue roic # those fields
 crible fields                      # every column you can use, with its type
 crible presets                     # ready-made screens and their query
 crible screen "piotroski_f >= 7 AND country IN ('FR','DE')" --sort -composite_rank --listings main --limit 20
-crible screen --preset quality --listings main --format json --columns name,roic,cap_eur
+crible screen --preset quality --listings main --format json --columns name,roic,cap_eur,price_asof
 crible stats --symbol AIR.PA roic gross_margin --listings main   # its value and percentile among its peers
 crible export "altman_z > 2.99" --out results.csv      # up to 10,000 rows
 ```
 
 - `field op value` with `> >= < <= = !=` or `IN (…)`, joined by `AND`, `OR`, `NOT` and parentheses. Strings are quoted (`'FR'`), numbers and `true` or `false` are bare. Exclusion is `NOT sector IN ('Financials')`: `NOT IN` does not exist. An empty query means no filter.
-- `--listings main` keeps one row per company, as the site does. Without it, a company listed in Paris, Frankfurt and Milan comes three times. Use it for every list of companies and every `stats`, not to look up one symbol.
+- `--listings main` keeps one row per company, as the site does. Without it, a company comes once per exchange. Use it for every list of companies and every `stats`, not to look up one symbol. Only a dataset older than the `main_listing` column refuses it.
 - `--sort` takes `-field` for descending, and several fields separated by commas.
-- The table shows the fields of the query and of the sort; `--columns a,b` chooses them. **Always pass `--columns` with `--format csv` or `json`**, which print the 300 columns otherwise (10 kB a row). Every format stops at 50 rows unless you pass `--limit`; the total is in the table and in the JSON, not in the CSV.
+- The table shows the fields of the query and of the sort; `--columns a,b` chooses them. **Always pass `--columns` with `--format csv` or `json`**, which print the 300 columns otherwise (10 kB a row). Every format stops at 50 rows unless you pass `--limit`; the CSV does not say the total.
 - There are no aliases: `roe`, `pe` and `per` do not exist. P/E is `price_to_earnings_ratio`, ROE is `return_on_equity`, dividend yield is `weighted_dividend_yield`. An unknown field fails with the closest name; `crible fields | grep margin` finds the others.
 - 0 rows does not prove that no company matches: loosen one clause at a time (`--limit 0` only counts), and check that the field is filled for that country.
 
@@ -74,7 +74,7 @@ crible export "altman_z > 2.99" --out results.csv      # up to 10,000 rows
 
 To compute, crawl or publish, the complete dataset is needed: `crible bootstrap` downloads 2 GB, unpacks to 4.5 GB and takes at least 15 minutes, so tell the user first. It adds the price series, and takes the place of a light one. After any change of raw data, `crible compute` rebuilds the ratios, the ranks and the snapshot.
 
-**These replace or delete the user's data: run them only when the user asked for it.** `bootstrap --force` replaces all of a complete dataset, crawled data and imported prices included; the old one stays until the new one is complete. Asking for the published dataset is not asking for this: say what would be lost and offer another `--data-dir`. `clean --yes` deletes it without a question; without `--yes`, it asks.
+**These replace or delete the user's data: run them only when the user asked for it.** `bootstrap --force` replaces all of a complete dataset, crawled data and imported prices included; the old one stays until the new one is complete. Asking for the published dataset is not asking for this: say what would be lost and offer another `--data-dir`. `clean` deletes it, with `--yes` without asking.
 
 ```bash
 crible ingest --bootstrap                   # load the list of companies, once (not the dataset)

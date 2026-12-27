@@ -35,6 +35,9 @@ export interface Preset {
 export interface CompanyDetail {
   profile: Record<string, unknown>;
   periods: Record<string, unknown>[];
+  /** the self-hosted API, for a company without periods: "queued" for the
+   *  crawl, or "unavailable" where nothing crawls */
+  queue?: { state: string };
 }
 
 export interface IngestHeartbeat {

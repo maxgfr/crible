@@ -4,6 +4,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import signal
+import subprocess
+import sys
+import textwrap
+from pathlib import Path
 
 import pytest
 from typer.testing import CliRunner
@@ -28,11 +33,11 @@ def _named(stem: str, body: bytes) -> str:
     return f"{stem}-{hashlib.sha256(body).hexdigest()[:12]}.parquet"
 
 
-def _release(snapshot: bytes = SNAPSHOT, universe: bytes = UNIVERSE, **other) -> FakeHttp:
+def _release(snapshot: bytes = SNAPSHOT, universe: bytes = UNIVERSE, generated_at: float = 1.0) -> FakeHttp:
     browser = {"latest": _named("latest", snapshot), "universe": _named("universe", universe)}
-    manifest = json.dumps({"generated_at": 1.0, "browser": browser}).encode()
-    bodies = {"manifest.json": manifest, "snapshot.parquet": snapshot, "universe.parquet": universe, **other}
-    return FakeHttp({release_asset_url(REPO, n): FakeResponse(200, b) for n, b in bodies.items() if b})
+    manifest = json.dumps({"generated_at": generated_at, "browser": browser}).encode()
+    bodies = {"manifest.json": manifest, "snapshot.parquet": snapshot, "universe.parquet": universe}
+    return FakeHttp({release_asset_url(REPO, n): FakeResponse(200, b) for n, b in bodies.items()})
 
 
 @pytest.fixture()
@@ -150,6 +155,7 @@ def test_light_says_when_nothing_is_published(tmp_path, waits) -> None:
         ["import-prices", "huggingface"],
         ["import-fundamentals", "defeatbeta"],
         ["export-site", "--out", "site"],
+        ["stooq-download", "d_us_txt", "--import"],
     ],
 )
 def test_nothing_is_computed_or_published_from_a_light_dataset(light, command) -> None:
@@ -158,6 +164,105 @@ def test_nothing_is_computed_or_published_from_a_light_dataset(light, command) -
     result = CliRunner().invoke(app, command)
     assert result.exit_code == 1 and "published snapshot only" in result.output
     assert _held(light) == before
+
+
+def test_a_file_the_user_put_there_is_not_replaced(light) -> None:
+    """The marker alone does not say that the files are still the downloaded ones."""
+    mine = _parquet_bytes(symbol=["MINE"], period=["2025"])
+    (light / "snapshot" / "snapshot.parquet").write_bytes(mine)
+    newer = _release(snapshot=_parquet_bytes(symbol=["NEW"], period=["2026"]))
+    with pytest.raises(BootstrapError, match="already contains a dataset"):
+        bootstrap_light(light, repo=REPO, http=newer)
+    with pytest.raises(BootstrapError, match="already contains a dataset"):
+        bootstrap_data(
+            light, repo=REPO, http=FakeHttp({release_asset_url(REPO): FakeResponse(200, RELEASE_TAR)})
+        )
+    assert (light / "snapshot" / "snapshot.parquet").read_bytes() == mine
+
+
+def test_a_light_directory_stays_one_whatever_is_added(light) -> None:
+    (light / "prices").mkdir()
+    (light / "prices" / "stooq.parquet").write_bytes(b"mine")
+    result = CliRunner().invoke(app, ["compute"])
+    assert result.exit_code == 1 and "published snapshot only" in result.output
+
+
+def test_a_slow_download_does_not_bring_yesterday_back(light) -> None:
+    """Another process ended with today's publish in the meantime."""
+    today = _parquet_bytes(symbol=["TODAY"], period=["2026"])
+    late = _release(snapshot=_parquet_bytes(symbol=["LATE"], period=["2024"]))
+    fetch = late.stream
+
+    def stream(method, url, **kwargs):
+        if url.endswith("snapshot.parquet"):
+            bootstrap_light(light, repo=REPO, http=_release(snapshot=today, generated_at=5.0))
+        return fetch(method, url, **kwargs)
+
+    late.stream = stream
+    assert bootstrap_light(light, repo=REPO, http=late).source == "current"
+    assert (light / "snapshot" / "snapshot.parquet").read_bytes() == today
+
+
+@pytest.mark.parametrize("columns", [{"symbol": ["A"]}, {"symbol": [], "period": []}])
+def test_light_refuses_a_table_no_screen_can_read(light, columns) -> None:
+    with pytest.raises(BootstrapError, match="nothing was replaced"):
+        bootstrap_light(light, repo=REPO, http=_release(snapshot=_parquet_bytes(**columns)))
+    assert (light / "snapshot" / "snapshot.parquet").read_bytes() == SNAPSHOT
+
+
+@pytest.mark.skipif(not hasattr(signal, "SIGKILL"), reason="POSIX signals")
+@pytest.mark.parametrize("call", range(1, 7))
+def test_an_interrupted_change_is_finished_before_the_next_one(light, call) -> None:
+    """One is killed at a rename while another downloads. Finished after it,
+    the old change put its last files next to those of the new one."""
+    pytest.importorskip("fcntl")
+    script = textwrap.dedent("""
+        import os, signal, sys
+        from pathlib import Path
+        from crible.bootstrap import bootstrap_light
+        from tests.test_light_dataset import REPO, _parquet_bytes, _release
+
+        rename, calls = os.rename, []
+
+        def killed(source, target):
+            calls.append(target)
+            if len(calls) == int(sys.argv[2]):
+                os.kill(os.getpid(), signal.SIGKILL)
+            rename(source, target)
+
+        os.rename = killed
+        old = _parquet_bytes(symbol=["OLD"], period=["2025"])
+        http = _release(snapshot=old, universe=old, generated_at=2.0)
+        bootstrap_light(Path(sys.argv[1]), repo=REPO, http=http)
+    """)
+    snapshot = _parquet_bytes(symbol=["NEW"], period=["2026"])
+    universe = _parquet_bytes(symbol=["NEW"], name=["New"])
+    fresh = _release(snapshot=snapshot, universe=universe, generated_at=3.0)
+    fetch = fresh.stream
+
+    def stream(method, url, **kwargs):
+        if url.endswith("snapshot.parquet"):
+            command = [sys.executable, "-c", script, str(light), str(call)]
+            done = subprocess.run(command, cwd=Path(__file__).parents[1], capture_output=True, timeout=120)
+            assert done.returncode == -signal.SIGKILL, done.stderr
+        return fetch(method, url, **kwargs)
+
+    fresh.stream = stream
+    assert bootstrap_light(light, repo=REPO, http=fresh).source == "release"
+    assert "warning" not in CliRunner().invoke(app, ["status"]).output
+    assert (light / "universe.parquet").read_bytes() == universe
+    assert (light / "snapshot" / "snapshot.parquet").read_bytes() == snapshot
+
+
+def test_a_company_without_figures_is_not_offered_a_crawl(light) -> None:
+    from fastapi.testclient import TestClient
+
+    from crible.api.main import create_app
+
+    client = TestClient(create_app())
+    assert client.get("/api/company/X").json()["queue"]["state"] == "unavailable"
+    assert client.post("/api/fetch/X").status_code == 409
+    assert "raw" not in {name.split("/")[0] for name in _held(light)}
 
 
 def test_clean_removes_a_light_dataset(light) -> None:

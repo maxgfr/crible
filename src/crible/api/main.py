@@ -20,9 +20,11 @@ from pydantic import BaseModel, Field
 from crible import store
 from crible.dsl.parser import DslError
 from crible.presets import PRESETS
+from crible.dataset import is_light
 from crible.runtime import Runtime, SnapshotMissingError
 
 MAX_PAGE_SIZE = 1000
+NO_FETCH = "a light dataset (bootstrap --light) is read-only: nothing crawls into it"
 
 
 # every listing, or one row per company: its main one
@@ -128,6 +130,9 @@ def create_app() -> FastAPI:
             status = runtime().status()
             region = detail["profile"].get("region", "world")
             ingest = status.get("ingest", {}) if isinstance(status.get("ingest"), dict) else {}
+            if status.get("dataset") == "light":
+                detail["queue"] = {"state": "unavailable", "region": region, "note": NO_FETCH}
+                return detail
             detail["queue"] = {
                 "state": "queued",
                 "region": region,
@@ -148,6 +153,8 @@ def create_app() -> FastAPI:
         detail = runtime().company(symbol)
         if detail is None:
             raise HTTPException(status_code=404, detail=f"unknown symbol {symbol!r}")
+        if is_light(config.data_dir()):
+            raise HTTPException(status_code=409, detail=NO_FETCH)
         queued = request_fetch(config.data_dir(), symbol)
         if not queued:
             raise HTTPException(status_code=429, detail="fetch queue is full — try again in a few minutes")

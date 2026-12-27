@@ -396,3 +396,33 @@ def test_stats_counts_a_company_once_with_main_listings(tmp_path, monkeypatch) -
     assert json.loads(runner.invoke(app, args).output)["fields"]["roic"]["n"] == 4
     main = json.loads(runner.invoke(app, [*args, "--listings", "main"]).output)
     assert main["fields"]["roic"]["n"] == 2 and main["fields"]["roic"]["median"] == 0.25
+
+
+def test_stats_looks_for_enough_companies_not_listings(tmp_path, monkeypatch) -> None:
+    """Five listings of one company passed for a peer group of five."""
+    monkeypatch.setenv("CRIBLE_DATA_DIR", str(tmp_path))
+    publish_snapshot(
+        pd.DataFrame(
+            {
+                "symbol": [f"A.{i}" for i in range(5)] + ["B", "C"],
+                "period": ["2025"] * 7,
+                "region": ["europe"] * 5 + ["us"] * 2,
+                "sector": ["Energy"] * 7,
+                "roic": [0.4] * 5 + [0.1, 0.2],
+                "main_listing": [True] + [False] * 4 + [True] * 2,
+            }
+        ),
+        tmp_path,
+    )
+    args = ["stats", "roic", "--symbol", "A.0", "--format", "json"]
+    assert json.loads(runner.invoke(app, args).output)["group"]["basis"] == "region×sector"
+    main = json.loads(runner.invoke(app, [*args, "--listings", "main"]).output)
+    assert main["group"]["basis"] == "universe" and main["fields"]["roic"]["n"] == 3
+
+
+def test_company_says_the_currency_of_its_figures(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("CRIBLE_DATA_DIR", str(tmp_path))
+    row = {"symbol": ["A.PA"], "period": ["2025"], "name": ["Alpha"], "revenue": [5.0]}
+    publish_snapshot(pd.DataFrame({**row, "currency": ["EUR"], "reporting_currency": ["USD"]}), tmp_path)
+    for args in (["company", "A.PA"], ["company", "A.PA", "revenue"]):
+        assert "figures in USD · quoted in EUR" in runner.invoke(app, args).output

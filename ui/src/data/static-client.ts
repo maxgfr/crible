@@ -52,15 +52,16 @@ function normalizeRow(row: Record<string, unknown>): Record<string, unknown> {
 
 // A company can have twenty listings, the main one of the largest comes
 // first: the snapshot says which it is (primary_listing, one per ISIN, can be a
-// line over the counter: EADSF before AIR.PA). A dataset without browser files
-// can be older than the cap census, which gives the two other columns: the
-// alphabet alone orders it. The same order as crible/runtime.py
-const searchSelect = (ranked: boolean, main: boolean): string => {
-  const first = main ? "symbol IN (SELECT symbol FROM snapshot_latest WHERE main_listing) DESC, " : "";
-  const order = `${first}coalesce(primary_listing, FALSE) DESC, cap_rank_global NULLS LAST, symbol`;
-  return `SELECT symbol, name, country, sector, ${
-    ranked ? `row_number() OVER (ORDER BY ${order})` : "0"
-  } AS listing_rank FROM universe`;
+// line over the counter: EADSF before AIR.PA). A dataset can be older than any
+// of these columns, and does without. The same order as crible/runtime.py
+const searchSelect = (universe: Set<string>, main: boolean): string => {
+  const order = [
+    main && "symbol IN (SELECT symbol FROM snapshot_latest WHERE main_listing) DESC",
+    universe.has("primary_listing") && "coalesce(primary_listing, FALSE) DESC",
+    universe.has("cap_rank_global") && "cap_rank_global NULLS LAST",
+    "symbol",
+  ].filter(Boolean);
+  return `SELECT symbol, name, country, sector, row_number() OVER (ORDER BY ${order.join(", ")}) AS listing_rank FROM universe`;
 };
 
 /** The one shard that can hold the symbol — the last whose first symbol is not
@@ -422,7 +423,8 @@ export function createStaticClient(options: StaticClientOptions = {}): DataClien
       // a literal substring, like the API: LIKE's own % and _ are escaped
       const needle = q.trim().replace(/\\/g, "\\\\").replace(/%/g, "\\%").replace(/_/g, "\\_");
       const rows = await engine.attempt(async () => {
-        const select = searchSelect(Boolean(site.browser), (await whitelist()).has("main_listing"));
+        const held = new Set((await engine.query("DESCRIBE universe")).map((row) => String(row.column_name)));
+        const select = searchSelect(held, (await whitelist()).has("main_listing"));
         await engine.query(`CREATE TEMP TABLE IF NOT EXISTS search_names AS ${select}`);
         return engine.query(
           "SELECT symbol, name, country, sector FROM search_names" +

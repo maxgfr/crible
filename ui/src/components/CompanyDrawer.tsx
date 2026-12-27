@@ -392,6 +392,8 @@ export function CompanyDrawer({ symbol, onClose }: Props) {
     setPrefs((p) => ({ width: clampWidth(p.width + delta), expanded: false }));
   };
 
+  const crawls = !(detail && detail !== "loading" && detail.queue?.state === "unavailable");
+
   return (
     <aside
       ref={asideRef}
@@ -452,10 +454,16 @@ export function CompanyDrawer({ symbol, onClose }: Props) {
           {detail.periods.length === 0 ? (
             <div className="teach">
               <p className="meta">
-                Not crawled yet — universe metadata only. It is queued by region priority; watch
-                coverage progress in the <a href="#/status">Status view</a>.
+                {crawls ? (
+                  <>
+                    Not crawled yet — universe metadata only. It is queued by region priority; watch
+                    coverage progress in the <a href="#/status">Status view</a>.
+                  </>
+                ) : (
+                  <>No figures for this listing in the published dataset — universe metadata only.</>
+                )}
               </p>
-              {!STATIC_MODE && fetchState === "idle" && (
+              {!STATIC_MODE && crawls && fetchState === "idle" && (
                 <button
                   className="fetch-now"
                   onClick={async () => {

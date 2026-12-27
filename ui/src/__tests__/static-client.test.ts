@@ -26,6 +26,9 @@ function scriptedRunner() {
   const runner: QueryRunner = {
     async query(sql: string, params: unknown[] = [], files: string[] = []) {
       calls.push({ sql, params, files });
+      if (sql === "DESCRIBE universe") {
+        return ["symbol", "name", "country", "sector", "primary_listing", "cap_rank_global"].map((c) => ({ column_name: c }));
+      }
       if (sql.startsWith("DESCRIBE")) {
         return WHITELIST.map((c) => ({ column_name: c, column_type: SCHEMA[c] }));
       }
@@ -292,12 +295,15 @@ describe("static client — company / search", () => {
     const [create, search] = calls.filter((c) => c.sql.includes("search_names"));
     expect(create.sql).toContain("ORDER BY coalesce(primary_listing, FALSE) DESC, cap_rank_global NULLS LAST, symbol");
     expect(search.sql).toContain("ORDER BY upper(symbol) = upper(?) DESC, listing_rank, symbol LIMIT ?");
-    // a dataset older than the browser files may not have these columns
+    // a universe older than the cap census has none of these columns, whether
+    // or not the export has browser files
     const older = scriptedRunner();
-    const { browser: _none, ...manifest } = FILES["manifest.json"];
-    await makeClient(older.runner, { ...FILES, "manifest.json": manifest }).search("mc.pa");
-    const plain = older.calls.find((c) => c.sql.includes("search_names"));
-    expect(plain?.sql).not.toContain("primary_listing");
+    const plain: QueryRunner = {
+      query: async (sql, ...rest) =>
+        sql === "DESCRIBE universe" ? [{ column_name: "symbol" }] : older.runner.query(sql, ...rest),
+    };
+    await makeClient(plain).search("mc.pa");
+    expect(older.calls.find((c) => c.sql.includes("CREATE TEMP TABLE"))?.sql).toContain("ORDER BY symbol) AS listing_rank");
   });
 
   it("takes the main listing from the snapshot when it says which one it is", async () => {
@@ -308,7 +314,7 @@ describe("static client — company / search", () => {
       ...runner,
       query: async (sql, ...rest) => {
         const rows = await runner.query(sql, ...rest);
-        return sql.startsWith("DESCRIBE") ? [...rows, { column_name: "main_listing", column_type: "BOOLEAN" }] : rows;
+        return sql === "DESCRIBE snapshot_latest" ? [...rows, { column_name: "main_listing", column_type: "BOOLEAN" }] : rows;
       },
     };
     await makeClient(described).search("airbus");

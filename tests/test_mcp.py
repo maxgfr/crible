@@ -196,3 +196,14 @@ def test_mcp_search_finds_a_symbol_by_name(wide_dir) -> None:
     ).to_parquet(wide_dir / "universe.parquet")
     assert [hit["symbol"] for hit in mcp_server.search("airb")] == ["AIR.PA"]
     assert mcp_server.search("nobody") == []
+
+
+def test_mcp_company_without_a_universe_or_without_a_snapshot(
+    wide_dir, tmp_path_factory, monkeypatch
+) -> None:
+    found = mcp_server.company("AIR.PA", fields=["roic"])
+    assert found["profile"]["name"] == "Airbus" and set(found["periods"][0]) == {"symbol", "period", "roic"}
+    bare = tmp_path_factory.mktemp("bare")
+    pd.DataFrame({"symbol": ["X"], "name": ["X Corp"]}).to_parquet(bare / "universe.parquet")
+    monkeypatch.setenv("CRIBLE_DATA_DIR", str(bare))
+    assert mcp_server.company("X") == {"profile": {"symbol": "X", "name": "X Corp"}, "periods": []}
