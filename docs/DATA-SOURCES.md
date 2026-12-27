@@ -104,7 +104,7 @@ refresh-data workflow.
 one (`PARSER_REVISION` in `src/crible/providers/edgar.py`, to raise with every
 change of what a tag is read as). The next run reads those listings again: from
 the bulk archive it takes every night, and from five quarters of FSDS that once,
-about a minute more. Until then the compute leaves out the figures that the
+about two minutes more. Until then the compute leaves out the figures that the
 parser of today would not give.
 
 ### New audited sources
