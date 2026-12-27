@@ -314,12 +314,13 @@ def _debt(facts: dict[str, float], long_term: float | None, current: float | Non
         total, sure = repaid_later + (borrowings or 0.0), True
     elif long_term is not None and (current is not None or long_term > 0):
         total = long_term + (current or 0.0)
-    if whole is not None and whole > (total or 0.0):
-        total, sure = whole, plain or total is None or whole <= PART_OF_DEBT_FACTOR * total
+    largest = max((facts[concept] for concept in DEBT_CONCEPTS if concept in facts), default=0.0)
+    if whole is not None and (whole > (total or 0.0) or (not plain and whole >= largest)):
+        # RH names 15 million of its loans, and files the 2,399 it owes
+        total, sure = whole, True
     elif whole is not None and not plain and whole < (1 - SAME_DEBT) * total:
         sure = False  # one of the two leaves some of the debt out
-    known = [facts[concept] for concept in DEBT_CONCEPTS if concept in facts]
-    if total is not None and (not sure or max(known, default=0.0) > PART_OF_DEBT_FACTOR * total):
+    if total is not None and (not sure or largest > PART_OF_DEBT_FACTOR * total):
         return _held(LongTermDebt=long_term, CurrentDebt=current, DebtUnsettled=1.0)
     settled = None if total is None else 0.0
     return _held(LongTermDebt=long_term, CurrentDebt=current, TotalDebt=total, DebtUnsettled=settled)

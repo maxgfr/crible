@@ -69,6 +69,16 @@ def test_a_total_that_includes_the_parts_goes_before_the_part() -> None:
     assert _debts(LongTermDebtNoncurrent=90, LongTermDebtCurrent=10, LongTermDebt=99)[2] == 100
 
 
+def test_the_total_of_all_the_debt_goes_before_what_is_named_of_it() -> None:
+    whole = "DebtLongtermAndShorttermCombinedAmount"
+    # RH names a small part of what it owes, PTC and Ventas a total next to its parts
+    assert _debts(**{whole: 2399}, SecuredLongTermDebt=15, LoansPayableCurrent=25) == (15, 25, 2399)
+    assert _debts(**{whole: 1749}, LongTermDebtCurrent=522, LongTermDebt=1227)[2] == 1749
+    assert _debts(**{whole: 12159}, LongTermDebt=12159, CommercialPaper=568)[2] == 12159
+    # Super Micro: one loan is larger than it
+    assert _debts(**{whole: 4056}, ConvertibleLongTermNotesPayable=4664)[2] is None
+
+
 def test_a_total_that_was_refused_is_not_worked_out_again() -> None:
     """East West Bank's leases of 36 and its loans of 4 came back as a debt of 40
     next to the 3,000 it owes the Federal Home Loan Bank."""
