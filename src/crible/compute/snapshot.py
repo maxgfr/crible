@@ -163,7 +163,7 @@ def build_symbol_snapshot(
         if price is not None:
             price = price.iloc[-len(canonical) :].set_axis(canonical.index)
     canonical, as_filed = _shares_as_filed(canonical, frames, splits or [], audited_fields)
-    if price is not None and price_asof and _stale_period(canonical.index[-1], price_asof):
+    if price is not None and price_asof and _stale_period(canonical.index, price_asof):
         # a 2015 fiscal year priced at today's close is no P/E at all
         price = pd.Series(float("nan"), index=price.index)
     if price is not None and (unpriced or preferred or is_preferred(symbol)):
@@ -417,7 +417,7 @@ def _count_dates(
 ) -> tuple[pd.Timestamp, pd.Timestamp]:
     """The latest period's end, and when its scraped statements were fetched
     (the end itself when no frame says)."""
-    end = period_dates(pd.Index([canonical.index[-1]])).iloc[0]
+    end = period_dates(canonical.index).iloc[-1]
     fetched = [
         pd.to_datetime(frame["_fetched_at"].max(), unit="s")
         for key, frame in frames.items()
@@ -511,11 +511,11 @@ def _last_year_with_flows(canonical: pd.DataFrame, price_asof: str | None) -> pd
     if has_flow[-1] or not has_flow.any():
         return canonical
     closed = canonical.iloc[: int(np.flatnonzero(has_flow)[-1]) + 1]
-    return canonical if price_asof and _stale_period(closed.index[-1], price_asof) else closed
+    return canonical if price_asof and _stale_period(closed.index, price_asof) else closed
 
 
-def _stale_period(period, price_asof: str) -> bool:
-    end = period_dates(pd.Index([period])).iloc[0]
+def _stale_period(periods: pd.Index, price_asof: str) -> bool:
+    end = period_dates(periods).iloc[-1]
     priced = pd.to_datetime(str(price_asof)[:10], errors="coerce")
     return pd.notna(end) and pd.notna(priced) and (priced - end).days > MAX_PRICED_PERIOD_AGE_DAYS
 

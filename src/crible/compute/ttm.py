@@ -95,7 +95,7 @@ def _last_year(annual: pd.DataFrame | None) -> tuple[dict[str, float], pd.Timest
 
     if annual is None or annual.empty:
         return {}, None
-    end = period_dates(annual.index[-1:]).iloc[0]
+    end = period_dates(annual.index).iloc[-1]
     row = annual.iloc[-1]
     if pd.isna(end) or row[_CORE].isna().any():
         return {}, None

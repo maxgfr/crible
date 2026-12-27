@@ -207,3 +207,23 @@ def test_a_year_under_a_bare_label_is_a_year_too() -> None:
     quarters = quarterly_frames(["2024-12-31", "2025-03-31", "2025-06-30", "2025-09-30"], revenue=[10.0] * 4)
     row = build_symbol_snapshot("X.PA", {**annual, **quarters}, price_quote=(10.0, "2026-03-02")).iloc[-1]
     assert row["ttm_revenue"] == 60.0
+
+
+def test_a_year_that_closed_before_the_last_quarters_is_not_the_trailing_one() -> None:
+    """A year to March 2025 under the label « 2025 », and four quarters to the
+    end of September."""
+    annual = {
+        ("income", "annual"): income_frame({"TotalRevenue": [60.0], "NetIncome": [6.0]}, ["2025"]),
+        ("cashflow", "annual"): income_frame({"OperatingCashFlow": [7.0]}, ["2025"]),
+    }
+    quarters = quarterly_frames(["2024-12-31", "2025-03-31", "2025-06-30", "2025-09-30"], revenue=[25.0] * 4)
+
+    def trailing(filed: dict) -> float:
+        built = build_symbol_snapshot("X.L", quarters, price_quote=(10.0, "2025-11-03"), audited_frames=filed)
+        return built.iloc[-1]["ttm_revenue"]
+
+    dated = {key: frame.assign(_period_end="2025-03-31") for key, frame in annual.items()}
+    assert trailing(dated) == 100.0
+    # raw read before the date was kept: the other years of the company say it
+    income = income_frame({"TotalRevenue": [55.0, 60.0], "NetIncome": [5.0, 6.0]}, ["2024-03-31", "2025"])
+    assert trailing({**annual, ("income", "annual"): income}) == 100.0

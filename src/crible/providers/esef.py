@@ -163,12 +163,14 @@ def facts_to_frames(xbrl_json: dict[str, Any]) -> dict[tuple[str, str], pd.DataF
     number we do not take. Monetary facts in another currency than the
     filing's reporting one (convenience translations) are dropped, and the
     frames carry that currency as ``_currency`` — the snapshot prices the
-    company in it (ArcelorMittal files in USD, quotes in EUR).
+    company in it (ArcelorMittal files in USD, quotes in EUR). ``_period_end``
+    is the day the year of a row closes, March for some.
     """
     facts = xbrl_json.get("facts", {})
     reporting_unit = _reporting_unit(facts)
     closes = _year_ends(facts)
     values: dict[str, dict[str, float]] = {}
+    ends: dict[str, str] = {}
     claimed: dict[tuple[str, str], int] = {}  # (year, column) → winning concept rank
     for fact in facts.values():
         dimensions = fact.get("dimensions", {})
@@ -210,6 +212,7 @@ def facts_to_frames(xbrl_json: dict[str, Any]) -> dict[tuple[str, str], pd.DataF
         if key in claimed and claimed[key] <= rank:
             continue  # an equal-or-earlier-precedence concept already set this column
         values.setdefault(year, {})[column] = value
+        ends[year] = _last_day(period)
         claimed[key] = rank
 
     frames: dict[tuple[str, str], pd.DataFrame] = {}
@@ -217,9 +220,9 @@ def facts_to_frames(xbrl_json: dict[str, Any]) -> dict[tuple[str, str], pd.DataF
         columns = [c for c, s in STATEMENT_OF.items() if s == statement_type]
         rows = []
         for year in sorted(values):
-            row = {"period": year}
+            row = {"period": year, "_period_end": ends[year]}
             row.update({c: values[year][c] for c in columns if c in values[year]})
-            if len(row) > 1:
+            if len(row) > 2:
                 rows.append(row)
         if rows:
             frame = pd.DataFrame(rows)
@@ -274,6 +277,13 @@ def _fiscal_year(period: str) -> str | None:
     else:
         end = period
     return fiscal_year(end)
+
+
+def _last_day(period: str) -> str:
+    """The day an xBRL-JSON period closes: written as the midnight after it."""
+    end = period.rsplit("/", 1)[-1]
+    day = date.fromisoformat(end[:10])
+    return str(day - timedelta(days=1) if end[10:].startswith("T00:00:00") else day)
 
 
 def filing_lei(filing: dict) -> str | None:

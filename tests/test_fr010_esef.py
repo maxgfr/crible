@@ -7,9 +7,10 @@ from __future__ import annotations
 import pandas as pd
 import pytest
 
+from crible.compute.canonical import build_canonical
 from crible.compute.reconcile import reconcile
 from crible.compute.snapshot import build_symbol_snapshot
-from crible.providers.esef import facts_to_frames
+from crible.providers.esef import facts_to_frames, merge_filing_frames
 from crible.providers.gleif import load_isin_lei_map, resolve_leis
 
 from tests.test_fr003_compute import income_frame
@@ -185,6 +186,24 @@ def test_fr010_equity_is_the_owners_share_when_both_are_filed() -> None:
     }
     balance = facts_to_frames(xbrl)[("balance", "annual")].set_index("period")
     assert balance.loc["2024", "StockholdersEquity"] == 750.0
+
+
+def test_the_day_the_year_closes_is_kept() -> None:
+    """« 2025 » is the year to March of a company in London; its end is written as
+    the midnight after it, or not."""
+
+    def filed(period: str) -> dict:
+        dimensions = {"concept": "ifrs-full:Revenue", "period": period, "unit": "iso4217:GBP"}
+        return facts_to_frames({"facts": {"f": {"value": "9", "dimensions": dimensions}}})
+
+    income = filed("2024-04-01T00:00:00/2025-04-01T00:00:00")[("income", "annual")]
+    assert income[["period", "_period_end"]].values.tolist() == [["2025", "2025-03-31"]]
+    income = filed("2024-01-01/2024-12-31")[("income", "annual")]
+    assert income[["period", "_period_end"]].values.tolist() == [["2024", "2024-12-31"]]
+    older = filed("2023-04-01T00:00:00/2024-04-01T00:00:00")
+    merged = merge_filing_frames([{("income", "annual"): income}, older])
+    assert merged[("income", "annual")]["_period_end"].tolist() == ["2024-12-31"]
+    assert build_canonical(older).index.tolist() == ["2024-03-31"]
 
 
 def _unit_fact(

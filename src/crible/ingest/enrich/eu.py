@@ -83,6 +83,10 @@ def _backfill_nameless_isins(con: duckdb.DuckDBPyConnection, client, mapping: di
         return 0
 
 
+# what a filing says of its figures: their currency, the day the year closes
+OF_FILING = ("_currency", "_period_end")
+
+
 def _existing_esef_frames(data, symbol: str) -> tuple[dict, int]:
     """The newest committed esef raw frame per (statement, freq) — meta
     columns stripped but ``_currency`` — plus the deepest recorded backfill depth (legacy files
@@ -104,7 +108,9 @@ def _existing_esef_frames(data, symbol: str) -> tuple[dict, int]:
         frame = pd.read_parquet(file)
         if "_history_depth" in frame.columns and len(frame):
             depth = max(depth, int(frame["_history_depth"].iloc[0]))
-        frames[key] = frame.drop(columns=[c for c in frame.columns if c.startswith("_") and c != "_currency"])
+        frames[key] = frame.drop(
+            columns=[c for c in frame.columns if c.startswith("_") and c not in OF_FILING]
+        )
     return frames, depth
 
 
@@ -132,8 +138,8 @@ def _write_history_frames(
         frames={key: frame.assign(_history_depth=depth) for key, frame in merged.items()},
         fetched_at=fetched_at,
         skip_identical=not former,
-        # a newly recorded reporting currency re-stamps an unchanged filing once
-        compare_meta=("_history_depth", "_currency"),
+        # one newly recorded re-stamps an unchanged filing once
+        compare_meta=("_history_depth", *OF_FILING),
     )
     return depth
 

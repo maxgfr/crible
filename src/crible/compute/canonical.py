@@ -101,9 +101,17 @@ PRIOR_GAP_DAYS = (300, 430)
 
 def period_dates(index: pd.Index) -> pd.Series:
     """Fiscal period end dates from the period labels: a bare year ("2024",
-    ESEF) is that year's December 31; unparseable labels are NaT."""
+    old ESEF raw) closes on the day most of the dated ones do, December 31 when
+    there is none; unparseable labels are NaT."""
     labels = pd.Series(pd.Index(index).astype(str))
-    labels = labels.where(~labels.str.fullmatch(r"\d{4}"), labels + "-12-31").str[:10]
+    bare = labels.str.fullmatch(r"\d{4}")
+    if bare.any():
+        dated = labels[labels.str.fullmatch(r"\d{4}-\d{2}-\d{2}.*")].str[5:10]
+        close = dated.mode().iloc[-1] if len(dated) else "12-31"
+        # the first days of January close the year before
+        close = "12-31" if close <= "01-07" else close.replace("02-29", "02-28")
+        labels = labels.where(~bare, labels + "-" + close)
+    labels = labels.str[:10]
     return pd.to_datetime(labels, format="%Y-%m-%d", errors="coerce")
 
 
@@ -311,6 +319,8 @@ def read_canonical(
         frame = frames.get((statement_type, freq))
         if frame is None or frame.empty:
             continue
+        if "_period_end" in frame.columns:  # ESEF: the day the year closes
+            frame = frame.assign(period=frame["_period_end"].fillna(frame["period"]))
         # drop raw-layer metadata columns (_symbol, _provider, …) before joining
         frame = frame[[c for c in frame.columns if not str(c).startswith("_")]]
         indexed = frame.set_index("period")
