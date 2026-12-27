@@ -10,6 +10,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+import yaml
 
 SCRIPTS = Path(__file__).parents[1] / "scripts"
 IMAGE = "ghcr.io/owner/crible:latest"
@@ -117,3 +118,16 @@ def test_a_registry_in_error_is_not_a_missing_tag(clone) -> None:
     clone.command("docker", "echo 'ERROR: failed to authorize: 403 Forbidden' >&2; exit 1")
     down = clone.run("docker-tag-forward.sh", IMAGE, "HEAD")
     assert down.returncode == 1 and down.stdout == "" and "403 Forbidden" in down.stderr
+
+
+def test_a_release_is_built_from_its_tag() -> None:
+    """A branch can have the name of a tag, and the short name means both."""
+    jobs = yaml.safe_load((SCRIPTS.parent / ".github/workflows/release.yml").read_text())["jobs"]
+    refs = [
+        str(step["with"]["ref"])
+        for job in jobs.values()
+        for step in job["steps"]
+        if step.get("uses", "").startswith("actions/checkout@")
+    ]
+    tags = [ref for ref in refs if "TAG" in ref or "tag" in ref]
+    assert len(tags) == 2 and all(ref.startswith("refs/tags/${{ ") for ref in tags)
