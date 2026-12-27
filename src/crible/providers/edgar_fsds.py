@@ -139,13 +139,19 @@ def _accumulate(
     return acc
 
 
-def _build_frames(acc) -> dict[int, dict[tuple[str, str], pd.DataFrame]]:
-    result: dict[int, dict[tuple[str, str], pd.DataFrame]] = {}
+def _build_frames(acc) -> dict[int, dict[tuple[str, str], pd.DataFrame] | None]:
+    """The frames of each issuer, None for one whose figures cannot be read."""
+    result: dict[int, dict[tuple[str, str], pd.DataFrame] | None] = {}
     for cik, cells in acc.items():
         facts: dict[str, dict[str, float]] = defaultdict(dict)
         for (period, concept), (value, _) in cells.items():
             facts[period][concept] = value
-        by_period = {period: columns_of(held) for period, held in facts.items()}
+        try:
+            by_period = {period: columns_of(held) for period, held in facts.items()}
+        except Exception as exc:  # noqa: BLE001 — one filing never sinks a quarter
+            log.warning("fsds: CIK %010d cannot be read: %r", cik, exc)
+            result[cik] = None
+            continue
         frames: dict[tuple[str, str], pd.DataFrame] = {}
         for statement in ("income", "balance", "cashflow"):
             columns = [c for c, s in STATEMENT_OF.items() if s == statement]
@@ -164,7 +170,7 @@ def _build_frames(acc) -> dict[int, dict[tuple[str, str], pd.DataFrame]]:
 
 def frames_from_fsds(
     sub_text: str, num_text: str, ciks: set[int]
-) -> dict[int, dict[tuple[str, str], pd.DataFrame]]:
+) -> dict[int, dict[tuple[str, str], pd.DataFrame] | None]:
     """Parse one FSDS quarter (sub.txt + num.txt as text) into canonical frames
     per wanted CIK — the in-memory API (tests). ``iter_fsds`` streams instead."""
     wanted = _wanted_adsh(csv.DictReader(io.StringIO(sub_text), delimiter="\t"), ciks)
@@ -194,8 +200,9 @@ def _rows(archive: zipfile.ZipFile, name: str) -> Iterator[dict]:
 
 def iter_fsds(
     zip_path: Path | str, ciks: set[int]
-) -> Iterator[tuple[int, dict[tuple[str, str], pd.DataFrame]]]:
-    """Yield (cik, frames) for the wanted CIKs from a quarterly FSDS ZIP.
+) -> Iterator[tuple[int, dict[tuple[str, str], pd.DataFrame] | None]]:
+    """Yield (cik, frames) for the wanted CIKs from a quarterly FSDS ZIP, None for
+    one whose figures cannot be read.
 
     num.txt (100s of MB) is streamed row by row, never read whole into memory
     (F11) — sub.txt is small and read first to learn the wanted submissions.

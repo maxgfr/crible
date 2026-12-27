@@ -16,6 +16,7 @@ from crible.ingest.enrich._base import (
     entry_error,
     log,
     next_due,
+    parser_error,
     settle_tasks,
     update_heartbeat,
 )
@@ -253,6 +254,9 @@ def run_esef_cycle(
                     # a filing that cannot be read says nothing of a new issuer
                     stamp(lei, settled, time.time(), history)
                     continue
+                if parser_error(exc):
+                    log.warning("esef: %s (LEI %s) cannot be read: %r", symbols, lei, exc)
+                    continue
                 outcome["outage"] = f"{symbols[0]}: {exc}"
                 if len(settled) < len(symbols):  # at the head of every run until it answers
                     log.warning("esef: %s — going on", outcome["outage"])
@@ -454,6 +458,9 @@ def run_esef_sweep(
                             if not issuers.is_moved("esef", symbol):
                                 known = issuers.rows.get(("esef", symbol)) or {}
                                 stamp(symbol, lei, time.time(), max(history, known.get("history_depth") or 1))
+                        continue
+                    if parser_error(exc):
+                        log.warning("esef sweep: %s cannot be read: %r", lei, exc)
                         continue
                     outcome["outage"] = f"{lei}: {exc}"
                     log.warning("esef sweep: outage on %s: %s — resuming next run", lei, exc)

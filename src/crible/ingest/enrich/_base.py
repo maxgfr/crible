@@ -30,6 +30,7 @@ __all__ = [
     "CVM_MAX_AGE",
     "TWSE_MAX_AGE",
     "entry_error",
+    "parser_error",
 ]
 
 log = logging.getLogger("crible.ingest.enrichment")
@@ -93,6 +94,13 @@ def entry_error(exc: BaseException, refusals: tuple[int, ...] = ()) -> bool:
     if isinstance(status, int):
         return 400 <= status < 500 and status != 429 and status not in refusals
     return isinstance(exc, json.JSONDecodeError)
+
+
+def parser_error(exc: BaseException) -> bool:
+    """Figures no one had thought of when the parser was written: nothing about
+    the source, that the next issuer is asked of as if there were none, and no
+    answer about this one, that is asked again on the next run."""
+    return isinstance(exc, (TypeError, LookupError, ArithmeticError, AttributeError))
 
 
 def about_nothing(exc: BaseException) -> bool:

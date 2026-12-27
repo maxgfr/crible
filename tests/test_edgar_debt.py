@@ -98,6 +98,11 @@ def test_a_total_that_was_refused_is_not_worked_out_again() -> None:
     assert build_canonical({("balance", "annual"): sides}, "annual")["total_debt"].iloc[0] == 40
 
 
+def test_no_debt_at_all_next_to_a_loan() -> None:
+    """A total of nothing, and commercial paper of 50: no total to compare."""
+    assert _debts(DebtLongtermAndShorttermCombinedAmount=0.0, CommercialPaper=50.0) == (None, 50.0, None)
+
+
 def test_a_total_alone() -> None:
     assert _debts(LongTermDebt=13589, ShortTermBorrowings=926) == (None, 926, 14515)  # Fifth Third
     assert _debts(DebtLongtermAndShorttermCombinedAmount=500) == (None, None, 500)

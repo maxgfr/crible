@@ -320,7 +320,7 @@ def _debt(facts: dict[str, float], long_term: float | None, current: float | Non
     if whole is not None and (whole > (total or 0.0) or (not plain and whole >= largest)):
         # RH names 15 million of its loans, and files the 2,399 it owes
         total, sure = whole, True
-    elif whole is not None and not plain and whole < (1 - SAME_DEBT) * total:
+    elif whole is not None and not plain and total is not None and whole < (1 - SAME_DEBT) * total:
         sure = False  # one of the two leaves some of the debt out
     if total is not None and (not sure or largest > PART_OF_DEBT_FACTOR * total):
         return _held(LongTermDebt=long_term, CurrentDebt=current, DebtUnsettled=1.0)
@@ -501,6 +501,7 @@ def iter_bulk_companyfacts(zip_path, ciks: set[int]):
     """
     import json
     import zipfile
+    import zlib
 
     with zipfile.ZipFile(zip_path) as archive:
         for name in archive.namelist():
@@ -510,7 +511,7 @@ def iter_bulk_companyfacts(zip_path, ciks: set[int]):
             try:
                 with archive.open(name) as handle:
                     yield cik, json.load(handle)
-            except (json.JSONDecodeError, OSError) as exc:
+            except (json.JSONDecodeError, OSError, zipfile.BadZipFile, zlib.error, EOFError) as exc:
                 log.warning("edgar bulk: skipping %s: %s", name, exc)
 
 

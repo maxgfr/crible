@@ -1481,3 +1481,45 @@ def test_fr010_the_latest_year_is_one_with_figures() -> None:
     # the year before is too old for a price: the share count says more
     row = build_symbol_snapshot("X.CO", opened, price_quote=(50.0, "2027-12-25")).iloc[-1]
     assert (row["period"], row["market_cap"]) == ("2026-12-31", 500.0)
+
+
+def test_a_filing_the_parser_trips_on_does_not_end_the_sweep(tmp_path, monkeypatch) -> None:
+    from crible.ingest.service import run_esef_cycle, run_esef_sweep
+    from crible.providers import esef
+
+    read = esef.facts_to_frames
+
+    def trips(xbrl):
+        if xbrl.get("broken"):
+            raise TypeError("unsupported operand")
+        return read(xbrl)
+
+    monkeypatch.setattr(esef, "facts_to_frames", trips)
+    leis = {"GB0031348658": LEI_BARC, "NL0011540547": LEI_ABN}
+
+    class Filers:
+        def _filing(self, lei):
+            return {"attributes": {"json_url": f"/{lei}/2025-12-31/x.json", "period_end": "2025-12-31"}}
+
+        def filings_index(self, page_size=100, page_number=1):
+            return ([self._filing(lei) for lei in leis.values()], 2) if page_number == 1 else ([], 2)
+
+        def filings_for_lei(self, lei):
+            return [self._filing(lei)]
+
+        def fetch_xbrl_json(self, filing):
+            if LEI_BARC in filing["attributes"]["json_url"]:
+                return {"broken": True}
+            dimensions = {
+                "concept": "ifrs-full:Revenue",
+                "period": "2025-01-01T00:00:00/2026-01-01T00:00:00",
+            }
+            return {"facts": {"r": {"value": "100", "dimensions": dimensions}}}
+
+    for run in (run_esef_cycle, run_esef_sweep):
+        for history in (1, 2):
+            data = tmp_path / f"{run.__name__}-{history}"
+            data.mkdir()
+            _seed_sweep_universe(data, monkeypatch)
+            outcome = run(limit=10, client=Filers(), mapping=leis, history=history)
+            assert len(outcome["enriched"]) == 1 and outcome["outage"] is None, (run, history)

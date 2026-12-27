@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import time
+import zipfile
+import zlib
 
 from crible.ingest.enrich._base import (
     EDGAR_REFRESH_SECONDS,
@@ -16,6 +18,7 @@ from crible.ingest.enrich._base import (
     entry_error,
     log,
     next_due,
+    parser_error,
     settle_tasks,
     update_heartbeat,
 )
@@ -169,6 +172,9 @@ def run_edgar_cycle(
                     )
                     issuers.check("edgar", symbol, cik, skipped_at)
                     continue
+                if parser_error(exc):
+                    log.warning("edgar: %s (CIK %s) cannot be read: %r", symbol, cik, exc)
+                    continue
                 outcome["outage"] = f"{symbol}: {exc}"
                 if issuers.is_moved("edgar", symbol):  # at the head of every run until it answers
                     log.warning("edgar: %s — going on", outcome["outage"])
@@ -288,8 +294,12 @@ def run_edgar_bulk(
             if out_of_time():
                 outcome["stopped"] = "budget"
                 break
+            try:
+                frames = facts_to_frames(facts)
+            except Exception as exc:  # noqa: BLE001 — one filing never sinks the sweep
+                log.warning("edgar bulk: CIK %010d cannot be read: %r", cik, exc)
+                continue
             read.add(cik)
-            frames = facts_to_frames(facts)
             if not frames:
                 continue
             # every share class of the issuer (GOOG/GOOGL, BRK-A/BRK-B)
@@ -347,7 +357,7 @@ def run_fsds(
     from crible.ingest.mirror import fetch_if_stale
     from crible.providers.audited import merge_filings, write_audited_frames
     from crible.providers.edgar import resolve_ciks
-    from crible.providers.edgar_fsds import iter_fsds, quarter_url
+    from crible.providers.edgar_fsds import FsdsError, iter_fsds, quarter_url
 
     data = config.data_dir()
     _created: list = []  # clients made here are closed here
@@ -402,6 +412,8 @@ def run_fsds(
         # the quarters read after a newer one that did not come down: what an
         # earlier run read in that one may be in the raw layer, and is newer
         older: dict[int, dict] = {}
+        # those that the parser could not read in a quarter: the same, for them alone
+        unread: set[int] = set()
         for year, quarter in quarters:
             if stage_deadline is not None and time.monotonic() >= stage_deadline:
                 outcome["stopped"] = "budget"
@@ -422,14 +434,22 @@ def run_fsds(
                 continue
             try:
                 found = list(iter_fsds(result.path, set(by_cik)))
-            except Exception as exc:  # noqa: BLE001 — incomplete, like one that did not come down
+            except (FsdsError, zipfile.BadZipFile, zlib.error, EOFError) as exc:
+                # incomplete, like one that did not come down
                 outcome["outage"] = f"{year}q{quarter}: {exc}"
                 log.warning("fsds: %s — not a whole quarter, asked again next run", outcome["outage"])
                 result.path.unlink(missing_ok=True)
                 continue
+            except Exception as exc:  # noqa: BLE001 — not read, and the archive is not to blame
+                outcome["outage"] = f"{year}q{quarter}: {exc!r}"
+                log.warning("fsds: %s — skipping quarter", outcome["outage"])
+                continue
             count = 0
-            read = older if outcome["outage"] else accumulated
             for cik, frames in found:
+                if frames is None:
+                    unread.add(cik)
+                    continue
+                read = older if outcome["outage"] or cik in unread else accumulated
                 read[cik] = merge_filings(read[cik], frames) if cik in read else frames
                 count += 1
                 outcome["enriched"] += 1

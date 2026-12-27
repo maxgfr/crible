@@ -9,8 +9,10 @@ full-year durations (qtrs=4) / instants (qtrs=0), the F9 guard.
 
 from __future__ import annotations
 
+import io
 import zipfile
 
+import pandas as pd
 import pytest
 
 from crible.providers.edgar_fsds import frames_from_fsds, iter_fsds
@@ -564,3 +566,51 @@ def test_a_quarter_that_is_not_whole_is_one_that_did_not_come_down(tmp_path, mon
     assert outcome["outage"].startswith("2025q1") and outcome["quarters"] == ["2024q1 (1)"]
     assert found == figures
     assert not (tmp_path / "mirror/edgar-fsds/2025q1.zip").exists()
+
+
+def test_a_figure_the_parser_trips_on_is_no_broken_archive(tmp_path, monkeypatch) -> None:
+    """One issuer with figures no one had thought of: its quarter was called cut and
+    deleted, and the two thousand others of it with it."""
+    from crible.compute.snapshot import latest_raw_frames
+    from crible.ingest.enrichment import run_fsds
+    from crible.providers import edgar_fsds
+
+    monkeypatch.setenv("CRIBLE_DATA_DIR", str(tmp_path))
+    _us_universe(tmp_path, ["GOOGL", "AAPL"])
+    tickers = {"GOOGL": 1652044, "AAPL": 320193}
+    both = _fsds_zip(["20241231", "20231231"], revenue0=500.0)
+    apple = _fsds_zip(["20241231", "20231231"], cik="320193", revenue0=700.0)
+
+    def lines(body: bytes, name: str) -> str:
+        with zipfile.ZipFile(io.BytesIO(body)) as archive:
+            return archive.read(f"{name}.txt").decode()
+
+    members = {
+        name: lines(both, name)
+        + "\n"
+        + "\n".join(lines(apple, name).splitlines()[1:]).replace("-000001", "-000002")
+        for name in ("sub", "num")
+    }
+    http = _QuarterHttp({"2025q1": _members_zip(**members), "2024q1": _fsds_zip(["20231231"], revenue0=1.0)})
+    read = edgar_fsds.columns_of
+
+    def trips(facts):
+        if facts.get("Revenues") == 500.0:
+            raise TypeError("unsupported operand")
+        return read(facts)
+
+    def revenue(symbol: str) -> dict[str, float]:
+        frames = latest_raw_frames(tmp_path, symbol, provider="edgar-fsds")
+        income = frames.get(("income", "annual"), pd.DataFrame({"period": [], "TotalRevenue": []}))
+        return dict(zip(income["period"], income["TotalRevenue"], strict=True))
+
+    quarters = [(2025, 1), (2024, 1)]
+    run_fsds(quarters, ticker_map=tickers, http=http)
+    held = revenue("GOOGL")
+    assert held["2023-12-31"] == 501.0
+    monkeypatch.setattr(edgar_fsds, "columns_of", trips)
+    outcome = run_fsds(quarters, ticker_map=tickers, http=http)
+    assert (tmp_path / "mirror/edgar-fsds/2025q1.zip").exists()
+    assert outcome["outage"] is None and outcome["quarters"] == ["2025q1 (1)", "2024q1 (1)"]
+    assert revenue("AAPL")["2024-12-31"] == 700.0
+    assert revenue("GOOGL") == held  # and the older quarter does not win its year back

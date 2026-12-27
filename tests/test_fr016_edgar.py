@@ -15,6 +15,7 @@ from crible.ingest.raw import write_raw_statement
 from crible.providers.edgar import EdgarClient, facts_to_frames, resolve_ciks
 
 from tests.test_fr003_compute import income_frame
+from tests.test_fsds import _us_universe
 
 
 def _fact(start, end, val, *, form="10-K", fp="FY", filed="2024-11-01"):
@@ -1094,3 +1095,32 @@ def test_fr016_the_quarter_ends_of_an_amended_report_are_not_fiscal_years() -> N
     assert list(balance.index) == [f"{y}-12-31" for y in years]
     assert balance["2024-12-31"] == 4.0
     assert frames[("income", "annual")]["TotalRevenue"].tolist() == [1.0] * 7 + [3.0]
+
+
+def test_a_document_the_parser_trips_on_is_skipped(tmp_path, monkeypatch) -> None:
+    """One issuer with figures no one had thought of ended the sweep, and was at the
+    head of every cycle."""
+    from crible.ingest.service import run_edgar_bulk, run_edgar_cycle
+    from crible.providers import edgar
+
+    monkeypatch.setenv("CRIBLE_DATA_DIR", str(tmp_path))
+    _us_universe(tmp_path, ["A", "AAPL"])
+    read = edgar.facts_to_frames
+
+    def trips(facts):
+        if facts.get("broken"):
+            raise TypeError("unsupported operand")
+        return read(facts)
+
+    monkeypatch.setattr(edgar, "facts_to_frames", trips)
+    tickers = {"A": 1090872, "AAPL": 320193}
+    documents = {"CIK0001090872.json": {"broken": True}, "CIK0000320193.json": COMPANYFACTS}
+
+    class Client:
+        def companyfacts(self, cik):
+            return documents[f"CIK{int(cik):010d}.json"]
+
+    outcome = run_edgar_cycle(limit=5, client=Client(), ticker_map=tickers)
+    assert outcome["enriched"] == ["AAPL"] and outcome["outage"] is None
+    archive = _bulk_zip(tmp_path, documents)
+    assert run_edgar_bulk(zip_path=archive, ticker_map=tickers, download=False)["enriched"] == 1
