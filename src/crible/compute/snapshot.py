@@ -137,7 +137,6 @@ def build_symbol_snapshot(
     canonical, audited_fields = _merge_audited(frames, audited_frames, symbol)
     if canonical.empty:
         return pd.DataFrame()
-    canonical, as_filed = _shares_as_filed(canonical, frames, splits or [], audited_fields)
     price_asof: str | None = None
     if price is None:
         # _resolve_price derives the bars' features itself
@@ -151,6 +150,7 @@ def build_symbol_snapshot(
         canonical = closed
         if price is not None:
             price = price.iloc[-len(canonical) :].set_axis(canonical.index)
+    canonical, as_filed = _shares_as_filed(canonical, frames, splits or [], audited_fields)
     if price is not None and price_asof and _stale_period(canonical.index[-1], price_asof):
         # a 2015 fiscal year priced at today's close is no P/E at all
         price = pd.Series(float("nan"), index=price.index)
@@ -922,19 +922,21 @@ def _without_amounts(
     scraped: dict[tuple[str, str], pd.DataFrame], audited: dict[tuple[str, str], pd.DataFrame]
 ) -> dict[tuple[str, str], pd.DataFrame]:
     """What has no currency in ``scraped``: the price bars, and the share counts
-    of the years ``audited`` has (another one would be a year of no figure)."""
+    of the years ``audited`` has (another one would be a year of no figure), with
+    the date that tells which splits they include."""
     filed: dict[str, set[str]] = {}
     for (_, freq), frame in audited.items():
         filed.setdefault(freq, set()).update(frame["period"].astype(str) if "period" in frame else ())
     kept = {}
     for key, frame in scraped.items():
         counts = [c for c in frame.columns if c in SHARE_COUNT_COLUMNS]
+        dated = frame.columns.intersection(["_fetched_at"])
         if key[0] == "prices":
             kept[key] = frame
         elif counts and "period" in frame:
             years = filed.get(key[1], set())
             of_filing = [any(same_fiscal_year(str(p), year) for year in years) for p in frame["period"]]
-            kept[key] = frame.loc[of_filing, ["period", *counts]]
+            kept[key] = frame.loc[of_filing, ["period", *counts, *dated]]
     return kept
 
 

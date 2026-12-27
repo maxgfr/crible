@@ -8,7 +8,7 @@ import pandas as pd
 import pytest
 
 from crible.compute.canonical import build_canonical
-from crible.compute.snapshot import build_symbol_rows, build_symbol_snapshot
+from crible.compute.snapshot import _without_amounts, build_symbol_rows, build_symbol_snapshot
 from crible.ingest.raw import write_raw_statement
 from tests.test_reference_rebuild import _rates
 
@@ -229,6 +229,43 @@ def test_the_shares_of_a_crawl_in_another_currency_are_kept(tmp_path) -> None:
     assert row["shares_outstanding"] == 12.9e9
     assert row["revenue"] == pytest.approx(80e9 * 5.5)
     assert row["reporting_currency"] == "BRL"
+
+
+def _split_since(frames: dict, audited: dict, price: float) -> float:
+    """The market value after a split of two for one in February."""
+    bars = {("prices", "daily"): pd.DataFrame({"Date": ["2026-04-01"], "Close": [price]})}
+    built = build_symbol_snapshot(
+        "X", frames | bars, computed_at=1.0, audited_frames=audited, splits=[("2026-02-10", 2.0)]
+    )
+    return built["market_cap"].iloc[-1]
+
+
+def _crawled(statement: str, **columns: list[float]) -> dict:
+    """In March, once Yahoo had restated its counts."""
+    frame = _frame(**columns).assign(_fetched_at=pd.Timestamp("2026-03-10").timestamp())
+    return {(statement, "annual"): frame}
+
+
+def test_the_counts_kept_of_a_crawl_in_another_currency_keep_their_date() -> None:
+    """Counted after the split, they were split again: 200 for 100."""
+    crawl = _crawled("income", NetIncome=[3e6, 4e6], BasicAverageShares=[20e6, 20e6])
+    filed = {("income", "annual"): _frame(NetIncome=[15e6, 20e6])}
+    assert _split_since(crawl, filed, 5.0) == 100e6
+    assert _split_since(_without_amounts(crawl, filed), filed, 5.0) == 100e6
+
+
+def test_a_half_year_that_is_dropped_says_nothing_of_the_split() -> None:
+    """The balance of June under the year 2026, which no price is set against."""
+    crawl = _crawled("income", NetIncome=[3e6, 4e6], BasicAverageShares=[100e6, 100e6])
+    filed = {
+        ("income", "annual"): _frame(NetIncome=[3e6, 4e6]),
+        ("balance", "annual"): _frame(OrdinarySharesNumber=[50e6, 50e6]),
+    }
+    assert _split_since(crawl, filed, 50.0) == 5e9
+    filed[("balance", "annual")] = _frame(
+        [*YEARS, "2026"], OrdinarySharesNumber=[50e6, 50e6, None], TotalAssets=[9e6, 9e6, 9e6]
+    )
+    assert _split_since(crawl, filed, 50.0) == 5e9
 
 
 def test_two_totals_in_another_currency_are_enough(tmp_path) -> None:
