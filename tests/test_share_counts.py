@@ -15,6 +15,7 @@ from crible.compute.share_counts import (
     is_split,
     load_share_census,
     settle_share_counts,
+    sound_averages,
 )
 from tests.test_reference_rebuild import _company, _latest, _rates, _splits, rebuilt  # noqa: F401 — a fixture
 
@@ -133,6 +134,27 @@ def test_an_average_out_of_both_ends_of_its_year_is_a_misprint() -> None:
     # new shares at the end of the year: the average is the one of the profit
     rows = _history([18.2e6, 17.7e6, 48.0e6], [18.2e6, 17.9e6, 17.4e6])
     assert rows["shares_outstanding"].iloc[-1] == 17.4e6
+
+
+@pytest.mark.parametrize(
+    ("averages", "ends"),
+    [
+        # Hongchuang took over its parent's plants: restated, worth 13,031 million
+        ([924.8, 1014.1, 13030.7, 13031.5], [926.4, 1136.4, 1136.4, 1136.4]),
+        # restated for the new shares of the year after
+        ([405.9, 405.6, 808.5, 808.0], [404.8, 404.8, 404.8, 809.6]),
+        # the shares of one class, or half receipts: so in every year
+        ([770.6, 770.6, 759.8, 720.5], [1541.0, 1539.1, 1504.2, 1412.2]),
+        # JD.com, in receipts of two shares since the second year
+        ([3021.8, 1572.0, 1495.0, 1423.6], [3103.5, 3137.7, 2903.4, 2741.8]),
+        # Uxin, in receipts of 300 shares: not in thousands for one year at 774
+        ([3.9, 4.5, 72.8, 2091.9], [1186.9, 1410.8, 56381.5, 64933.1]),
+    ],
+)
+def test_an_average_found_again_in_another_year_is_no_misprint(averages, ends) -> None:
+    years = [f"{2022 + i}-12-31" for i in range(4)]
+    counts = pd.DataFrame({"shares_outstanding": averages, "shares_outstanding_end": ends}, index=years)
+    assert sound_averages(counts, [False] * 4).tolist() == averages
 
 
 def test_an_average_of_before_a_split_is_brought_to_the_shares_of_after_it() -> None:

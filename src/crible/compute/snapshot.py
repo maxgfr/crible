@@ -150,6 +150,7 @@ def build_symbol_snapshot(
     canonical, audited_fields = _merge_audited(frames, audited_frames, symbol)
     if canonical.empty:
         return pd.DataFrame()
+    canonical = _averages_from_ends(canonical, audited_fields, receipts != NOT_A_RECEIPT)
     price_asof: str | None = None
     if price is None:
         # _resolve_price derives the bars' features itself
@@ -223,7 +224,7 @@ def _merge_audited(
     fields that came from the audited layer."""
     canonical, derived = read_canonical(frames, average_from_end=False)
     if not audited_frames:
-        return _averages_from_ends(canonical, {}), {}
+        return canonical, {}
     from crible.compute.reconcile import align_periods, reconcile
     from crible.providers.edgar import MIN_PLAUSIBLE_SHARES
 
@@ -234,12 +235,12 @@ def _merge_audited(
         audited[column] = audited[column].where(audited[column] >= MIN_PLAUSIBLE_SHARES)
     if canonical.empty:
         fields = {str(p): [c for c in audited.columns if pd.notna(audited.loc[p, c])] for p in audited.index}
-        return _averages_from_ends(audited, fields), fields
+        return audited, fields
     if audited.empty:
-        return _averages_from_ends(canonical, {}), {}
+        return canonical, {}
     audited = _on_scale(align_periods(audited, canonical.index), canonical)
     if audited.empty:
-        return _averages_from_ends(canonical, {}), {}
+        return canonical, {}
     reported = (canonical.notna() & ~derived).reindex(audited.index, fill_value=False)
     worked_out = align_periods(worked_out, canonical.index).reindex(audited.index)
     # ``settle_identities`` has the last word on its own
@@ -249,17 +250,22 @@ def _merge_audited(
     # again on the union: a source with no flow of its own kept all its dates
     merged = drop_partial_periods(settle_identities(result.merged, canonical, result.audited_fields))
     fields = {p: f for p, f in result.audited_fields.items() if p in merged.index}
-    return _averages_from_ends(merged, fields), fields
+    return merged, fields
 
 
-def _averages_from_ends(canonical: pd.DataFrame, audited_fields: dict[str, list[str]]) -> pd.DataFrame:
+def _averages_from_ends(
+    canonical: pd.DataFrame, audited_fields: dict[str, list[str]], in_receipts: bool
+) -> pd.DataFrame:
     """The period-end share count where no source gives the average of the year,
     as audited as it is itself: the one of a filing stood for a scraped average
-    that was the right one."""
-    if canonical.empty:
-        return canonical
-    filed = ["shares_outstanding" in audited_fields.get(str(p), []) for p in canonical.index]
-    average, end = sound_averages(canonical, filed), canonical["shares_outstanding_end"]
+    that was the right one. The average of a company ``in_receipts`` may count
+    those, a thousandth of its shares (Lixiang Education): nothing says that it
+    is wrong before the ratio is known."""
+    average, end = (canonical[field] for field in SHARE_FIELDS)
+    if not in_receipts:
+        average = sound_averages(
+            canonical, ["shares_outstanding" in audited_fields.get(str(p), []) for p in canonical.index]
+        )
     for period in canonical.index[average.isna() & end.notna()]:
         fields = audited_fields.get(str(period), [])
         if "shares_outstanding_end" in fields:

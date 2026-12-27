@@ -219,6 +219,21 @@ def test_a_receipt_prices_the_company_in_receipts(tmp_path, rebuilt) -> None:  #
     assert _latest(again, "PUTRY")["market_cap"] == pytest.approx(100.0)
 
 
+def test_an_average_in_receipts_is_not_in_thousands() -> None:
+    """XCHG, whose receipt is hundreds of shares: Yahoo averages receipts, and the
+    2,902 million shares are in no whole ratio with them."""
+    years = ["2024-12-31", "2025-12-31"]
+    counts = {"BasicAverageShares": [2.6e6, 3.5e6], "OrdinarySharesNumber": [2.378e9, 2.902e9]}
+    income = pd.DataFrame({"period": years, "TotalRevenue": 25e6, "NetIncome": 1e6, **counts})
+    frames = {
+        ("income", "annual"): income,
+        ("prices", "daily"): pd.DataFrame({"Date": ["2026-03-02"], "Close": [4.8]}),
+    }
+    row = snap.build_symbol_snapshot("XCH", frames, currency=("USD", "USD", None), receipts=3.6e6).iloc[-1]
+    assert row["market_cap"] == pytest.approx(3.5e6 * 4.8)
+    assert row["price_to_earnings_ratio"] == pytest.approx(16.8)
+
+
 def test_a_receipt_quoted_abroad_has_the_same_ratio(tmp_path) -> None:
     """The receipt in Frankfurt, in euros, and the share itself under the
     receipt's ISIN."""

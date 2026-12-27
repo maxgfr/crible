@@ -36,7 +36,7 @@ from crible.compute.canonical import (
     SHARE_FIELDS,
     price_shares,
 )
-from crible.compute.receipts import NOT_A_RECEIPT, receipt_ratios
+from crible.compute.receipts import NOT_A_RECEIPT, receipt_ratios, whole_ratio
 
 # as far apart as two dates of one count: buybacks, an average over the year
 SAME = math.log(1.25)
@@ -50,6 +50,8 @@ COUNT_TOLERANCE = 0.035
 PRICE_TOLERANCE = 0.15
 # two counts of one source that are a whole number apart, to this much
 EXACT = 0.002
+# an average is between the two ends of its year, to this much
+OWN_COUNT = 1.01
 # counts this far apart are not those of one company at two dates, nor of its
 # shares of one class
 UNRELATED = math.log(5)
@@ -151,23 +153,44 @@ def _nearer(ratio: float, whole: float) -> bool:
 
 def sound_averages(canonical: pd.DataFrame, filed: list[bool]) -> pd.Series:
     """The average share counts without the errors that the period-end counts
-    show: those in thousands (Denso's, in every year), and those of a year that
-    opens and closes on one count, when the average is plainly out of the two and
-    not in every year. Beijing Enterprises « averaged » 5,056 million shares, its
-    net income, between two ends at 1,258. ``filed``: the years whose average is
-    in a filing, which are left alone; so are the ones of a company whose average
-    is always of something else (one class of two)."""
+    show: those in thousands (Denso's, in every year), and the misprints
+    (``_misprinted``). ``filed``: the years whose average is in a filing, which
+    are left alone."""
     average, end = (canonical[field] for field in SHARE_FIELDS)
-    in_thousands = (end / average).between(THOUSANDS / math.exp(NEAR), THOUSANDS * math.exp(NEAR))
-    if in_thousands.any():
+    if THOUSANDS / math.exp(NEAR) <= (end / average).median() <= THOUSANDS * math.exp(NEAR):
         reach = THOUSANDS**0.5
-        alike = (average / average[in_thousands].median()).between(1 / reach, reach)
+        alike = (average / average[end.notna()].median()).between(1 / reach, reach)
         average = average.mask(alike, average * THOUSANDS)
+    return average.mask(_misprinted(average, end) & ~np.array(filed))
 
+
+def _misprinted(average: pd.Series, end: pd.Series) -> pd.Series:
+    """The averages plainly out of the two ends of a year that opens and closes on
+    one count. Beijing Enterprises « averaged » 5,056 million shares, its net
+    income, between two ends at 1,258. Such a count is like no other of the
+    company, or is a year's own count twice over (Bridgestone, a split counted
+    twice). One found again in another year is of something else: the company as
+    restated after a merger (Hongchuang, eleven times its shares of before), one
+    class of two when no year has another."""
+    opening = end.ffill().shift()
+    steady = np.log(end / opening).abs() <= SAME
     apart = np.log(average / end).abs()
-    steady = np.log(end / end.ffill().shift()).abs() <= SAME
-    of_one_class = (apart <= math.log(END_SHARES_MAX_FACTOR)).any()
-    return average.mask(steady & (apart > NEAR) & ~np.array(filed) & of_one_class)
+    if not (apart <= NEAR).any():
+        return pd.Series(False, index=average.index)
+
+    def wrong(period: str) -> bool:
+        count = average[period]
+        if (np.log(end / count).abs() <= SAME).any():
+            return False
+        if not (np.log(average.drop(period) / count).abs() <= SAME).any():
+            return True
+        # half the shares is no error: the company is counted in receipts of two
+        own = count / max(whole_ratio(count / end[period]) or 1.0, 1.0)
+        low, high = sorted((opening[period], end[period]))
+        return low / OWN_COUNT <= own <= high * OWN_COUNT
+
+    out = steady & (apart > NEAR)
+    return pd.Series([bool(out[p]) and wrong(p) for p in out.index], index=out.index, dtype=bool)
 
 
 @dataclass(frozen=True)
