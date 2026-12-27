@@ -12,7 +12,7 @@ from __future__ import annotations
 from pathlib import Path
 import pandas as pd
 
-from crible.ingest.raw import write_raw_statement
+from crible.ingest.raw import write_raw_generation
 
 # a fiscal YEAR spans 320–400 days (52/53-week calendars, a shifted year-end);
 # anything shorter is an interim or a transition period
@@ -122,17 +122,12 @@ def write_audited_frames(
     writes through. ``skip_identical`` passes through to the raw layer
     (re-fetch-everything providers must not re-stamp unchanged data)."""
     stamp = f"{int(fetched_at * 1000):015d}"
-    written = 0
-    for (statement_type, freq), frame in frames.items():
-        path = write_raw_statement(
-            data_dir,
-            symbol=symbol,
-            provider=provider_id,
-            statement_type=statement_type,
-            freq=freq,
-            frame=frame,
-            fetched_at=fetched_at,
-            skip_identical=skip_identical,
-        )
-        written += path.stem.endswith(stamp)
-    return written
+    paths = write_raw_generation(
+        data_dir,
+        symbol=symbol,
+        provider=provider_id,
+        frames=frames,
+        fetched_at=fetched_at,
+        skip_identical=skip_identical,
+    )
+    return sum(path.stem.endswith(stamp) for path in paths)

@@ -160,7 +160,7 @@ def test_a_raw_write_error_reschedules_the_symbol(tmp_path, monkeypatch) -> None
     def disk_full(*args, **kwargs):
         raise OSError("No space left on device")
 
-    monkeypatch.setattr(crawler_module, "write_raw_statement", disk_full)
+    monkeypatch.setattr(crawler_module, "write_raw_generation", disk_full)
     clock = _Clock()
     queue = _queue(["A"])
     outcome = _crawler(tmp_path, queue, _Provider(), clock).run_cycle(limit=5)

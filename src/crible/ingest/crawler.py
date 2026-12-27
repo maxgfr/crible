@@ -24,7 +24,7 @@ import pandas as pd
 from crible.ingest.backoff import BackoffPolicy
 from crible.ingest.budget import TokenBucket
 from crible.ingest.queue import CrawlQueue
-from crible.ingest.raw import write_raw_statement
+from crible.ingest.raw import write_raw_generation
 from crible.ingest.watchdog import call_with_timeout
 from crible.providers.base import Provider, RateLimitedError
 
@@ -181,42 +181,22 @@ class Crawler:
         return False
 
     def _persist(self, symbol: str, result, fetched_at: float) -> None:
-        priced = result.prices is not None and len(result.prices)
-        for payload in result.statements:
-            write_raw_statement(
-                self.data_dir,
-                symbol=symbol,
-                provider=result.provider,
-                statement_type=payload.statement_type,
-                freq=payload.freq,
-                frame=payload.frame,
-                fetched_at=fetched_at,
-            )
-        if priced:
-            write_raw_statement(
-                self.data_dir,
-                symbol=symbol,
-                provider=result.provider,
-                statement_type="prices",
-                freq="daily",
-                frame=result.prices,
-                fetched_at=fetched_at,
-            )
-        if not result.statements:
+        frames = {(payload.statement_type, payload.freq): payload.frame for payload in result.statements}
+        if not frames:
             # a delisted / empty / price-only ticker: the marker carries the
             # crawl stamp through the published raw layer (the queue DB does
             # not travel) — a price file alone is not a crawl, so without it
             # ENB-PFA.TO was re-crawled every night for 0 statements
-            statement_type, freq = EMPTY_MARKER
-            write_raw_statement(
-                self.data_dir,
-                symbol=symbol,
-                provider=result.provider,
-                statement_type=statement_type,
-                freq=freq,
-                frame=pd.DataFrame({"period": pd.Series(dtype="string")}),
-                fetched_at=fetched_at,
-            )
+            frames[EMPTY_MARKER] = pd.DataFrame({"period": pd.Series(dtype="string")})
+        if result.prices is not None and len(result.prices):
+            frames[("prices", "daily")] = result.prices
+        write_raw_generation(
+            self.data_dir,
+            symbol=symbol,
+            provider=result.provider,
+            frames=frames,
+            fetched_at=fetched_at,
+        )
 
     def run_cycle(self, limit: int = 50) -> CrawlOutcome:
         outcome = CrawlOutcome()

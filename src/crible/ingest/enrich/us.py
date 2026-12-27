@@ -127,7 +127,7 @@ def run_edgar_cycle(limit: int = 5, client=None, ticker_map: dict[str, int] | No
 
             client = EdgarClient(cache_dir=data)
             _created.append(client)
-        from crible.ingest.raw import write_raw_statement
+        from crible.providers.audited import write_audited_frames
 
         # ONE document per issuer: share classes of one CIK (GOOG / GOOGL)
         # get the same frames — it used to refetch per listing
@@ -138,17 +138,14 @@ def run_edgar_cycle(limit: int = 5, client=None, ticker_map: dict[str, int] | No
                     frames_by_cik[int(cik)] = facts_to_frames(client.companyfacts(int(cik)))
                 frames = frames_by_cik[int(cik)]
                 fetched_at = time.time()
-                for (statement_type, freq), frame in frames.items():
-                    write_raw_statement(
-                        data,
-                        symbol=symbol,
-                        provider="edgar",
-                        statement_type=statement_type,
-                        freq=freq,
-                        frame=frame,
-                        fetched_at=fetched_at,
-                        skip_identical=True,
-                    )
+                write_audited_frames(
+                    data,
+                    symbol=symbol,
+                    provider_id="edgar",
+                    frames=frames,
+                    fetched_at=fetched_at,
+                    skip_identical=True,
+                )
                 con.execute(
                     "UPDATE edgar_tasks SET last_fetched_at = ? WHERE symbol = ?",
                     [fetched_at, symbol],
@@ -198,7 +195,7 @@ def run_edgar_bulk(
     archive is an outage — recorded, resumed next run."""
     from pathlib import Path
 
-    from crible.ingest.raw import write_raw_statement
+    from crible.providers.audited import write_audited_frames
     from crible.providers.edgar import facts_to_frames, iter_bulk_companyfacts, resolve_ciks
 
     data = config.data_dir()
@@ -278,20 +275,17 @@ def run_edgar_bulk(
                 # stamped as it is written: a compute may start while this loop runs, and
                 # what carries an older stamp than its start is never rebuilt
                 fetched_at = time.time()
-                for (statement_type, freq), frame in frames.items():
-                    # skip_identical: the nightly bulk re-reads EVERY issuer — an
-                    # unchanged one must not get a fresh stamp (it would mark all
-                    # ~5k edgar symbols dirty and degrade compute to a full rebuild)
-                    write_raw_statement(
-                        data,
-                        symbol=symbol,
-                        provider="edgar",
-                        statement_type=statement_type,
-                        freq=freq,
-                        frame=frame,
-                        fetched_at=fetched_at,
-                        skip_identical=True,
-                    )
+                # skip_identical: the nightly bulk re-reads EVERY issuer — an
+                # unchanged one must not get a fresh stamp (it would mark all
+                # ~5k edgar symbols dirty and degrade compute to a full rebuild)
+                write_audited_frames(
+                    data,
+                    symbol=symbol,
+                    provider_id="edgar",
+                    frames=frames,
+                    fetched_at=fetched_at,
+                    skip_identical=True,
+                )
                 con.execute(
                     "INSERT INTO edgar_tasks (symbol, cik, last_fetched_at) VALUES (?, ?, ?)"
                     " ON CONFLICT (symbol) DO UPDATE SET cik = excluded.cik,"

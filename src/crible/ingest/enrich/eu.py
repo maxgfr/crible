@@ -114,25 +114,22 @@ def _write_history_frames(data, symbol: str, frames: dict, fetched_at: float, hi
     ("backfilled to N or exhausted", never regressing) and participates in
     the identity check so a deeper request re-stamps once and filers with
     fewer filings than N never re-queue forever."""
-    from crible.ingest.raw import write_raw_statement
+    from crible.ingest.raw import write_raw_generation
     from crible.providers.esef import merge_filing_frames
 
     existing, existing_depth = _existing_esef_frames(data, symbol)
     depth = max(history, existing_depth)
     merged = merge_filing_frames([frames, existing]) if existing else frames
-    for (statement_type, freq), frame in merged.items():
-        write_raw_statement(
-            data,
-            symbol=symbol,
-            provider="esef",
-            statement_type=statement_type,
-            freq=freq,
-            frame=frame.assign(_history_depth=depth),
-            fetched_at=fetched_at,
-            skip_identical=True,
-            # a newly recorded reporting currency re-stamps an unchanged filing once
-            compare_meta=("_history_depth", "_currency"),
-        )
+    write_raw_generation(
+        data,
+        symbol=symbol,
+        provider="esef",
+        frames={key: frame.assign(_history_depth=depth) for key, frame in merged.items()},
+        fetched_at=fetched_at,
+        skip_identical=True,
+        # a newly recorded reporting currency re-stamps an unchanged filing once
+        compare_meta=("_history_depth", "_currency"),
+    )
     return depth
 
 

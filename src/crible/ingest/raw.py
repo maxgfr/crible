@@ -2,7 +2,8 @@
 
 Every fetch is written as its own file (write-temp-then-rename, atomic on
 POSIX), never overwritten: the raw layer is the durable source of truth any
-snapshot can be recomputed from.
+snapshot can be recomputed from. The files of one fetch are one generation:
+readers see all of them or none (``write_raw_generation``).
 """
 
 from __future__ import annotations
@@ -19,13 +20,24 @@ from crible.dataset import RAW_NAME
 # statement types that carry fundamentals (prices-* are bars, meta-* markers)
 STATEMENT_TYPES = ("income", "balance", "cashflow")
 
+# ``.open-<stamp>`` stands next to the files of that stamp while they are being
+# put in place, and stays when the process is killed between two of them
+OPEN_PREFIX = ".open-"
+
+
+def _is_open(name: str, stamps: set[str]) -> bool:
+    return bool(stamps) and name.removesuffix(".parquet").rsplit("-", 1)[1] in stamps
+
 
 def iter_raw_files(directory: Path) -> list[Path]:
     """Committed raw parquet files in a symbol dir, chronological (zero-padded
     ms stamps sort lexically). The ``.tmp-*`` partials a crashed write leaves
-    behind (F11) and the files of the user's next to them are not: they would
-    crash the snapshot reader, pass for the newest statement, or be pruned."""
-    return sorted(f for f in directory.glob("*.parquet") if re.fullmatch(RAW_NAME, f.name))
+    behind (F11), the files of a generation that is not complete and those of
+    the user's next to them are not: they would crash the snapshot reader, pass
+    for the newest statement, or be pruned."""
+    entries = list(directory.glob("*"))
+    stamps = {f.name.removeprefix(OPEN_PREFIX) for f in entries if f.name.startswith(OPEN_PREFIX)}
+    return sorted(f for f in entries if re.fullmatch(RAW_NAME, f.name) and not _is_open(f.name, stamps))
 
 
 def prune_raw(data_dir: Path | str) -> int:
@@ -46,6 +58,11 @@ def prune_raw(data_dir: Path | str) -> int:
                 newest[key].unlink()
                 deleted += 1
             newest[key] = file
+        for marker in directory.glob(f"{OPEN_PREFIX}*"):  # a write that was killed
+            for file in directory.glob(f"*-{marker.name.removeprefix(OPEN_PREFIX)}.parquet"):
+                file.unlink()
+                deleted += 1
+            marker.unlink()
     return deleted
 
 
@@ -67,7 +84,34 @@ def write_raw_statement(
     skip_identical: bool = False,
     compare_meta: tuple[str, ...] = (),
 ) -> Path:
-    """Persist one fetched statement frame as a new immutable raw file.
+    """Persist one fetched statement frame as a new immutable raw file: a
+    ``write_raw_generation`` of one."""
+    return write_raw_generation(
+        data_dir,
+        symbol=symbol,
+        provider=provider,
+        frames={(statement_type, freq): frame},
+        fetched_at=fetched_at,
+        skip_identical=skip_identical,
+        compare_meta=compare_meta,
+    )[0]
+
+
+def write_raw_generation(
+    data_dir: Path | str,
+    *,
+    symbol: str,
+    provider: str,
+    frames: dict[tuple[str, str], pd.DataFrame],
+    fetched_at: float,
+    skip_identical: bool = False,
+    compare_meta: tuple[str, ...] = (),
+) -> list[Path]:
+    """Persist the frames of ONE fetch, keyed (statement_type, freq), as new
+    immutable raw files; returns the file that holds each. All of them take
+    the place of the previous ones, or none does when a write fails or the
+    process is killed: a new income statement over the previous balance sheet
+    is no company, and its stamp put the retry off for a quarter.
 
     ``skip_identical`` is for the re-fetch-everything providers (EDGAR bulk,
     FSDS, ESEF): when the newest committed version already holds byte-equal
@@ -82,32 +126,50 @@ def write_raw_statement(
     ``_history_depth``): a change in such a column re-stamps once even when
     the data is unchanged.
     """
+
+    def strip(df: pd.DataFrame) -> pd.DataFrame:
+        dropped = [c for c in df.columns if c.startswith("_") and c not in compare_meta]
+        return df.drop(columns=dropped)
+
     safe_symbol = symbol.replace("/", "_")
     directory = Path(data_dir) / "raw" / f"provider={provider}" / f"symbol={safe_symbol}"
     directory.mkdir(parents=True, exist_ok=True)
-    if skip_identical:
-        existing = newest_raw_file(directory, statement_type, freq)
-        if existing is not None:
-
-            def strip(df: pd.DataFrame) -> pd.DataFrame:
-                dropped = [c for c in df.columns if c.startswith("_") and c not in compare_meta]
-                return df.drop(columns=dropped)
-
-            old = strip(pd.read_parquet(existing))
-            if old.reset_index(drop=True).equals(strip(frame).reset_index(drop=True)):
-                return existing
     stamp = f"{int(fetched_at * 1000):015d}"
-    final = directory / f"{statement_type}-{freq}-{stamp}.parquet"
-    tmp = directory / f".tmp-{statement_type}-{freq}-{stamp}.parquet"
-    out = frame.copy()
-    out["_symbol"] = symbol
-    out["_provider"] = provider
-    out["_statement_type"] = statement_type
-    out["_freq"] = freq
-    out["_fetched_at"] = fetched_at
-    out.to_parquet(tmp, index=False)
-    tmp.rename(final)
-    return final
+    paths: list[Path] = []
+    staged: list[tuple[Path, Path]] = []
+    marker = directory / f"{OPEN_PREFIX}{stamp}"
+    try:
+        for (statement_type, freq), frame in frames.items():
+            existing = newest_raw_file(directory, statement_type, freq) if skip_identical else None
+            if existing is not None:
+                old = strip(pd.read_parquet(existing))
+                if old.reset_index(drop=True).equals(strip(frame).reset_index(drop=True)):
+                    paths.append(existing)
+                    continue
+            final = directory / f"{statement_type}-{freq}-{stamp}.parquet"
+            tmp = directory / f".tmp-{final.name}"
+            staged.append((tmp, final))
+            out = frame.copy()
+            out["_symbol"] = symbol
+            out["_provider"] = provider
+            out["_statement_type"] = statement_type
+            out["_freq"] = freq
+            out["_fetched_at"] = fetched_at
+            out.to_parquet(tmp, index=False)
+            paths.append(final)
+        if len(staged) > 1:
+            marker.touch()
+        for tmp, final in staged:
+            tmp.rename(final)
+    except BaseException:
+        for tmp, final in staged:
+            tmp.unlink(missing_ok=True)
+            if marker.exists():  # else not one of them was put in place
+                final.unlink(missing_ok=True)
+        marker.unlink(missing_ok=True)
+        raise
+    marker.unlink(missing_ok=True)
+    return paths
 
 
 @dataclass
@@ -127,7 +189,8 @@ class RawInventory:
     _providers: dict[str, list[str]] | None = field(default=None, init=False, repr=False)
 
     @classmethod
-    def scan(cls, data_dir: Path | str) -> RawInventory:
+    def scan(cls, data_dir: Path | str, only: str | None = None) -> RawInventory:
+        """The whole layer, or the files of the ``only`` provider."""
         inventory = cls()
         root = Path(data_dir) / "raw"
         if not root.is_dir():
@@ -137,6 +200,8 @@ class RawInventory:
                 if not provider_entry.is_dir() or not provider_entry.name.startswith("provider="):
                     continue
                 provider = provider_entry.name.split("=", 1)[1]
+                if only is not None and provider != only:
+                    continue
                 with os.scandir(provider_entry.path) as symbols:
                     for symbol_entry in symbols:
                         if symbol_entry.is_dir() and symbol_entry.name.startswith("symbol="):
@@ -146,15 +211,16 @@ class RawInventory:
     def _scan_symbol(self, provider: str, symbol_entry: os.DirEntry) -> None:
         newest: dict[tuple[str, str], tuple[float, Path]] = {}
         with os.scandir(symbol_entry.path) as files:
-            for file in files:
-                name = file.name
-                if not re.fullmatch(RAW_NAME, name):
-                    continue  # the partial of a crashed write, a file of the user's
-                statement_type, freq, stamp = name.removesuffix(".parquet").split("-")
-                seconds = int(stamp) / 1000.0
-                key = (statement_type, freq)
-                if key not in newest or seconds >= newest[key][0]:
-                    newest[key] = (seconds, Path(file.path))
+            entries = [(file.name, file.path) for file in files]
+        stamps = {name.removeprefix(OPEN_PREFIX) for name, _ in entries if name.startswith(OPEN_PREFIX)}
+        for name, path in entries:
+            if not re.fullmatch(RAW_NAME, name) or _is_open(name, stamps):
+                continue  # the partial of a crashed write, a file of the user's
+            statement_type, freq, stamp = name.removesuffix(".parquet").split("-")
+            seconds = int(stamp) / 1000.0
+            key = (statement_type, freq)
+            if key not in newest or seconds >= newest[key][0]:
+                newest[key] = (seconds, Path(path))
         if newest:
             self.entries[(provider, symbol_entry.name.split("=", 1)[1])] = newest
             self._providers = None
