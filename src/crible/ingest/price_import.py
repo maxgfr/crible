@@ -198,6 +198,21 @@ def universe_symbols(data_dir: Path | str) -> set[str]:
     return set(pd.read_parquet(path, columns=["symbol"])["symbol"])
 
 
+def forget_quotes(data_dir: Path | str, symbols: set[str]) -> None:
+    """Drop the imported price of tickers that changed hands: it is of a share
+    of the former company. Without one they are a price gap, asked for first."""
+    path = prices_latest_path(data_dir)
+    if not path.exists():
+        return
+    current = pd.read_parquet(path)
+    kept = current[~current["symbol"].isin(symbols)]
+    if len(kept) == len(current):
+        return
+    tmp = path.with_suffix(".parquet.tmp")
+    kept.to_parquet(tmp, index=False)
+    tmp.rename(path)
+
+
 def _merge_and_publish(data_dir: Path | str, fresh: pd.DataFrame, misquoted: set[str] | None = None) -> None:
     """Column-aware merge per symbol, atomic temp-then-rename.
 

@@ -298,6 +298,21 @@ def test_a_reassignment_takes_away_the_figures_of_every_source(tmp_path, monkeyp
     con.close()
 
 
+def test_a_reassigned_ticker_loses_the_price_imported_for_the_former_company(tmp_path, monkeypatch) -> None:
+    """The new company was priced at the last close of the former one."""
+    from crible.ingest.price_import import load_prices_latest, prices_latest_path
+    from crible.ingest.prices import price_gap_symbols
+
+    _reassigned(tmp_path, monkeypatch)
+    quotes = pd.DataFrame({"symbol": ["ABC", "XYZ"], "close": [3.0, 4.0], "price_asof": ["2026-12-01"] * 2})
+    quotes.to_parquet(prices_latest_path(tmp_path), index=False)
+    run_edgar_cycle(limit=5, client=_Sec(ConnectionError("down")), ticker_map={"ABC": 2})
+    assert set(load_prices_latest(tmp_path)["symbol"]) == {"ABC", "XYZ"}  # not before the answer
+    run_edgar_cycle(limit=5, client=_Sec(), ticker_map={"ABC": 2})
+    assert set(load_prices_latest(tmp_path)["symbol"]) == {"XYZ"}
+    assert price_gap_symbols(tmp_path) == ["ABC"]
+
+
 def test_nothing_goes_before_the_source_has_answered(tmp_path, monkeypatch) -> None:
     _reassigned(tmp_path, monkeypatch)
     kept = _sources(tmp_path)

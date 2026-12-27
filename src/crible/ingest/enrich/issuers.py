@@ -12,7 +12,8 @@ they were read until then: nothing is fetched or written again for it.
 
 A ticker that changes hands keeps the files of its former issuer until its
 source has answered for the next one (``check``). Then all of them go, those of
-the other providers too: they are figures of the same former company.
+the other providers too: they are figures of the same former company, and so is
+the price that was imported for it.
 """
 
 from __future__ import annotations
@@ -23,6 +24,7 @@ from pathlib import Path
 
 import pandas as pd
 
+from crible.ingest.price_import import forget_quotes
 from crible.ingest.raw import RawInventory, iter_raw_files
 
 log = logging.getLogger("crible.ingest.enrichment")
@@ -59,6 +61,7 @@ class IssuerLog:
         # provider → why its changed listings were left out, for the outcome
         self.left_out: dict[str, str] = {}
         self._crawl_again: list[str] = []
+        self._retired: set[str] = set()
         try:
             table = pd.read_parquet(self.data_dir / ISSUERS_NAME, columns=_COLUMNS)
         except FileNotFoundError:
@@ -166,11 +169,15 @@ class IssuerLog:
                     file.unlink()
             if other != provider:
                 self.rows.pop((other, symbol), None)
+        self._retired.add(symbol)
         self.moved[provider].discard(symbol)
         if not any("provider=yfinance" in file.parts for file in scraped):
             self._crawl_again.append(symbol)
 
     def save(self) -> None:
+        if self._retired:
+            forget_quotes(self.data_dir, self._retired)
+            self._retired.clear()
         if self._crawl_again:
             self._forget_crawls()
         if not self.rows and not (self.data_dir / ISSUERS_NAME).exists():
