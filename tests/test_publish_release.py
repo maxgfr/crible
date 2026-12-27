@@ -157,6 +157,7 @@ else:
 RAW = "raw/provider=edgar/symbol=AAPL/income-annual-001766000000000.parquet"
 SITE_JSON = ["presets.json", "providers.json", "status.json"]
 # the site's name of a table → where the dataset has it
+REFERENCES = ("mirror/fx/rates.json", "mirror/defeatbeta/company_tickers.json")
 TABLES = {"universe.parquet": "universe.parquet", "snapshot.parquet": "snapshot/snapshot.parquet"}
 
 
@@ -226,8 +227,9 @@ class Release:
         for name in ("universe.parquet", "snapshot.parquet", NEW_SHARD, *SITE_JSON):
             (site / name).write_text(_table(f"{generation} {name}"))
         (site / "manifest.json").write_bytes(_manifest(generation, symbols))
-        (data / RAW).parent.mkdir(parents=True, exist_ok=True)
-        (data / RAW).write_text(_table(f"{generation} {RAW}"))
+        for name in (RAW, *REFERENCES):
+            (data / name).parent.mkdir(parents=True, exist_ok=True)
+            (data / name).write_text(_table(f"{generation} {name}"))
         for name, source in TABLES.items():
             shutil.copy(site / name, data / source)
         (site / "inventory.json").unlink(missing_ok=True)
@@ -570,6 +572,79 @@ def test_a_dataset_that_shrinks_is_refused(release) -> None:
     assert release.run(CRIBLE_ALLOW_SHRINK="1").returncode == 0
 
 
+EUR = ("cap_eur", "revenue_eur")
+
+
+@pytest.mark.parametrize(
+    ("live", "new", "refusal"),
+    [
+        ({"universe_rows": 1000}, {"universe_rows": 800}, None),
+        # the manifest of a release from before the counts has the names alone
+        (
+            {"browser": {"columns": ["revenue", *EUR]}},
+            {"eur_filled": {"cap_eur": 90}},
+            "revenue_eur (0 rows)",
+        ),
+        ({"browser": {"columns": ["revenue", *EUR]}}, {}, "cap_eur (0 rows), revenue_eur (0 rows)"),
+        ({"browser": {"columns": ["revenue", *EUR]}}, {"eur_filled": dict.fromkeys(EUR, 10)}, None),
+        (
+            {"eur_filled": dict.fromkeys(EUR, 90)},
+            {"eur_filled": {"cap_eur": 90, "revenue_eur": 44}},
+            "revenue_eur (44",
+        ),
+        ({"eur_filled": dict.fromkeys(EUR, 90)}, {"eur_filled": dict.fromkeys(EUR, 45)}, None),
+        ({"eur_filled": {"revenue_eur": 0}}, {}, None),  # nothing online to lose
+        ({"stores": ["issuers.parquet", "raw"]}, {"stores": ["raw"]}, "would lose issuers.parquet, which"),
+        ({"stores": ["events", "raw"]}, {}, "would lose events, which"),
+        ({"stores": ["raw", "snapshot", "universe.parquet"]}, {}, None),
+    ],
+)
+def test_a_dataset_that_lost_a_part_is_refused(release, live, new, refusal) -> None:
+    """The companies were all there: a run without the exchange rates, or on
+    code that did not know a store, published over the one that had them."""
+    _two_manifests(release, live, new)
+    done = release.run()
+    if refusal is None:
+        assert done.returncode == 0, done.stderr
+        return
+    assert done.returncode == 1 and refusal in done.stderr
+    assert release.state["calls"] == 0 and release.generations() == OLD
+    # to accept fewer companies is not to accept this
+    assert release.run(CRIBLE_ALLOW_SHRINK="1").returncode == 1
+    assert release.run(CRIBLE_ALLOW_LOSS="1").returncode == 0
+
+
+def test_a_universe_that_shrinks_is_refused(release) -> None:
+    _two_manifests(release, {"universe_rows": 1000}, {"universe_rows": 799})
+    done = release.run(CRIBLE_ALLOW_LOSS="1")
+    assert done.returncode == 1 and "universe_rows would shrink 1000 -> 799" in done.stderr
+    assert release.run(CRIBLE_ALLOW_SHRINK="1").returncode == 0
+
+
+@pytest.mark.parametrize("reference", REFERENCES)
+def test_a_dataset_without_a_reference_is_refused(release, reference) -> None:
+    """The live release had neither the mirror nor a list of its stores: a
+    first night without the currencies of the statements went through, with
+    every amount in euros filled, and wrong."""
+    (release.repo / "data" / reference).unlink()
+    done = release.run(CRIBLE_ALLOW_SHRINK="1")
+    assert done.returncode == 1 and f"no {reference} in data" in done.stderr
+    assert release.state["calls"] == 0 and release.generations() == OLD
+    assert release.run(CRIBLE_ALLOW_LOSS="1").returncode == 0
+
+
+def _two_manifests(release: Release, live: dict, new: dict) -> None:
+    """The release and the dataset, each with these fields in its manifest."""
+    (online,) = [a for a in release.state["assets"] if a["name"] == "manifest.json"]
+    body = json.dumps(json.loads(_manifest("old")) | live).encode()
+    (release.home / str(online["id"])).write_bytes(body)
+    online["size"] = len(body)
+    release.save()
+    site = release.repo / "site-data"
+    (site / "manifest.json").write_text(json.dumps(json.loads(_manifest("new")) | new))
+    write_inventory(site)
+
+
 def test_an_empty_export_is_refused(release) -> None:
     (release.repo / "site-data/manifest.json").unlink()
     assert release.run().returncode == 1
@@ -696,16 +771,44 @@ def test_a_dataset_without_a_statement_is_not_published(release) -> None:
 # ------------------------------------------------------------ the workflows
 
 
-@pytest.mark.parametrize("workflow", ["crawl-marathon.yml", "import-prices.yml", "refresh-data.yml"])
-def test_a_job_ends_an_interrupted_publish_before_it_restores(workflow) -> None:
-    """Killed between two renames, a publish leaves crible-data.tar.gz under
-    another name: every job would stop at its restore step, for ever."""
+PUBLISHERS = ["crawl-marathon.yml", "import-prices.yml", "refresh-data.yml"]
+
+
+def _publishing_steps(workflow: str) -> list[dict]:
     jobs = yaml.safe_load((ROOT / ".github/workflows" / workflow).read_text())["jobs"]
     (steps,) = [
-        [step.get("run", "") for step in job["steps"]]
+        job["steps"]
         for job in jobs.values()
         if any("publish-data-release.sh" in step.get("run", "") for step in job["steps"])
     ]
+    return steps
+
+
+@pytest.mark.parametrize("workflow", PUBLISHERS)
+def test_a_job_that_publishes_works_on_the_head_of_main(workflow) -> None:
+    """It can wait for hours behind another publisher. On the commit of its
+    event it restored a dataset newer than itself, and published it without
+    the stores it did not know."""
+    steps = _publishing_steps(workflow)
+    assert steps[0]["uses"].startswith("actions/checkout@") and steps[0]["with"]["ref"] == "main"
+    (export,) = [step["run"] for step in steps if "export-site" in step.get("run", "")]
+    assert export.startswith('GITHUB_SHA="$(git rev-parse HEAD)" ')
+
+
+@pytest.mark.parametrize("workflow", PUBLISHERS)
+def test_a_job_that_publishes_has_the_exchange_rates(workflow) -> None:
+    runs = [step["run"] for step in _publishing_steps(workflow) if "crible" in step.get("run", "")]
+    computes = [run for run in runs if "crible refresh" in run or "crible compute" in run]
+    assert computes and not any("--no-fetch-fx" in run for run in runs)
+    if not any("crible refresh" in run for run in computes):  # the refresh asks for them itself
+        assert runs.index("uv run crible ingest --fetch-fx") < runs.index(computes[0])
+
+
+@pytest.mark.parametrize("workflow", PUBLISHERS)
+def test_a_job_ends_an_interrupted_publish_before_it_restores(workflow) -> None:
+    """Killed between two renames, a publish leaves crible-data.tar.gz under
+    another name: every job would stop at its restore step, for ever."""
+    steps = [step.get("run", "") for step in _publishing_steps(workflow)]
     recover = steps.index("python3 scripts/release-assets.py recover")
     restore = next(i for i, run in enumerate(steps) if "download-data-asset.sh" in run)
     assert recover < restore

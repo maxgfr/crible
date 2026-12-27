@@ -10,10 +10,12 @@ from crible.ingest.enrich._base import (
     FSDS_MAX_AGE,
     IssuerLog,
     _connect,
+    about_nothing,
     config,
     EDGAR_BULK_MAX_AGE,
     entry_error,
     log,
+    next_due,
     settle_tasks,
     update_heartbeat,
 )
@@ -35,13 +37,24 @@ def symbols_by_cik(resolved: dict[str, int]) -> dict[int, list[str]]:
     return by_cik
 
 
+def _those_of(by_cik: dict[int, list[str]], resolved: dict) -> dict[int, list[str]]:
+    """The CIKs that still have a listing: the others would use up a limit."""
+    left = {cik: [s for s in symbols if s in resolved] for cik, symbols in by_cik.items()}
+    return {cik: symbols for cik, symbols in left.items() if symbols}
+
+
 def _by_period(frame):
     """Stable row order, so an unchanged merge is byte-identical to the raw
     file it would replace (skip_identical)."""
     return frame.sort_values("period", kind="stable").reset_index(drop=True)
 
 
-def run_edgar_cycle(limit: int = 5, client=None, ticker_map: dict[str, int] | None = None) -> dict:
+def run_edgar_cycle(
+    limit: int = 5,
+    client=None,
+    ticker_map: dict[str, int] | None = None,
+    run_started: float | None = None,
+) -> dict:
     """FR-016 — the EDGAR enrichment cycle: US companies whose ticker resolves
     in the SEC directory (company_tickers.json) get audited figures pulled
     from companyfacts into provider='edgar' raw statements. Outages are
@@ -58,7 +71,7 @@ def run_edgar_cycle(limit: int = 5, client=None, ticker_map: dict[str, int] | No
         return outcome
 
     con = _connect()
-    issuers = IssuerLog(data)
+    issuers = IssuerLog(data, run_started)
     try:
         con.execute(EDGAR_SCHEMA)
         companies = [
@@ -88,14 +101,18 @@ def run_edgar_cycle(limit: int = 5, client=None, ticker_map: dict[str, int] | No
         update_heartbeat(edgar_unmatched=len(unmatched), edgar_resolved=len(resolved))
         # fresh operational DB (every CI run): the cycle advances instead of
         # re-fetching, and a reassigned ticker follows its new CIK
-        settle_tasks(con, issuers, provider="edgar", table="edgar_tasks", key_column="cik", keys=resolved)
+        resolved = settle_tasks(
+            con, issuers, provider="edgar", table="edgar_tasks", key_column="cik", keys=resolved
+        )
+        outcome["left_out"] = issuers.left_out.get("edgar")
         due = con.execute(
             "SELECT symbol, cik FROM edgar_tasks WHERE last_fetched_at IS NULL"
             " OR last_fetched_at < ? ORDER BY last_fetched_at NULLS FIRST",
             [time.time() - EDGAR_REFRESH_SECONDS],
         ).fetchall()
         # a listing that left the directory has no issuer to ask about
-        due = [task for task in due if task[0] in resolved][:limit]
+        due = [task for task in due if task[0] in resolved]
+        due = next_due(due, lambda task: issuers.is_moved("edgar", task[0]), limit)
         if not due:
             return outcome
 
@@ -121,7 +138,7 @@ def run_edgar_cycle(limit: int = 5, client=None, ticker_map: dict[str, int] | No
                     provider_id="edgar",
                     frames=frames,
                     fetched_at=fetched_at,
-                    skip_identical=True,
+                    skip_identical=not issuers.is_moved("edgar", symbol),
                 )
                 con.execute(
                     "UPDATE edgar_tasks SET last_fetched_at = ? WHERE symbol = ?",
@@ -144,6 +161,8 @@ def run_edgar_cycle(limit: int = 5, client=None, ticker_map: dict[str, int] | No
                     # this CIK's own problem (no companyfacts, a broken body):
                     # stamp it and move on to the next one
                     log.warning("edgar: skipping %s (CIK %s): %s", symbol, cik, exc)
+                    if issuers.is_moved("edgar", symbol) and not about_nothing(exc):
+                        continue  # no answer about its new issuer: asked again next run
                     skipped_at = time.time()
                     con.execute(
                         "UPDATE edgar_tasks SET last_fetched_at = ? WHERE symbol = ?", [skipped_at, symbol]
@@ -151,6 +170,9 @@ def run_edgar_cycle(limit: int = 5, client=None, ticker_map: dict[str, int] | No
                     issuers.check("edgar", symbol, cik, skipped_at)
                     continue
                 outcome["outage"] = f"{symbol}: {exc}"
+                if issuers.is_moved("edgar", symbol):  # at the head of every run until it answers
+                    log.warning("edgar: %s — going on", outcome["outage"])
+                    continue
                 log.warning("edgar: outage on %s: %s — resuming next cycle", symbol, exc)
                 break
         return outcome
@@ -168,6 +190,7 @@ def run_edgar_bulk(
     download: bool = True,
     limit: int | None = None,
     time_budget_seconds: float | None = None,
+    run_started: float | None = None,
 ) -> dict:
     """FR-016 / ADR-0005 scale-up — the bulk variant: ONE companyfacts.zip
     gives the audited layer for EVERY resolved US listing (~10k issuers),
@@ -177,7 +200,7 @@ def run_edgar_bulk(
     from pathlib import Path
 
     from crible.providers.audited import write_audited_frames
-    from crible.providers.edgar import facts_to_frames, iter_bulk_companyfacts, resolve_ciks
+    from crible.providers.edgar import bulk_ciks, facts_to_frames, iter_bulk_companyfacts, resolve_ciks
 
     data = config.data_dir()
     _created: list = []  # clients made here are closed here
@@ -191,7 +214,7 @@ def run_edgar_bulk(
         return stage_deadline is not None and time.monotonic() >= stage_deadline
 
     con = _connect()
-    issuers = IssuerLog(data)
+    issuers = IssuerLog(data, run_started)
     try:
         con.execute(EDGAR_SCHEMA)
         companies = [
@@ -244,12 +267,28 @@ def run_edgar_bulk(
                 # would stamp every issuer as fetched today
                 return outcome
 
-        settle_tasks(con, issuers, provider="edgar", table="edgar_tasks", key_column="cik", keys=resolved)
         by_cik = symbols_by_cik(resolved)
+        resolved = settle_tasks(
+            con, issuers, provider="edgar", table="edgar_tasks", key_column="cik", keys=resolved
+        )
+        outcome["left_out"] = issuers.left_out.get("edgar")
+        by_cik = _those_of(by_cik, resolved)
+
+        def stamp(symbol: str, cik: int, at: float) -> None:
+            con.execute(
+                "INSERT INTO edgar_tasks (symbol, cik, last_fetched_at) VALUES (?, ?, ?)"
+                " ON CONFLICT (symbol) DO UPDATE SET cik = excluded.cik,"
+                " last_fetched_at = excluded.last_fetched_at",
+                [symbol, int(cik), at],
+            )
+            issuers.check("edgar", symbol, cik, at)
+
+        read: set[int] = set()
         for cik, facts in iter_bulk_companyfacts(archive, set(by_cik)):
             if out_of_time():
                 outcome["stopped"] = "budget"
                 break
+            read.add(cik)
             frames = facts_to_frames(facts)
             if not frames:
                 continue
@@ -267,18 +306,21 @@ def run_edgar_bulk(
                     provider_id="edgar",
                     frames=frames,
                     fetched_at=fetched_at,
-                    skip_identical=True,
+                    skip_identical=not issuers.is_moved("edgar", symbol),
                 )
-                con.execute(
-                    "INSERT INTO edgar_tasks (symbol, cik, last_fetched_at) VALUES (?, ?, ?)"
-                    " ON CONFLICT (symbol) DO UPDATE SET cik = excluded.cik,"
-                    " last_fetched_at = excluded.last_fetched_at",
-                    [symbol, int(cik), fetched_at],
-                )
-                issuers.check("edgar", symbol, cik, fetched_at)
+                stamp(symbol, cik, fetched_at)
                 outcome["enriched"] += 1
             if limit is not None and outcome["enriched"] >= limit:
                 break
+        else:
+            # the whole archive was read: a new issuer that is not in it, or
+            # has no figure in it, has none. A document that could not be read
+            # says nothing
+            moved = sorted(issuers.moved.get("edgar", ()))
+            unread = bulk_ciks(archive) - read if moved else set()
+            for symbol in moved:
+                if int(resolved[symbol]) not in unread:
+                    stamp(symbol, resolved[symbol], time.time())
         log.info("edgar bulk: enriched %d US issuers from %s", outcome["enriched"], archive)
         return outcome
     finally:
@@ -295,6 +337,7 @@ def run_fsds(
     http=None,
     limit: int | None = None,
     time_budget_seconds: float | None = None,
+    run_started: float | None = None,
 ) -> dict:
     """SEC FSDS depth cycle: for each (year, quarter), mirror the archive and
     write provider='edgar-fsds' raw for resolved US issuers. companyfacts
@@ -320,7 +363,7 @@ def run_fsds(
     stage_deadline = None if time_budget_seconds is None else time.monotonic() + time_budget_seconds
 
     con = _connect()
-    issuers = IssuerLog(data)
+    issuers = IssuerLog(data, run_started)
     try:
         companies = [
             {"symbol": s}
@@ -345,8 +388,10 @@ def run_fsds(
                 return outcome
         resolved, unmatched = resolve_ciks(companies, ticker_map)
         outcome["unmatched"] = len(unmatched)
-        issuers.settle("edgar-fsds", resolved)
         by_cik = symbols_by_cik(resolved)
+        resolved = issuers.settle("edgar-fsds", resolved)
+        outcome["left_out"] = issuers.left_out.get("edgar-fsds")
+        by_cik = _those_of(by_cik, resolved)
         headers = {"User-Agent": config.sec_user_agent()}
         # one archive holds ~2 fiscal years per filer: accumulate every
         # quarter's frames per CIK (the first quarter given wins the figures it
@@ -375,9 +420,16 @@ def run_fsds(
                 outcome["outage"] = f"{year}q{quarter}: {exc}"
                 log.warning("fsds: %s — skipping quarter", outcome["outage"])
                 continue
+            try:
+                found = list(iter_fsds(result.path, set(by_cik)))
+            except Exception as exc:  # noqa: BLE001 — incomplete, like one that did not come down
+                outcome["outage"] = f"{year}q{quarter}: {exc}"
+                log.warning("fsds: %s — not a whole quarter, asked again next run", outcome["outage"])
+                result.path.unlink(missing_ok=True)
+                continue
             count = 0
             read = older if outcome["outage"] else accumulated
-            for cik, frames in iter_fsds(result.path, set(by_cik)):
+            for cik, frames in found:
                 read[cik] = merge_filings(read[cik], frames) if cik in read else frames
                 count += 1
                 outcome["enriched"] += 1
@@ -390,9 +442,10 @@ def run_fsds(
             for symbol in by_cik[cik]:
                 # this run's quarters win the figures they have; the raw layer keeps
                 # the history earlier runs reached (deep pre-8-year backfill)
+                former = issuers.is_moved("edgar-fsds", symbol)
                 merged = merge_filings(
                     accumulated.get(cik, {}),
-                    latest_raw_frames(data, symbol, provider="edgar-fsds"),
+                    {} if former else latest_raw_frames(data, symbol, provider="edgar-fsds"),
                     older.get(cik, {}),
                 )
                 fetched_at = time.time()  # per listing: see run_edgar_bulk
@@ -402,7 +455,7 @@ def run_fsds(
                     provider_id="edgar-fsds",
                     frames={key: _by_period(frame) for key, frame in merged.items()},
                     fetched_at=fetched_at,
-                    skip_identical=True,
+                    skip_identical=not former,
                 )
                 issuers.check("edgar-fsds", symbol, cik, fetched_at)
         log.info("fsds: enriched %d issuer-quarters across %s", outcome["enriched"], outcome["quarters"])

@@ -114,13 +114,15 @@ def write_audited_frames(
     frames: dict[tuple[str, str], pd.DataFrame],
     fetched_at: float,
     skip_identical: bool = False,
+    complete: bool = False,
 ) -> int:
     """Persist an audited provider's canonical frames as provider-tagged raw
     (the audited layer reconcile prefers over scraped). Returns the count of
     frames actually WRITTEN — an identical frame ``skip_identical`` left in
     place does not count — the one place every audited cycle funnels its
     writes through. ``skip_identical`` passes through to the raw layer
-    (re-fetch-everything providers must not re-stamp unchanged data)."""
+    (re-fetch-everything providers must not re-stamp unchanged data), and so
+    does ``complete`` (a statement not in ``frames`` is withdrawn)."""
     stamp = f"{int(fetched_at * 1000):015d}"
     paths = write_raw_generation(
         data_dir,
@@ -129,5 +131,6 @@ def write_audited_frames(
         frames=frames,
         fetched_at=fetched_at,
         skip_identical=skip_identical,
+        complete=complete,
     )
     return sum(path.stem.endswith(stamp) for path in paths)

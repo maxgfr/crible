@@ -44,6 +44,7 @@ class PriceRefreshOutcome:
     answered: int = 0
     failed: int = 0
     rate_limited: bool = False
+    unaffordable: int = 0  # not asked: no request left in the hour
     error: str | None = None
 
     @property
@@ -68,6 +69,7 @@ class PriceRefresher:
         for symbol in symbols:
             if not self.budget.try_acquire():
                 outcome.skipped.append(symbol)
+                outcome.unaffordable += 1
                 continue
             try:
                 bars = call_with_timeout(

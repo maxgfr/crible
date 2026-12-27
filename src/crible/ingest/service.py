@@ -287,7 +287,8 @@ def _top10k_stats(con: duckdb.DuckDBPyConnection, data_dir, inventory=None) -> d
     """``coverage_top10k`` — group-level coverage of the top-10k slice (a
     COMPANY counts as covered when any of its listings is served), read where
     a visitor reads it: the latest snapshot row of each listing, whatever its
-    source. Before the first snapshot, the raw layer (statement_served_symbols)
+    source: a price in the raw layer or in a dump that no row shows is not one
+    he sees. Before the first snapshot, the raw layer (statement_served_symbols)
     and the price distillate answer. Empty dict while the slice doesn't exist
     yet."""
     from datetime import date, timedelta
@@ -321,18 +322,17 @@ def _top10k_stats(con: duckdb.DuckDBPyConnection, data_dir, inventory=None) -> d
     inventory = inventory if inventory is not None else RawInventory.scan(data_dir)
     fundamentals = statement_served_symbols(data_dir, inventory=inventory)
     audited = statement_served_symbols(data_dir, exclude=("yfinance", "defeatbeta"), inventory=inventory)
-    raw_priced = inventory.priced_symbols()
-    dumped: set[str] = set()
+    priced = inventory.priced_symbols()
     fresh: set[str] = set()
     cutoff = (date.today() - timedelta(days=7)).isoformat()
+    rows = _latest_rows(data_dir)
     latest = Path(data_dir) / "prices-latest.parquet"
-    if latest.exists():
+    if rows is None and latest.exists():
         quotes = pd.read_parquet(latest, columns=["symbol", "close", "price_asof"])
         quotes = quotes[quotes["close"].notna()]
-        dumped = set(quotes["symbol"])
+        priced |= set(quotes["symbol"])
         fresh = set(quotes.loc[quotes["price_asof"].astype(str) >= cutoff, "symbol"])
 
-    rows = _latest_rows(data_dir)
     if rows is not None:
         # a raw file is no figure yet: a quarterly balance sheet alone gives
         # the company no row, or an empty one
@@ -340,10 +340,10 @@ def _top10k_stats(con: duckdb.DuckDBPyConnection, data_dir, inventory=None) -> d
         if figures:
             fundamentals = set(rows.index[rows[figures].notna().any(axis=1)])
             audited &= fundamentals
-        if "price_asof" in rows.columns:  # the crawled bars are in no distillate
-            asof = rows["price_asof"].dropna().astype(str)
-            dumped |= set(asof.index)
-            fresh |= set(asof.index[asof >= cutoff])
+        asof = (
+            rows["price_asof"].dropna().astype(str) if "price_asof" in rows.columns else pd.Series(dtype=str)
+        )
+        priced, fresh = set(asof.index), set(asof.index[asof >= cutoff])
 
     crawled = 0
     if "crawl_tasks" in tables:
@@ -361,7 +361,7 @@ def _top10k_stats(con: duckdb.DuckDBPyConnection, data_dir, inventory=None) -> d
         "listings": int(len(members)),
         "fundamentals_covered": covered_groups(fundamentals),
         "audited_covered": covered_groups(audited),
-        "priced": covered_groups(raw_priced | dumped),
+        "priced": covered_groups(priced),
         "price_fresh_7d": covered_groups(fresh),
         "crawled_listings": int(crawled),
         "unranked_mega_large": int(members.loc[members["cap_rank_global"].isna(), "company_group"].nunique()),
@@ -505,22 +505,30 @@ def sync_universe(
 ) -> dict:
     """THE universe sync every entry point shares (bootstrap, nightly refresh,
     the loop's weekly refresh): FinanceDatabase upsert (falling back to the
-    last-good universe.parquet when the source is down) → cap census (BEFORE
+    last-good universe.parquet when the source is down, or came with a
+    fraction of it) → cap census (BEFORE
     the queue seeds: it writes crawl_priority, and BEFORE the export
     overwrites the carryover source) → queue seed → universe.parquet export,
     so every reader (snapshot metadata, search, imports, the cap carryover)
     sees the refreshed universe, not the first boot's."""
-    from crible.universe import export_universe_parquet, fetch_financedatabase, restore_universe_from_parquet
+    from crible.universe import (
+        export_universe_parquet,
+        fetch_financedatabase,
+        held_listings,
+        restore_universe_from_parquet,
+    )
     from crible.universe_caps import apply_cap_census
 
     out: dict = {"universe_restored": False}
     try:
-        out["report"] = refresh_universe(con, fetch=fetch or fetch_financedatabase)
+        out["report"] = refresh_universe(
+            con, fetch=fetch or fetch_financedatabase, held=held_listings(con, data)
+        )
         out["universe_loaded"] = out["report"].loaded
-    except UniverseSourceError:
+    except UniverseSourceError as exc:
         if not parquet_fallback or not (data / "universe.parquet").exists():
             raise
-        log.warning("universe source down — restoring last-good universe.parquet")
+        log.warning("universe source down (%s) — restoring last-good universe.parquet", exc)
         out["universe_loaded"] = restore_universe_from_parquet(con, data / "universe.parquet")
         out["universe_restored"] = True
     census = apply_cap_census(con, data)
@@ -577,40 +585,62 @@ def _stage(result: dict, key: str, fn, *args, **kwargs):
     return result[key]
 
 
-def _heal_gleif(data) -> str:
+def _served(data, source: str, name: str, told):
+    """``told``, or why the source did not answer: the copy of an earlier day
+    serves then, and the source is no less down for it."""
+    from crible.ingest.mirror import last_failure
+
+    failed = last_failure(data, source, name)
+    return {"last_good": failed} if failed else told
+
+
+def _heal_gleif(data):
     """Self-heal the audited-EU layer: pull the GLEIF ISIN→LEI file into the
     mirror unless the operator supplied their own; fetch_if_stale only
     re-downloads a stale (weekly) copy, so GLEIF stays fresh (F9)."""
     from crible.providers.gleif import fetch_gleif
 
     if (data / "isin-lei.csv").exists() or (data / "isin-lei.zip").exists():
-        return "operator file"
-    return str(fetch_gleif(data))
+        return {"skipped": "operator file"}  # GLEIF was not asked
+    return _served(data, "gleif", "isin-lei.zip", str(fetch_gleif(data)))
 
 
-def _heal_fx(data) -> int:
+def _heal_fx(data):
     """Mirror the ECB daily rates so the snapshot gets *_eur companions."""
     from crible.providers.fx import fetch_rates
 
-    return len(fetch_rates(data) or {})
+    return _served(data, "fx", "rates.json", len(fetch_rates(data) or {}))
 
 
-def _heal_statement_currencies(data) -> str:
+# the directory of 2026-12-27 has a currency for each of its 10,327 filers
+MIN_CURRENCIES = 8_000
+
+
+def _heal_statement_currencies(data):
     """Mirror the SEC directory with each filer's financial currency (daily):
-    the snapshot prices ADRs in the currency of their statements."""
-    from crible.compute.snapshot import STATEMENT_CURRENCIES_FILE, STATEMENT_CURRENCIES_URL
+    the snapshot prices ADRs in the currency of their statements. One without
+    the currencies, or with a fraction of them, is no such directory."""
+    from crible.compute.snapshot import (
+        STATEMENT_CURRENCIES_FILE,
+        STATEMENT_CURRENCIES_URL,
+        statement_currencies,
+    )
     from crible.ingest.mirror import fetch_if_stale
     from crible.providers.edgar import is_ticker_directory
 
+    def has_currencies(directory) -> bool:
+        return is_ticker_directory(directory) and len(statement_currencies(directory)) >= MIN_CURRENCIES
+
     source, name = STATEMENT_CURRENCIES_FILE
-    return fetch_if_stale(
+    mirrored = fetch_if_stale(
         data,
         source,
         name,
         STATEMENT_CURRENCIES_URL,
         max_age_seconds=20 * 3600,
-        expects=is_ticker_directory,
-    ).source
+        expects=has_currencies,
+    )
+    return _served(data, source, name, mirrored.source)
 
 
 def _self_heal_reference_data(data, *, gleif: bool = True, fx: bool = True) -> dict:
@@ -652,7 +682,14 @@ def _stage_outcomes(result: dict) -> dict[str, str]:
             continue
         stage = result[key] if isinstance(result[key], dict) else {}
         # the price refresh counts what it skipped: only a reason is one
-        word = next((w for w in ("outage", "skipped", "stopped") if isinstance(stage.get(w), str)), None)
+        word = next(
+            (
+                w
+                for w in ("outage", "last_good", "left_out", "skipped", "stopped")
+                if isinstance(stage.get(w), str)
+            ),
+            None,
+        )
         told = f"{word}: {stage[word][:200]}" if word else "ok"
         count = _enriched(stage)
         outcomes[key] = f"{told} ({count} enriched)" if count else told
@@ -693,9 +730,9 @@ def _provider_statuses(result: dict, crawl_provider: str | None = None, crawl: s
         if key not in result:
             continue
         stage = result[key] if isinstance(result[key], dict) else {}
-        if stage.get("outage"):
+        if stage.get("outage") or stage.get("last_good"):
             statuses[provider] = "outage"
-        elif _enriched(stage) == 0 and (stage.get("skipped") or stage.get("stopped") or provider in known):
+        elif stage.get("skipped") or (_enriched(stage) == 0 and (stage.get("stopped") or provider in known)):
             continue
         else:
             statuses.setdefault(provider, "healthy")
@@ -815,12 +852,15 @@ def run_price_refresh(budget: TokenBucket, provider=None, topup_limit: int = 500
     sampled = set(sample)
     gaps = [s for s in price_gap_symbols(config.data_dir(), limit=topup_limit) if s not in sampled]
     outcome = refresher.refresh(sample + gaps)
+    stopped = f"budget, {outcome.unaffordable} not asked" if outcome.unaffordable else None
+    if outcome.rate_limited:
+        stopped = "rate-limited"
     return {
         "refreshed": len(outcome.refreshed),
         "skipped": len(outcome.skipped),
         "aborted": outcome.aborted,
         "answered": outcome.answered,
-        "stopped": "rate-limited" if outcome.rate_limited else None,
+        "stopped": stopped,
         "outage": outcome.outage,
         "topup_candidates": len(gaps),
     }
@@ -851,9 +891,11 @@ class EmptyRebuildError(RuntimeError):
     """The compute found nothing to publish where a snapshot is published."""
 
 
-def run_compute(should_stop: Callable[[], bool] | None = None) -> int:
+def run_compute(should_stop: Callable[[], bool] | None = None, *, publishing: bool = False) -> int:
     """Rows published, 0 when there was nothing to do. A rebuild without a row
-    next to a snapshot raises: who exports it would send out an old one."""
+    next to a snapshot raises: who exports it would send out an old one. So
+    does, for a run that is ``publishing``, a compute that did not take place
+    (another one at work, or a stop); the loop has its next turn."""
     data = config.data_dir()
     if not (data / "universe.parquet").exists() and config.database_path().exists():
         # self-heal installs bootstrapped before universe export existed
@@ -871,15 +913,17 @@ def run_compute(should_stop: Callable[[], bool] | None = None) -> int:
             con.close()
     try:
         snapshot = publish_incremental(data, should_stop=should_stop)
-    except ComputeStopped:
+    except (ComputeStopped, ComputeBusy) as exc:
+        if publishing:
+            raise
+        if isinstance(exc, ComputeBusy):
+            # the ingest loop and a manual `crible compute` on one data directory:
+            # the other one publishes, this one must not write over it
+            log.warning("compute: %s — skipped", exc)
+            return 0
         # a 38 min rebuild outlives the container's stop grace period: the
         # previous snapshot and base stay, the next start redoes the work
         log.info("compute: stopped before publishing")
-        return 0
-    except ComputeBusy as exc:
-        # the ingest loop and a manual `crible compute` on one data directory:
-        # the other one publishes, this one must not write over it
-        log.warning("compute: %s — skipped", exc)
         return 0
     if snapshot is None:
         log.info("compute: no raw changes since last build — snapshot unchanged")
@@ -938,7 +982,7 @@ def run_refresh(
     from crible.ingest.budget import load_bucket, save_bucket
     from crible.ingest.raw import RawInventory, prune_raw
 
-    started = time.monotonic()
+    started, run_started = time.monotonic(), time.time()
     hard_deadline = started + max_seconds if max_seconds else None
     deadline = started + deadline_seconds
     if hard_deadline is not None:
@@ -986,13 +1030,21 @@ def run_refresh(
         limit=esef_limit,
         time_budget_seconds=stage_budget(),
         history=esef_history,
+        run_started=run_started,
         **esef_kwargs,
     )
     if edgar_bulk:
         # the bulk sweep marks every issuer fetched, so the per-CIK cycle
         # below finds nothing due — no double work
-        _stage(result, "edgar_bulk", run_edgar_bulk, client=edgar_client, time_budget_seconds=stage_budget())
-    _stage(result, "edgar", run_edgar_cycle, limit=edgar_limit, client=edgar_client)
+        _stage(
+            result,
+            "edgar_bulk",
+            run_edgar_bulk,
+            client=edgar_client,
+            time_budget_seconds=stage_budget(),
+            run_started=run_started,
+        )
+    _stage(result, "edgar", run_edgar_cycle, limit=edgar_limit, client=edgar_client, run_started=run_started)
     if fsds_quarters > 0:
         from crible.providers.edgar_fsds import recent_quarters
 
@@ -1003,13 +1055,23 @@ def run_refresh(
             recent_quarters(fsds_quarters),
             client=edgar_client,
             time_budget_seconds=stage_budget(),
+            run_started=run_started,
         )
     if companies_house_url:
         # UK non-listed backfill — needs the operator CSV (self-skips without)
-        _stage(result, "companies_house", run_companies_house, url=companies_house_url)
+        _stage(
+            result, "companies_house", run_companies_house, url=companies_house_url, run_started=run_started
+        )
     if cvm_limit > 0:
         # audited Brazil — keyless yearly ZIPs, fully-free (ODbL)
-        _stage(result, "cvm", run_cvm, limit=cvm_limit, time_budget_seconds=stage_budget())
+        _stage(
+            result,
+            "cvm",
+            run_cvm,
+            limit=cvm_limit,
+            time_budget_seconds=stage_budget(),
+            run_started=run_started,
+        )
     if twse_limit > 0:
         # audited Taiwan — keyless snapshot JSONs, forward accumulation
         _stage(result, "twse", run_twse, limit=twse_limit, time_budget_seconds=stage_budget())
@@ -1023,10 +1085,10 @@ def run_refresh(
 
     result["pruned"] = prune_raw(data)
     try:
-        result["snapshot_rows"] = run_compute()
-    except EmptyRebuildError as exc:
+        result["snapshot_rows"] = run_compute(publishing=True)
+    except (EmptyRebuildError, ComputeBusy, ComputeStopped) as exc:
         log.error("compute: %s", exc)
-        result.update(snapshot_rows=0, compute_error=str(exc))
+        result.update(snapshot_rows=0, compute_error=str(exc) or "stopped before publishing")
     result["took_seconds"] = round(time.monotonic() - started, 1)
     _publish_heartbeat(
         data,
@@ -1041,6 +1103,7 @@ def run_refresh(
             for k in (
                 "fetched",
                 "failed",
+                "crawl_stopped",
                 "pruned",
                 "snapshot_rows",
                 "compute_error",

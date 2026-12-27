@@ -10,6 +10,7 @@ import time
 
 import duckdb
 import pandas as pd
+import pytest
 
 from crible.ingest.raw import RawInventory, write_raw_statement
 from crible.ingest.service import run_edgar_bulk, run_edgar_cycle, run_esef_cycle, run_esef_sweep
@@ -229,3 +230,486 @@ def test_the_log_travels_with_the_raw_layer(tmp_path) -> None:
 
     (tmp_path / ISSUERS_NAME).write_bytes(b"not a table")
     assert IssuerLog(tmp_path).rows == {}  # as an archive from before the log
+
+
+# ---------------------------------------- the files of the former issuer, until then
+
+
+def _raw(data, provider: str, symbol: str = "ABC", revenue: float = 5.0, at: float = 0.0) -> None:
+    write_raw_statement(
+        data,
+        symbol=symbol,
+        provider=provider,
+        statement_type="income",
+        freq="annual",
+        frame=pd.DataFrame({"period": ["2024"], "TotalRevenue": [revenue]}),
+        fetched_at=at or time.time() - DAY,
+    )
+
+
+def _sources(data, symbol: str = "ABC") -> list[str]:
+    return sorted(p for p, s in RawInventory.scan(data).entries if s == symbol)
+
+
+class _Refusal(RuntimeError):
+    def __init__(self, status: int) -> None:
+        super().__init__(f"HTTP {status}")
+        self.response = type("R", (), {"status_code": status})()
+
+
+class _Sec:
+    def __init__(self, error: Exception | None = None) -> None:
+        self.error, self.asked = error, []
+
+    def companyfacts(self, cik):
+        self.asked.append(cik)
+        if self.error:
+            raise self.error
+        return _edgar(cik, 1000.0 * cik)
+
+
+def _reassigned(tmp_path, monkeypatch) -> None:
+    """ABC was CIK 1, with files of every provider, on the last night."""
+    _us_night(tmp_path, monkeypatch)
+    run_edgar_cycle(limit=5, client=_Sec(), ticker_map={"ABC": 1})
+    for provider in ("yfinance", "defeatbeta", "edgar-fsds"):
+        _raw(tmp_path, provider)
+
+
+def test_a_reassignment_takes_away_the_figures_of_every_source(tmp_path, monkeypatch) -> None:
+    """Only the files of the SEC went: the 2024 revenue Yahoo had for the
+    former company stood next to the 2025 one of the new."""
+    from crible.compute.snapshot import build_snapshot
+    from crible.ingest.queue import CrawlQueue
+    from crible.ingest.service import restore_queue_from_raw
+
+    _reassigned(tmp_path, monkeypatch)
+    con = duckdb.connect(str(tmp_path / "crible.duckdb"))  # the ingest loop keeps its database
+    CrawlQueue(con).mark_done("ABC", time.time())
+    con.close()
+
+    assert run_edgar_cycle(limit=5, client=_Sec(), ticker_map={"ABC": 2})["enriched"] == ["ABC"]
+    assert _sources(tmp_path) == ["edgar"]
+    rows = build_snapshot(tmp_path, symbols=["ABC"])
+    assert rows["revenue"].tolist() == [2000.0]
+    con = duckdb.connect(str(tmp_path / "crible.duckdb"))
+    restore_queue_from_raw(con, tmp_path)
+    assert CrawlQueue(con).next_batch(time.time(), 5) == ["ABC"]  # Yahoo is asked again
+    con.close()
+
+
+def test_nothing_goes_before_the_source_has_answered(tmp_path, monkeypatch) -> None:
+    _reassigned(tmp_path, monkeypatch)
+    kept = _sources(tmp_path)
+    for error in (ConnectionError("no route to host"), _Refusal(503), ValueError("no usable body")):
+        for fresh in (True, False):
+            if fresh:
+                _us_night(tmp_path, monkeypatch)
+            sec = _Sec(error)
+            run_edgar_cycle(limit=5, client=sec, ticker_map={"ABC": 2})
+            assert sec.asked == [2] and _sources(tmp_path) == kept, (error, fresh)
+    # the bulk, out of time before its first company
+    _us_night(tmp_path, monkeypatch)
+    archive = _bulk_zip(tmp_path, {"CIK0000000002.json": _edgar(2, 7.0)})
+    ticks = iter([0.0, 0.0, *[99.0] * 50])
+    monkeypatch.setattr("crible.ingest.enrich.us.time.monotonic", lambda: next(ticks))
+    outcome = run_edgar_bulk(zip_path=archive, ticker_map={"ABC": 2}, download=False, time_budget_seconds=10)
+    assert outcome["stopped"] == "budget" and _sources(tmp_path) == kept
+
+    # and the night it answers, on whatever database
+    run_edgar_cycle(limit=5, client=_Sec(), ticker_map={"ABC": 2})
+    assert _sources(tmp_path) == ["edgar"]
+
+
+def test_an_issuer_that_has_filed_nothing_is_an_answer(tmp_path, monkeypatch) -> None:
+    def cycle(data):
+        run_edgar_cycle(limit=5, client=_Sec(_Refusal(404)), ticker_map={"ABC": 2})
+
+    def bulk(data):
+        run_edgar_bulk(zip_path=_bulk_zip(data, {}), ticker_map={"ABC": 2}, download=False)
+
+    for night in (cycle, bulk):
+        data = tmp_path / night.__name__
+        data.mkdir()
+        _reassigned(data, monkeypatch)
+        night(data)
+        assert _sources(data) == [], night.__name__
+
+
+def test_a_document_of_the_bulk_that_cannot_be_read_is_no_answer(tmp_path, monkeypatch) -> None:
+    import zipfile
+
+    _reassigned(tmp_path, monkeypatch)
+    kept = _sources(tmp_path)
+    archive = tmp_path / "broken.zip"
+    with zipfile.ZipFile(archive, "w") as bundle:
+        bundle.writestr("CIK0000000002.json", '{"facts": ')
+    run_edgar_bulk(zip_path=archive, ticker_map={"ABC": 2}, download=False)
+    assert _sources(tmp_path) == kept
+
+
+def test_the_filings_of_a_former_issuer_stay_while_the_index_is_down(tmp_path, monkeypatch) -> None:
+    class Down(_Filers):
+        def filings_index(self, page_size: int = 100, page_number: int = 1):
+            raise TimeoutError("handshake")
+
+        def filings_for_lei(self, lei):
+            raise TimeoutError("handshake")
+
+    class Beyond(_Filers):
+        """The new issuer is on no page the sweep reaches."""
+
+        def filings_index(self, page_size: int = 100, page_number: int = 1):
+            return [], 0
+
+    class Nothing(Beyond):
+        def filings_for_lei(self, lei):
+            return []
+
+    _seed_sweep_universe(tmp_path, monkeypatch)
+    run_esef_sweep(limit=10, client=_Filers(), mapping={ISIN: FORMER}, history=2)
+    _raw(tmp_path, "yfinance", "ABN.AS")
+    for budget in (None, 0.0):
+        _fresh_database(tmp_path, monkeypatch)
+        client = Down() if budget is None else _Filers()
+        run_esef_sweep(limit=10, client=client, mapping={ISIN: NEXT}, history=2, time_budget_seconds=budget)
+        assert _esef_revenue(tmp_path) == {"2024": 100.0}
+        assert _sources(tmp_path, "ABN.AS") == ["esef", "yfinance"]
+
+    _fresh_database(tmp_path, monkeypatch)
+    run_esef_sweep(limit=10, client=Beyond(), mapping={ISIN: NEXT}, history=2)
+    assert _esef_revenue(tmp_path) == {"2025": 10.0}
+    assert _sources(tmp_path, "ABN.AS") == ["esef"]
+
+    _fresh_database(tmp_path, monkeypatch)
+    run_esef_sweep(limit=10, client=Nothing(), mapping={ISIN: FORMER}, history=2)
+    assert _sources(tmp_path, "ABN.AS") == []
+
+
+def test_a_mapping_that_moves_everybody_is_not_believed(tmp_path, monkeypatch) -> None:
+    """The listings that moved are left out until the owner accepts them; the
+    whole source waited for them, every night, new companies included."""
+    from crible.ingest.enrich.issuers import ACCEPT, MAX_MOVED_FLOOR
+    from crible.ingest.service import _stage_outcomes
+
+    symbols = [f"S{n:03d}" for n in range(200)]
+
+    def night(moved: int) -> tuple[dict, _Sec]:
+        (tmp_path / "crible.duckdb").unlink(missing_ok=True)
+        _us_universe(tmp_path, [*symbols, "NEWCO"])
+        sec = _Sec()
+        mapping = {s: n + (1000 if n <= moved else 0) for n, s in enumerate(symbols, 1)}
+        mapping |= {"NEWCO": 5000} if moved else {}
+        return run_edgar_cycle(limit=500, client=sec, ticker_map=mapping), sec
+
+    monkeypatch.setenv("CRIBLE_DATA_DIR", str(tmp_path))
+    night(0)
+    log = pd.read_parquet(tmp_path / "issuers.parquet")
+    files = {f: f.stat().st_mtime for f in tmp_path.glob("raw/*/*/*")}
+
+    outcome, sec = night(MAX_MOVED_FLOOR + 1)
+    assert "21 of 200 listings changed issuer at once" in outcome["left_out"]
+    assert _stage_outcomes({"edgar": outcome})["edgar"].startswith("left_out: 21 of 200")
+    assert outcome["outage"] is None and outcome["enriched"] == ["NEWCO"] and sec.asked == [5000]
+    after = pd.read_parquet(tmp_path / "issuers.parquet")
+    assert after[after["symbol"] != "NEWCO"].reset_index(drop=True).equals(log)
+    assert {f: t for f, t in files.items() if f.stat().st_mtime != t} == {}
+
+    assert night(MAX_MOVED_FLOOR + 1)[1].asked == []  # as long as nobody has accepted them
+    monkeypatch.setenv(ACCEPT, "1")
+    outcome, sec = night(MAX_MOVED_FLOOR + 1)
+    assert outcome["left_out"] is None and len(sec.asked) == MAX_MOVED_FLOOR + 1
+
+    monkeypatch.delenv(ACCEPT)
+    outcome, sec = night(1)  # twenty go back to their first issuer
+    assert outcome["left_out"] is None and len(sec.asked) == MAX_MOVED_FLOOR
+
+
+def test_the_two_sources_of_the_sec_know_one_company(tmp_path, monkeypatch) -> None:
+    """FSDS had the ticker as CIK 1 and EDGAR had never had it: EDGAR took
+    CIK 2 for a first sight, FSDS had no report of it to put in the place of
+    the old one, and the snapshot had a year of each company."""
+    from crible.compute.snapshot import build_snapshot
+    from crible.ingest.service import run_fsds
+
+    def fsds(cik: int, body: bytes) -> None:
+        run_fsds([(2024, 1)], ticker_map={"ABC": cik}, http=_QuarterHttp({"2024q1": body}))
+
+    _us_night(tmp_path, monkeypatch)
+    fsds(1, _fsds_zip(["20241231"], cik="1", revenue0=500.0))
+    _us_night(tmp_path, monkeypatch)
+    run_edgar_cycle(limit=5, client=_Sec(), ticker_map={"ABC": 2})
+    fsds(2, _fsds_zip(["20241231"], cik="1", revenue0=500.0))
+    assert _sources(tmp_path) == ["edgar"]
+    assert build_snapshot(tmp_path, symbols=["ABC"])["revenue"].tolist() == [2000.0]
+
+
+def test_what_this_run_crawled_is_of_the_new_company(tmp_path, monkeypatch) -> None:
+    """The crawl comes before the audited sources: a listing whose new company
+    has filed nothing yet had its fresh Yahoo figures deleted, and vanished."""
+    from crible.ingest.queue import CrawlQueue
+
+    for error in (None, _Refusal(404)):
+        data = tmp_path / str(error)
+        data.mkdir()
+        _reassigned(data, monkeypatch)
+        started = time.time() - 900
+        _raw(data, "yfinance", revenue=70.0, at=started + 300)
+        con = duckdb.connect(str(data / "crible.duckdb"))
+        CrawlQueue(con).mark_done("ABC", time.time() - 600)
+        con.close()
+        run_edgar_cycle(limit=5, client=_Sec(error), ticker_map={"ABC": 2}, run_started=started)
+        assert _sources(data) == (["yfinance"] if error else ["edgar", "yfinance"])
+        (kept,) = data.glob("raw/provider=yfinance/symbol=ABC/*.parquet")
+        assert pd.read_parquet(kept)["TotalRevenue"].tolist() == [70.0]
+        con = duckdb.connect(str(data / "crible.duckdb"))
+        assert CrawlQueue(con).next_batch(time.time(), 5) == []  # not to be crawled again
+        con.close()
+
+
+def test_what_an_earlier_job_crawled_is_of_the_former_company(tmp_path, monkeypatch) -> None:
+    """The marathon of the afternoon crawled the ticker, the night gave it to
+    another company: four hours old passed for « of this run »."""
+    from crible.compute.snapshot import build_snapshot
+    from crible.ingest.queue import CrawlQueue
+
+    for started in (time.time() - 60, None):  # None: the loop, whose crawl has no beginning
+        data = tmp_path / str(started)
+        data.mkdir()
+        _reassigned(data, monkeypatch)
+        _raw(data, "yfinance", revenue=500.0, at=time.time() - 4 * 3600)
+        con = duckdb.connect(str(data / "crible.duckdb"))
+        CrawlQueue(con).mark_done("ABC", time.time() - 4 * 3600)
+        con.close()
+        run_edgar_cycle(limit=5, client=_Sec(), ticker_map={"ABC": 2}, run_started=started)
+        assert _sources(data) == ["edgar"]
+        assert build_snapshot(data, symbols=["ABC"])["revenue"].tolist() == [2000.0]
+        con = duckdb.connect(str(data / "crible.duckdb"))
+        assert CrawlQueue(con).next_batch(time.time(), 5) == ["ABC"]
+        con.close()
+
+
+def test_a_night_that_leaves_a_listing_out_does_not_mix_two_companies(tmp_path, monkeypatch) -> None:
+    """Its SEC files stayed those of the former company, and the crawl of the
+    same night put the Yahoo figures of the new one next to them."""
+    from crible.ingest.enrich import issuers
+    from crible.ingest.service import run_refresh
+
+    from tests.test_fr001_universe import fixture_frame
+    from tests.test_refresh import FakePriceProvider, FakeYfProvider
+
+    class Sec(_Sec):
+        def company_tickers(self):
+            return {"ABC": 2}
+
+    def night() -> dict:
+        (tmp_path / "crible.duckdb").unlink()  # a runner has none
+        frame = fixture_frame().dropna(subset=["symbol"]).head(1)
+        return run_refresh(
+            deadline_seconds=60,
+            fetch_universe=lambda: frame.assign(symbol="ABC", country="United States", isin=None),
+            provider=provider,
+            price_provider=FakePriceProvider(),
+            edgar_client=Sec(),
+        )
+
+    def yahoo() -> dict:
+        found = tmp_path.glob("raw/provider=yfinance/symbol=ABC/income-*.parquet")
+        return {file.name: file.read_bytes() for file in found}
+
+    monkeypatch.setattr(issuers, "MAX_MOVED_FLOOR", 0)
+    _us_night(tmp_path, monkeypatch)
+    run_edgar_cycle(limit=5, client=_Sec(), ticker_map={"ABC": 1})
+    _raw(tmp_path, "yfinance", revenue=1000.0, at=time.time() - 200 * DAY)
+    before, provider = yahoo(), FakeYfProvider()
+
+    result = night()
+    assert provider.calls == ["ABC"] and "1 of 1 listings" in result["edgar"]["left_out"]
+    assert yahoo() == before
+
+    monkeypatch.setenv(issuers.ACCEPT, "1")
+    result = night()
+    assert result["edgar"]["enriched"] == ["ABC"] and provider.calls == ["ABC", "ABC"]
+    assert len(yahoo()) == 1 and yahoo() != before  # of this night: the new company
+
+
+class _DeadDocument(_Filers):
+    """The filings of the next issuer are listed, their document is not served."""
+
+    def __init__(self, status: int) -> None:
+        super().__init__()
+        self.status, self.pages = status, 0
+
+    def filings_index(self, page_size: int = 100, page_number: int = 1):
+        self.pages += 1
+        return super().filings_index(page_size, page_number)
+
+    def fetch_xbrl_json(self, filing):
+        if NEXT in filing["attributes"]["json_url"]:
+            if not self.status:
+                return None
+            raise _Refusal(self.status)
+        return super().fetch_xbrl_json(filing)
+
+
+def test_a_missing_document_says_nothing_of_a_new_issuer(tmp_path, monkeypatch) -> None:
+    for run in (run_esef_cycle, run_esef_sweep):
+        for status in (404, 500, 0):
+            data = tmp_path / f"{run.__name__}-{status}"
+            data.mkdir()
+            _seed_sweep_universe(data, monkeypatch)
+            run(limit=10, client=_Filers(), mapping={ISIN: FORMER}, history=2)
+            _raw(data, "yfinance", "ABN.AS")
+            for _ in range(2):  # and it is asked again the next night
+                _fresh_database(data, monkeypatch)
+                client = _DeadDocument(status)
+                run(limit=10, client=client, mapping={ISIN: NEXT}, history=2)
+                assert client.asked == [NEXT], (run.__name__, status)
+                assert _sources(data, "ABN.AS") == ["esef", "yfinance"], (run.__name__, status)
+
+
+def test_an_issuer_that_fails_does_not_keep_the_others_waiting(tmp_path, monkeypatch) -> None:
+    """It is asked first, and it ended the run: every night the same."""
+    other = "FR0000120073"
+
+    class Unreachable(_DeadDocument):
+        def filings_for_lei(self, lei):
+            if lei == NEXT:
+                self.asked.append(lei)
+                raise _Refusal(500)
+            return super().filings_for_lei(lei)
+
+        def filings_index(self, page_size: int = 100, page_number: int = 1):
+            filings, count = super().filings_index(page_size, page_number)
+            return filings[::-1], count  # the newest is the one that fails
+
+    for run in (run_esef_cycle, run_esef_sweep):
+        for client in (_DeadDocument(500), Unreachable(500)):
+            data = tmp_path / f"{run.__name__}-{type(client).__name__}"
+            data.mkdir()
+            _seed_sweep_universe(data, monkeypatch)
+            run(limit=10, client=_Filers(), mapping={ISIN: FORMER}, history=2)
+            con = duckdb.connect(str(data / "crible.duckdb"))
+            con.execute("UPDATE companies SET isin = ? WHERE symbol = 'AIR.PA'", [other])
+            con.close()
+            outcome = run(limit=10, client=client, mapping={ISIN: NEXT, other: FORMER}, history=2)
+            assert "AIR.PA" in outcome["enriched"], (run.__name__, client)
+            assert "HTTP 500" in outcome["outage"]
+            assert client.asked.count(NEXT) == 1
+
+    # the same for the SEC: the new CIK is the first one due, every time
+    class Half(_Sec):
+        def companyfacts(self, cik):
+            self.error = _Refusal(500) if cik == 2 else None
+            return super().companyfacts(cik)
+
+    _us_night(tmp_path, monkeypatch)
+    run_edgar_cycle(limit=5, client=_Sec(), ticker_map={"ABC": 1})
+    (tmp_path / "crible.duckdb").unlink()
+    _us_universe(tmp_path, ["ABC", "XYZ"])
+    outcome = run_edgar_cycle(limit=5, client=Half(), ticker_map={"ABC": 2, "XYZ": 3})
+    assert outcome["enriched"] == ["XYZ"] and "HTTP 500" in outcome["outage"]
+
+
+def test_a_bulk_with_no_listing_of_the_universe_ends_well(tmp_path, monkeypatch) -> None:
+    _us_night(tmp_path, monkeypatch)
+    outcome = run_edgar_bulk(zip_path=_bulk_zip(tmp_path, {}), ticker_map={"OTHER": 2}, download=False)
+    assert outcome["enriched"] == 0 and outcome["unmatched"] == 1 and outcome["outage"] is None
+
+
+def test_issuers_that_fail_leave_room_for_the_others(tmp_path, monkeypatch) -> None:
+    """Five of them took the five places of the hour, and of every hour."""
+    symbols = ["S1", "S2", "S3", "S4", "S5"]
+    other = "FR0000120073"
+
+    class Sec(_Sec):
+        def companyfacts(self, cik):
+            self.error = _Refusal(500) if cik < 100 else None
+            return super().companyfacts(cik)
+
+    monkeypatch.setenv("CRIBLE_DATA_DIR", str(tmp_path))
+    _us_universe(tmp_path, symbols)
+    run_edgar_cycle(limit=5, client=_Sec(), ticker_map={s: n for n, s in enumerate(symbols, 101)})
+    (tmp_path / "crible.duckdb").unlink()
+    _us_universe(tmp_path, [*symbols, "ZZZ"])
+    mapping = {s: n for n, s in enumerate(symbols, 1)} | {"ZZZ": 999}
+    sec = Sec()
+    assert run_edgar_cycle(limit=5, client=sec, ticker_map=mapping)["enriched"] == ["ZZZ"]
+    assert len(sec.asked) == 5  # the places nobody else needs are theirs
+
+    class Filers(_Filers):
+        def filings_for_lei(self, lei):
+            if lei == NEXT:
+                raise _Refusal(500)
+            return super().filings_for_lei(lei)
+
+    data = tmp_path / "esef"
+    data.mkdir()
+    _seed_sweep_universe(data, monkeypatch)
+    run_esef_cycle(limit=1, client=_Filers(), mapping={ISIN: FORMER}, history=1)
+    con = duckdb.connect(str(data / "crible.duckdb"))
+    con.execute("UPDATE companies SET isin = ? WHERE symbol = 'AIR.PA'", [other])
+    con.close()
+    outcome = run_esef_cycle(limit=1, client=Filers(), mapping={ISIN: NEXT, other: FORMER}, history=1)
+    assert outcome["enriched"] == ["AIR.PA"]
+
+
+def test_an_error_page_of_the_index_is_no_answer(tmp_path, monkeypatch) -> None:
+    """« 200, errors: maintenance » read as « this filer has no filing »: the
+    files of the former issuer went, and the new one was not asked again."""
+    import json
+
+    import httpx
+
+    from crible.providers.esef import EsefClient
+
+    pages = [{"errors": [{"title": "maintenance"}]}, {"data": None}, ["maintenance"]]
+    for run in (run_esef_cycle, run_esef_sweep):
+        for n, page in enumerate(pages):
+            data = tmp_path / f"{run.__name__}-{n}"
+            data.mkdir()
+            _seed_sweep_universe(data, monkeypatch)
+            run(limit=10, client=_Filers(), mapping={ISIN: FORMER}, history=2)
+            before = pd.read_parquet(data / "issuers.parquet")
+            transport = httpx.MockTransport(lambda request: httpx.Response(200, text=json.dumps(page)))  # noqa: B023
+            with httpx.Client(transport=transport) as http:
+                client = EsefClient(http=http, min_interval=0)
+                outcome = run(limit=10, client=client, mapping={ISIN: NEXT}, history=2)
+                with pytest.raises(RuntimeError, match="without a list"):
+                    client.entities_index()
+            assert "without a list" in outcome["outage"], (run.__name__, page)
+            assert _esef_revenue(data) == {"2024": 100.0}
+            assert pd.read_parquet(data / "issuers.parquet").equals(before)
+
+
+def test_a_company_left_out_does_not_use_up_the_limit_of_fsds(tmp_path, monkeypatch) -> None:
+    """Its reports counted as enriched, and nothing was written: with a limit
+    the listings behind it were never reached."""
+    from crible.ingest.enrich import issuers
+    from crible.ingest.service import run_fsds
+
+    import io
+    import zipfile
+
+    def joined(*archives: bytes) -> bytes:
+        texts: dict[str, list[str]] = {"sub.txt": [], "num.txt": []}
+        for number, body in enumerate(archives):
+            with zipfile.ZipFile(io.BytesIO(body)) as archive:
+                for name, lines in texts.items():
+                    text = archive.read(name).decode().replace("-000001", f"-00000{number}")
+                    lines += text.splitlines()[1 if lines else 0 :]
+        out = io.BytesIO()
+        with zipfile.ZipFile(out, "w") as archive:
+            for name, lines in texts.items():
+                archive.writestr(name, "\n".join(lines) + "\n")
+        return out.getvalue()
+
+    monkeypatch.setenv("CRIBLE_DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(issuers, "MAX_MOVED_FLOOR", 0)
+    _us_universe(tmp_path, ["ABC", "XYZ"])
+    run_edgar_cycle(limit=5, client=_Sec(), ticker_map={"ABC": 1})
+    body = joined(_fsds_zip(["20241231"], cik="2"), _fsds_zip(["20241231"], cik="3", revenue0=7.0))
+    http = _QuarterHttp({"2024q1": body})
+    outcome = run_fsds([(2024, 1)], ticker_map={"ABC": 2, "XYZ": 3}, http=http, limit=1)
+    assert outcome["left_out"] and outcome["enriched"] == 1
+    assert _sources(tmp_path, "XYZ") == ["edgar-fsds"] and _sources(tmp_path) == ["edgar"]

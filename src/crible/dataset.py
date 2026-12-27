@@ -32,6 +32,9 @@ log = logging.getLogger("crible.dataset")
 RAW_NAME = (
     r"((?P<figures>(income|balance|cashflow)-(annual|quarterly))|prices-daily|meta-none)-\d{15}\.parquet"
 )
+# stands, with a stamp behind it, next to the files of that stamp while the
+# generation they are of is being put in place (ingest/raw.py)
+OPEN_PREFIX = ".open-"
 _STATEMENT_FILE = re.compile(
     r"raw/provider=(yfinance|defeatbeta|edgar|edgar-fsds|esef|companies-house|cvm|twse)/symbol=[^/]+/"
     + RAW_NAME
@@ -86,6 +89,24 @@ LIGHT_MARKER = ".light.json"
 _REPLACED = (*_DATA, "status.json", ".restored-manifest.json", LIGHT_MARKER)
 # the published name of each of its files, as its marker lists their digests
 LIGHT_PLACES = {"universe.parquet": "universe.parquet", "snapshot.parquet": "snapshot/snapshot.parquet"}
+
+
+def held_stores(data_dir: Path) -> list[str]:
+    """The stores this dataset has a file in. The manifest names them: an
+    archive that comes without one of the previous archive's was made by a run
+    that did not know it."""
+    held = []
+    for name in (*_DATA, *_REFERENCES):
+        store = data_dir / name
+        files = (
+            f"{Path(folder).relative_to(data_dir).as_posix()}/{file}"
+            for folder, _, found in os.walk(store)
+            for file in found
+        )
+        if store.is_file() or any(map(is_dataset_file, files)):
+            held.append(name)
+    return held
+
 
 SITE_FILES = (
     "universe.parquet",
@@ -554,7 +575,16 @@ def _main(kind: str, directory: str, data_dir: str = "") -> int:
             for folder, _, names in os.walk(store):
                 found += [Path(folder) / name for name in names]
         relative = [f.relative_to(root).as_posix() for f in found]
-        files = {name for name in relative if is_dataset_file(name)}
+        # without their mark, the files of a write that was killed half-way
+        # would be a whole generation for whoever restores them
+        unfinished = {
+            (f.parent, f.name.removeprefix(OPEN_PREFIX)) for f in found if f.name.startswith(OPEN_PREFIX)
+        }
+        files = {
+            name
+            for name, file in zip(relative, found, strict=True)
+            if is_dataset_file(name) and (file.parent, file.stem.rsplit("-", 1)[-1]) not in unfinished
+        }
         missing = missing_parts(files)
         if missing:
             without = ", no ".join(missing)

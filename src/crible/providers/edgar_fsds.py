@@ -32,6 +32,18 @@ from crible.providers.edgar import (
 
 log = logging.getLogger("crible.providers.edgar_fsds")
 
+# the columns without which no figure is read: an older quarter has no
+# `segments`, and one without `filed` or `period` still has its figures
+_MEMBERS = {
+    "sub.txt": {"adsh", "cik", "form", "fp"},
+    "num.txt": {"adsh", "tag", "ddate", "qtrs", "uom", "value"},
+}
+
+
+class FsdsError(ValueError):
+    """The archive is not a whole quarter."""
+
+
 # declared precedence for column collisions — the concept listed first in
 # EDGAR's CONCEPT_MAP wins (same rule as companyfacts)
 CONCEPT_RANK = {concept: rank for rank, concept in enumerate(CONCEPT_MAP)}
@@ -166,28 +178,36 @@ def frames_from_fsds(
     return _build_frames(acc)
 
 
+def _rows(archive: zipfile.ZipFile, name: str) -> Iterator[dict]:
+    """The rows of one member. A quarter without one of its two files, or with
+    another page in its place, is not a quarter without annual reports."""
+    member = next((n for n in archive.namelist() if n.rsplit("/", 1)[-1] == name), None)
+    if member is None:
+        raise FsdsError(f"no {name} in the archive")
+    with archive.open(member) as raw:
+        reader = csv.DictReader(io.TextIOWrapper(raw, encoding="utf-8", errors="replace"), delimiter="\t")
+        missing = _MEMBERS[name].difference(reader.fieldnames or ())
+        if missing:
+            raise FsdsError(f"{name} has no column {', '.join(sorted(missing))}")
+        row, last = None, reader.fieldnames[-1]
+        for row in reader:
+            if row[last] is None:
+                raise FsdsError(f"{name} is cut in line {reader.line_num}")
+            yield row
+        if row is None:
+            raise FsdsError(f"{name} has no row")
+
+
 def iter_fsds(
     zip_path: Path | str, ciks: set[int]
 ) -> Iterator[tuple[int, dict[tuple[str, str], pd.DataFrame]]]:
     """Yield (cik, frames) for the wanted CIKs from a quarterly FSDS ZIP.
 
     num.txt (100s of MB) is streamed row by row, never read whole into memory
-    (F11) — sub.txt is small and read first to learn the wanted submissions."""
+    (F11) — sub.txt is small and read first to learn the wanted submissions.
+    Raises when the archive is not a whole quarter, before the first issuer."""
     with zipfile.ZipFile(zip_path) as archive:
-        names = {n.rsplit("/", 1)[-1]: n for n in archive.namelist()}
-        if "sub.txt" not in names or "num.txt" not in names:
-            log.warning("fsds: %s missing sub.txt/num.txt — skipped", zip_path)
-            return
-        with archive.open(names["sub.txt"]) as sub_raw:
-            wanted = _wanted_adsh(
-                csv.DictReader(io.TextIOWrapper(sub_raw, encoding="utf-8", errors="replace"), delimiter="\t"),
-                ciks,
-            )
-        with archive.open(names["num.txt"]) as num_raw:
-            acc = _accumulate(
-                wanted,
-                csv.DictReader(io.TextIOWrapper(num_raw, encoding="utf-8", errors="replace"), delimiter="\t"),
-            )
+        acc = _accumulate(_wanted_adsh(_rows(archive, "sub.txt"), ciks), _rows(archive, "num.txt"))
     for cik, frames in _build_frames(acc).items():
         yield cik, frames
 

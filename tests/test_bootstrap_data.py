@@ -1048,6 +1048,11 @@ def test_ingest_fetch_fx_says_when_a_source_is_down(tmp_path, monkeypatch) -> No
     monkeypatch.setattr("crible.ingest.service._heal_statement_currencies", lambda data: "downloaded")
     assert CliRunner().invoke(app, ["ingest", "--fetch-fx"]).exit_code == 0
 
+    # the copy of the published dataset serves: the compute has what it needs
+    monkeypatch.setattr("crible.ingest.service._heal_fx", lambda data: {"last_good": "HTTP 503"})
+    result = CliRunner().invoke(app, ["ingest", "--fetch-fx"])
+    assert result.exit_code == 0 and "fx is the copy of an earlier day (HTTP 503)" in result.output
+
     def down(data):
         raise OSError("ECB unreachable")
 

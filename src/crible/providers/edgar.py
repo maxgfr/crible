@@ -15,6 +15,7 @@ self-limits to 5 req/s on its own bucket — never the Yahoo budget.
 from __future__ import annotations
 
 import logging
+import re
 import time
 from datetime import date
 from typing import Any
@@ -302,20 +303,27 @@ def iter_bulk_companyfacts(zip_path, ciks: set[int]):
 
     with zipfile.ZipFile(zip_path) as archive:
         for name in archive.namelist():
-            stem = name.rsplit("/", 1)[-1]
-            if not (stem.startswith("CIK") and stem.endswith(".json")):
-                continue
-            try:
-                cik = int(stem[3:-5])
-            except ValueError:
-                continue
+            cik = _member_cik(name)
             if cik not in ciks:
                 continue
             try:
                 with archive.open(name) as handle:
                     yield cik, json.load(handle)
             except (json.JSONDecodeError, OSError) as exc:
-                log.warning("edgar bulk: skipping %s: %s", stem, exc)
+                log.warning("edgar bulk: skipping %s: %s", name, exc)
+
+
+def bulk_ciks(zip_path) -> set[int]:
+    """Every CIK the bulk archive has a document for, readable or not."""
+    import zipfile
+
+    with zipfile.ZipFile(zip_path) as archive:
+        return {cik for cik in map(_member_cik, archive.namelist()) if cik is not None}
+
+
+def _member_cik(name: str) -> int | None:
+    match = re.fullmatch(r"(?:.*/)?CIK(\d+)\.json", name)
+    return int(match[1]) if match else None
 
 
 def resolve_ciks(companies: list[dict], tickers: dict[str, int]) -> tuple[dict[str, int], list[str]]:

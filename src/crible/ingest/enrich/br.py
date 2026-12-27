@@ -5,7 +5,14 @@ from __future__ import annotations
 import time
 from datetime import date
 
-from crible.ingest.enrich._base import CVM_MAX_AGE, IssuerLog, _connect, config, log, update_heartbeat
+from crible.ingest.enrich._base import (
+    CVM_MAX_AGE,
+    IssuerLog,
+    _connect,
+    config,
+    log,
+    update_heartbeat,
+)
 
 # companies file a closed year again, sometimes years later: CVM rebuilds the
 # files of the last five years every week
@@ -17,6 +24,7 @@ def run_cvm(
     limit: int = 0,
     http=None,
     time_budget_seconds: float | None = None,
+    run_started: float | None = None,
 ) -> dict:
     """Audited Brazil: mirror the CVM DFP yearly ZIPs, accumulate the current
     year (filings still landing) and the last ``years`` closed fiscal years
@@ -34,7 +42,7 @@ def run_cvm(
     from crible.compute.snapshot import latest_raw_frames
     from crible.ingest.mirror import fetch_if_stale
     from crible.providers.audited import merge_audited, write_audited_frames
-    from crible.providers.cvm import DFP_URL, FCA_URL, FIRST_DFP_YEAR, parse_dfp, resolve_cvm
+    from crible.providers.cvm import DFP_URL, FCA_URL, FIRST_DFP_YEAR, parse_dfp, resolve_cvm, statements_in
 
     data = config.data_dir()
     started = time.monotonic()
@@ -87,6 +95,7 @@ def run_cvm(
     wanted = set(mapping.values())
     accumulated: dict[str, dict] = {}
     fetched_years: list[int] = []
+    carried: dict[str, set] = {}  # year → the statements its archive has
     # newest first: merge_audited lets the freshest filing win a period and
     # older years backfill the history
     for year in range(this_year, max(this_year - years, FIRST_DFP_YEAR) - 1, -1):
@@ -111,33 +120,48 @@ def run_cvm(
             outcome["outage"] = f"dfp {year}: {exc}"
             log.warning("cvm: %s — continuing", outcome["outage"])
             continue
-        year_frames = parse_dfp(result.path, wanted)
-        for cnpj, frames in year_frames.items():
+        whole = carried[str(year)] = statements_in(result.path)
+        if len(whole) < 3:
+            outcome["outage"] = f"dfp {year}: {len(whole)} of the 3 statements are whole"
+            log.warning("cvm: %s — continuing", outcome["outage"])
+        for cnpj, frames in parse_dfp(result.path, wanted).items():
+            frames = {key: frame for key, frame in frames.items() if key in whole}
             accumulated[cnpj] = merge_audited(accumulated.get(cnpj, {}), frames)
         fetched_years.append(year)
     outcome["years"] = fetched_years
 
+    issuers = IssuerLog(data, run_started)
+    mapping = issuers.settle("cvm", mapping)
+    outcome["left_out"] = issuers.left_out.get("cvm")
+
     def unread(symbol: str) -> dict:
         """The published years whose file did not come down this time (out of
         time, an archive in error, out of the window). A year that was read says
-        all there is to say about it, a report taken back included."""
+        all there is to say about it, a report taken back included. The years
+        of a former issuer are nobody's."""
+        if issuers.is_moved("cvm", symbol):
+            return {}
         kept = {}
         for key, frame in latest_raw_frames(data, symbol, provider="cvm").items():
             frame = frame[[c for c in frame.columns if not str(c).startswith("_")]]
-            kept[key] = frame[~frame["period"].astype(str).str[:4].isin([str(y) for y in fetched_years])]
+            read = [year for year, statements in carried.items() if key in statements]
+            kept[key] = frame[~frame["period"].astype(str).str[:4].isin(read)]
         return {key: frame for key, frame in kept.items() if len(frame)}
 
-    issuers = IssuerLog(data)
-    issuers.settle("cvm", mapping)
     written = 0  # the limit counts real writes: unchanged listings must not eat it forever
-    for symbol, cnpj in sorted(mapping.items()):
+    # a listing that changed hands first: it shows another company until then
+    for symbol, cnpj in sorted(
+        mapping.items(), key=lambda pair: (not issuers.is_moved("cvm", pair[0]), pair)
+    ):
         if written >= limit:
             outcome["stopped"] = outcome.get("stopped") or "limit"
             break
         frames = accumulated.get(cnpj)
-        if not frames:
-            continue
         fetched_at = time.time()  # per listing: see run_edgar_bulk
+        if not frames:
+            if issuers.is_moved("cvm", symbol) and not (outcome["outage"] or outcome.get("stopped")):
+                issuers.check("cvm", symbol, cnpj, fetched_at)  # every year was read: it filed nothing
+            continue
         written += bool(
             write_audited_frames(
                 data,
@@ -145,7 +169,8 @@ def run_cvm(
                 provider_id="cvm",
                 frames=merge_audited(frames, unread(symbol)),
                 fetched_at=fetched_at,
-                skip_identical=True,
+                skip_identical=not issuers.is_moved("cvm", symbol),
+                complete=True,  # with the years not read: a statement in neither was withdrawn
             )
         )
         issuers.check("cvm", symbol, cnpj, fetched_at)

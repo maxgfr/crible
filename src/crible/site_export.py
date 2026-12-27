@@ -23,7 +23,7 @@ from pathlib import Path
 
 import duckdb
 
-from crible.dataset import INVENTORY, SITE_FILES, site_files, write_inventory
+from crible.dataset import INVENTORY, SITE_FILES, held_stores, site_files, write_inventory
 from crible.ingest.service import bootstrap_sample
 from crible.presets import PRESETS
 from crible.price_series import ShardSizeError, content_id, export_price_shards
@@ -100,6 +100,15 @@ def export_site(data_dir: Path | str, out_dir: Path | str, min_symbols: int = 50
         # banner shows it; attach_universe embeds region in real snapshots —
         # a snapshot without the column, e.g. a minimal fixture, reports {})
         columns = {r[0] for r in con.execute("DESCRIBE snap").fetchall()}
+        # how many rows have each amount in euros: without exchange rates every
+        # other number here is what it was the day before
+        in_euros = sorted(c for c in columns if c.endswith("_eur"))
+        eur_filled: dict[str, int] = {}
+        if in_euros:
+            counts = ", ".join(f'count("{c}")' for c in in_euros)
+            eur_filled = dict(
+                zip(in_euros, con.execute(f"SELECT {counts} FROM snap").fetchone(), strict=True)
+            )
         snapshot_by_region: dict[str, int] = {}
         if "region" in columns:
             snapshot_by_region = dict(
@@ -147,6 +156,8 @@ def export_site(data_dir: Path | str, out_dir: Path | str, min_symbols: int = 50
             snapshot_rows=snapshot_rows,
             snapshot_symbols=snapshot_symbols,
             snapshot_by_region=snapshot_by_region,
+            eur_filled=eur_filled,
+            stores=held_stores(data),
             top10k=top10k,
         )
         (staging / "manifest.json").write_text(json.dumps(manifest, indent=2))

@@ -5,6 +5,7 @@ only (audited precedence and crawled-bars priority are asserted here)."""
 from __future__ import annotations
 
 import pandas as pd
+import pytest
 from typer.testing import CliRunner
 
 from crible.cli import app
@@ -513,3 +514,76 @@ def test_a_dump_that_died_no_longer_holds_its_symbols_back(tmp_path) -> None:
     # five markets of Stooq take turns: five weeks old is its normal age, and
     # the deferral ends when the bars would be too old
     assert due["ROTATION"] == datetime(2026, 11, 20, tzinfo=UTC).timestamp() + 45 * day
+
+
+def _split_rows(count: int, symbol: str = "AAPL", start: int = 0) -> pd.DataFrame:
+    dates = pd.date_range("2016-01-01", periods=start + count, freq="MS").strftime("%Y-%m-%d")[start:]
+    return pd.DataFrame({"symbol": symbol, "report_date": dates, "split_factor": "2:1"})
+
+
+@pytest.mark.parametrize(
+    ("splits", "imported"),
+    [
+        (_split_rows(0), False),
+        (_split_rows(200, "ZZUNKNOWN"), False),
+        # the last ones are gone: nine in ten are there, and those that count
+        # today are not. As many rows of other days take the place of none
+        (_split_rows(89), False),
+        (_split_rows(97), False),
+        (_split_rows(110, start=11), False),
+        # the days are there, their factors are not: the compute reads none
+        (_split_rows(100).assign(split_factor=[None] * 5 + ["2:1"] * 95), False),
+        (_split_rows(100).assign(split_factor=["0:1", "2:0", "nan:1", "2"] + ["2:1"] * 96), False),
+        (_split_rows(98), True),
+        (_split_rows(105), True),
+    ],
+)
+def test_bars_do_not_come_without_the_splits_they_are_rebased_on(tmp_path, splits, imported) -> None:
+    """The table came down empty, was passed over, and the bars of after a
+    split were stored next to the share counts of before it."""
+    from crible.ingest.price_import import DumpSourceError
+
+    _universe(tmp_path)
+    tables = _tables_with_events(tmp_path)
+    # the splits of a listing that left the universe are missed by nobody
+    _universe(tmp_path, ("AAPL", "BRK-B", "GONE"))
+    held = pd.concat([_split_rows(100), _split_rows(50, "GONE")])
+    held.to_parquet(tables["splits"], index=False)
+    import_defeatbeta(tmp_path, tables=tables)
+    _universe(tmp_path)
+    stores = [*tmp_path.glob("prices*.parquet"), *tmp_path.glob("prices/*"), *tmp_path.glob("events/*")]
+    before = {file: file.read_bytes() for file in stores}
+
+    prices = pd.read_parquet(tables["prices"])
+    prices.assign(close=prices["close"] / 2).to_parquet(tables["prices"], index=False)
+    splits.to_parquet(tables["splits"], index=False)
+    if imported:
+        import_defeatbeta(tmp_path, tables=tables)
+        return
+    with pytest.raises(DumpSourceError, match="the split table (lost|has no split)"):
+        import_defeatbeta(tmp_path, tables=tables)
+    assert {file: file.read_bytes() for file in before} == before
+
+
+def test_the_statements_of_a_listing_are_one_generation(tmp_path, monkeypatch) -> None:
+    """Killed between two files, an import left the income statement of the
+    new year next to the balance sheet of the year before."""
+    _universe(tmp_path)
+    write, written = pd.DataFrame.to_parquet, []
+
+    def full_disk(self, path, **kwargs):
+        if "provider=defeatbeta" in str(path):
+            written.append(path)
+            if len(written) == 2:
+                raise OSError("No space left on device")
+        return write(self, path, **kwargs)
+
+    table = _statements_table(tmp_path)
+    monkeypatch.setattr(pd.DataFrame, "to_parquet", full_disk)
+    with pytest.raises(OSError, match="No space"):
+        import_defeatbeta_fundamentals(tmp_path, table=table)
+    assert len(written) == 2 and not list(tmp_path.glob("raw/*/*/*.parquet"))
+    import_defeatbeta_fundamentals(tmp_path, table=table)
+    files = [f.stem.split("-") for f in tmp_path.glob("raw/provider=defeatbeta/symbol=AAPL/*.parquet")]
+    assert {kind for kind, *_ in files} == {"income", "balance", "cashflow"}
+    assert len({stamp for *_, stamp in files}) == 1

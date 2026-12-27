@@ -20,6 +20,7 @@ import json
 import logging
 import time
 import zipfile
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
@@ -61,6 +62,13 @@ def _write_meta(meta_path: Path, data: dict) -> None:
     tmp = meta_path.with_name(meta_path.name + ".tmp")
     tmp.write_text(json.dumps(data))
     tmp.rename(meta_path)
+
+
+def last_failure(data_dir: Path | str, source: str, name: str) -> str | None:
+    """Why the last request for this file failed, None when it was answered:
+    the copy it holds is then of an earlier day."""
+    path = mirror_path(data_dir, source, name)
+    return _read_meta(path.with_name(path.name + ".meta.json")).get("failed")
 
 
 def _held(path: Path, expects: Expects | None) -> bool:
@@ -146,7 +154,7 @@ def _refresh(
         path.parent.mkdir(parents=True, exist_ok=True)
         with http.stream("GET", url, headers=request_headers) as response:
             if getattr(response, "status_code", 200) == 304 and held:
-                _write_meta(meta_path, {**meta, "fetched_at": now()})
+                _write_meta(meta_path, {"etag": meta["etag"], "fetched_at": now()})
                 return MirrorResult(path=path, source="cached")
             response.raise_for_status()
             tmp = path.with_name(path.name + ".tmp")
@@ -169,6 +177,8 @@ def _refresh(
         path.with_name(path.name + ".tmp").unlink(missing_ok=True)  # no partial left behind
         if held:
             log.warning("mirror: %s/%s fetch failed (%s) — serving last-good copy", source, name, exc)
+            with suppress(OSError):
+                _write_meta(meta_path, {**meta, "failed": str(exc) or type(exc).__name__})
             return MirrorResult(path=path, source="last-good")
         if isinstance(exc, MirrorError):
             raise

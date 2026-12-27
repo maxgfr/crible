@@ -348,6 +348,16 @@ def _cumulative_split(
     return factor
 
 
+def split_ratio(text) -> float | None:
+    """« 25:1 » → 25.0; None when it says no ratio."""
+    try:
+        new, old = str(text).split(":", 1)
+        ratio = float(new) / float(old)
+    except (ValueError, ZeroDivisionError):
+        return None
+    return ratio if 0 < ratio < float("inf") else None
+
+
 def _load_splits(data_dir: Path | str) -> dict[str, list[tuple[str, float]]]:
     """symbol → [(date, ratio)] from the dump's split events ("25:1")."""
     path = Path(data_dir) / "events" / "defeatbeta-splits.parquet"
@@ -357,12 +367,9 @@ def _load_splits(data_dir: Path | str) -> dict[str, list[tuple[str, float]]]:
     for symbol, day, text in pd.read_parquet(path, columns=["symbol", "date", "split_factor"]).itertuples(
         index=False
     ):
-        try:
-            new, old = str(text).split(":", 1)
-            ratio = float(new) / float(old)
-        except (ValueError, ZeroDivisionError):
-            continue
-        out.setdefault(str(symbol), []).append((str(day)[:10], ratio))
+        ratio = split_ratio(text)
+        if ratio is not None:
+            out.setdefault(str(symbol), []).append((str(day)[:10], ratio))
     return out
 
 
@@ -636,20 +643,24 @@ STATEMENT_CURRENCIES_URL = (
 STATEMENT_CURRENCIES_FILE = ("defeatbeta", "company_tickers.json")
 
 
+def statement_currencies(directory: dict) -> dict[str, str]:
+    """ticker → the currency its statements are in."""
+    return {
+        str(e["ticker"]).strip().upper(): str(e["financial_currency"]).strip()
+        for e in directory.values()
+        if isinstance(e, dict) and e.get("ticker") and str(e.get("financial_currency") or "").strip()
+    }
+
+
 def load_statement_currencies(data_dir: Path | str) -> dict[str, str]:
-    """ticker → the currency its statements are in, {} without the mirror."""
+    """The ``statement_currencies`` of the mirror, {} without it."""
     import json
 
     path = Path(data_dir) / "mirror" / STATEMENT_CURRENCIES_FILE[0] / STATEMENT_CURRENCIES_FILE[1]
     try:
-        entries = json.loads(path.read_text()).values()
+        return statement_currencies(json.loads(path.read_text()))
     except (OSError, ValueError, AttributeError):
         return {}
-    return {
-        str(e["ticker"]).strip().upper(): str(e["financial_currency"]).strip()
-        for e in entries
-        if isinstance(e, dict) and e.get("ticker") and e.get("financial_currency")
-    }
 
 
 # US derivative lines of a listed company (SPAC warrants, units, rights): Yahoo

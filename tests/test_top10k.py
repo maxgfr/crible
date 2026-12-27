@@ -733,6 +733,18 @@ def test_top10k_stats_read_the_latest_figures_a_visitor_sees(tmp_path) -> None:
     ]
     (tmp_path / "snapshot").mkdir(parents=True)
     pd.DataFrame(rows).to_parquet(tmp_path / "snapshot" / "snapshot.parquet", index=False)
+    # a quote and bars that are on no row: nobody sees a price for that company
+    quote = {"symbol": "QUARTER.MI", "close": 5.0, "price_asof": today, "source": "x", "imported_at": 1.0}
+    pd.DataFrame([quote]).to_parquet(tmp_path / "prices-latest.parquet", index=False)
+    write_raw_statement(
+        tmp_path,
+        symbol="QUARTER.MI",
+        provider="yfinance",
+        statement_type="prices",
+        freq="daily",
+        frame=pd.DataFrame({"Date": [today], "Close": [5.0]}),
+        fetched_at=1.0,
+    )
 
     block = _top10k_stats(con, tmp_path)["coverage_top10k"]
     assert block["fundamentals_covered"] == block["audited_covered"] == 2

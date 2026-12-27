@@ -46,6 +46,12 @@ def _zip(members: dict[str, str]) -> io.BytesIO:
     return buf
 
 
+def _no_lines(year) -> dict[str, str]:
+    """The ten files every archive of CVM has, without a company in them."""
+    members = ("BPA", "BPP", "DRE", "DFC_MD", "DFC_MI")
+    return {f"dfp_cia_aberta_{m}_{s}_{year}.csv": DFP_HEADER for m in members for s in ("con", "ind")}
+
+
 def _dfp_zip(year=2024) -> io.BytesIO:
     dre_con = "\n".join(
         [
@@ -73,7 +79,8 @@ def _dfp_zip(year=2024) -> io.BytesIO:
         ]
     )
     return _zip(
-        {
+        _no_lines(year)
+        | {
             f"dfp_cia_aberta_DRE_con_{year}.csv": dre_con,
             f"dfp_cia_aberta_DRE_ind_{year}.csv": dre_ind,
             f"dfp_cia_aberta_BPA_con_{year}.csv": bpa_con,
@@ -520,11 +527,9 @@ def test_run_cvm_keeps_the_years_whose_archive_was_not_read(tmp_path, monkeypatc
     # took its report back does not keep the figures of the run before
     line = _dfp_line(CNPJ_BB, "ÚLTIMO", f"{year - 1}-12-31", "3.01", "2000")
     bodies[f"dfp_cia_aberta_{year - 1}"] = _zip(
-        {f"dfp_cia_aberta_DRE_con_{year - 1}.csv": f"{DFP_HEADER}\n{line}"}
+        _no_lines(year - 1) | {f"dfp_cia_aberta_DRE_con_{year - 1}.csv": f"{DFP_HEADER}\n{line}"}
     ).getvalue()
-    bodies[f"dfp_cia_aberta_{year - 2}"] = _zip(
-        {f"dfp_cia_aberta_DRE_con_{year - 2}.csv": DFP_HEADER}
-    ).getvalue()
+    bodies[f"dfp_cia_aberta_{year - 2}"] = _zip(_no_lines(year - 2)).getvalue()
     assert night(**bodies) == {ends[0]: 1_000_000.0, ends[2]: 2_000_000.0}
 
 
@@ -547,3 +552,126 @@ def test_run_cvm_does_not_keep_the_years_of_another_company(tmp_path, monkeypatc
     run_cvm(years=2, limit=10, http=_MultiHttp({**bodies, "fca_cia_aberta": register}))
     (file,) = tmp_path.glob("raw/provider=cvm/symbol=BBAS3.SA/income-annual-*.parquet")
     assert pd.read_parquet(file)["period"].tolist() == [f"{year - 1}-12-31"]
+
+
+def test_run_cvm_retires_a_statement_that_was_withdrawn(tmp_path, monkeypatch) -> None:
+    """The archive was read and the only balance sheet of the company is not
+    in it any more: no file replaced it, so the old one stayed the newest."""
+    import shutil
+    from datetime import date
+
+    from crible.ingest.enrichment import run_cvm
+    from crible.ingest.raw import RawInventory
+
+    _seed_br_universe(tmp_path, monkeypatch)
+    year = date.today().year - 1
+    register = _fca_zip().getvalue()
+    income = f"{DFP_HEADER}\n{_dfp_line(CNPJ_BB, 'ÚLTIMO', f'{year}-12-31', '3.01', '1000')}"
+    names = {kind: f"dfp_cia_aberta_{kind}_con_{year}.csv" for kind in ("DRE", "BPA")}
+
+    def night(archive: bytes) -> set[str]:
+        shutil.rmtree(tmp_path / "mirror", ignore_errors=True)
+        run_cvm(
+            years=1,
+            limit=10,
+            http=_MultiHttp({f"dfp_cia_aberta_{year}": archive, "fca_cia_aberta": register}),
+        )
+        return {kind for kind, _ in RawInventory.scan(tmp_path).files("cvm", "BBAS3.SA")}
+
+    assert night(_dfp_zip(year).getvalue()) == {"income", "balance"}
+    # an archive that came without one of the files withdraws nothing of them
+    whole = _no_lines(year) | {names["DRE"]: income}
+    for member in ("BPA_con", "BPP_con", "BPP_ind"):
+        cut = {name: body for name, body in whole.items() if member not in name}
+        assert night(_zip(cut).getvalue()) == {"income", "balance"}, member
+    assert night(_zip(whole).getvalue()) == {"income"}
+
+
+def test_run_cvm_keeps_the_liabilities_an_archive_came_without(tmp_path, monkeypatch) -> None:
+    """The assets and the liabilities are two files of one statement: with the
+    first alone the balance sheet passed for read, and lost its equity."""
+    import shutil
+    from datetime import date
+
+    from crible.compute.snapshot import latest_raw_frames
+    from crible.ingest.enrichment import run_cvm
+
+    _seed_br_universe(tmp_path, monkeypatch)
+    year = date.today().year - 1
+
+    def line(code: str, label: str, value: str) -> str:
+        return _dfp_line(CNPJ_BB, "ÚLTIMO", f"{year}-12-31", code, value, label=label)
+
+    assets = f"{DFP_HEADER}\n{line('1', 'Ativo Total', '9000')}"
+    equity = f"{DFP_HEADER}\n{line('2.03', 'Patrimônio Líquido', '4000')}"
+    whole = _no_lines(year) | {
+        f"dfp_cia_aberta_BPA_con_{year}.csv": assets,
+        f"dfp_cia_aberta_BPP_con_{year}.csv": equity,
+    }
+    cut = {name: body for name, body in whole.items() if "BPP" not in name}
+    for archive in (whole, cut):
+        shutil.rmtree(tmp_path / "mirror", ignore_errors=True)
+        body = _zip(archive).getvalue()
+        run_cvm(
+            years=1,
+            limit=10,
+            http=_MultiHttp({f"dfp_cia_aberta_{year}": body, "fca_cia_aberta": _fca_zip().getvalue()}),
+        )
+        (row,) = latest_raw_frames(tmp_path, "BBAS3.SA", provider="cvm")[("balance", "annual")].to_dict(
+            "records"
+        )
+        assert row["TotalAssets"] == 9e6 and row["StockholdersEquity"] == 4e6
+
+
+def test_run_cvm_an_archive_without_the_consolidated_accounts_replaces_none(tmp_path, monkeypatch) -> None:
+    """The individual ones of the same archive took their place: a revenue of
+    45 billion for one of 88, and nothing said."""
+    import shutil
+    from datetime import date
+
+    from crible.compute.snapshot import latest_raw_frames
+    from crible.ingest.enrichment import run_cvm
+
+    _seed_br_universe(tmp_path, monkeypatch)
+    year = date.today().year - 1
+
+    def night(cut: str) -> tuple[dict, list]:
+        shutil.rmtree(tmp_path / "mirror", ignore_errors=True)
+        with zipfile.ZipFile(_dfp_zip(year)) as archive:
+            body = _zip({n: archive.read(n).decode("latin-1") for n in archive.namelist() if cut not in n})
+        http = _MultiHttp(
+            {f"dfp_cia_aberta_{year}": body.getvalue(), "fca_cia_aberta": _fca_zip().getvalue()}
+        )
+        outcome = run_cvm(years=1, limit=10, http=http)
+        frame = latest_raw_frames(tmp_path, "BBAS3.SA", provider="cvm")[("income", "annual")]
+        return outcome, frame["TotalRevenue"].tolist()
+
+    outcome, revenue = night("no file")
+    assert outcome["outage"] is None and revenue == [1e6]
+    outcome, revenue = night("DRE_con")
+    assert revenue == [1e6] and str(year) in outcome["outage"]
+
+
+def test_run_cvm_a_new_company_that_filed_nothing_leaves_none_of_the_former(tmp_path, monkeypatch) -> None:
+    import shutil
+    from datetime import date
+
+    from crible.ingest.enrichment import run_cvm
+    from crible.ingest.raw import RawInventory
+
+    _seed_br_universe(tmp_path, monkeypatch)
+    year = date.today().year
+    bodies = {f"dfp_cia_aberta_{y}": _dfp_zip(y).getvalue() for y in (year - 2, year - 1)}
+    run_cvm(years=2, limit=10, http=_MultiHttp({**bodies, "fca_cia_aberta": _fca_zip().getvalue()}))
+
+    row = "22.222.222/0001-22;2025-01-01;1;2;NEW;Ações;;;BBAS3;;Bolsa;B3;B3;2010-01-01;;NM;2010-01-01;"
+    bodies["fca_cia_aberta"] = _zip(
+        {"fca_cia_aberta_valor_mobiliario_2025.csv": f"{FCA_HEADER}\n{row}"}
+    ).getvalue()
+    for served, kept in (
+        ({k: v for k, v in bodies.items() if str(year - 2) not in k}, True),
+        (bodies, False),
+    ):
+        shutil.rmtree(tmp_path / "mirror")
+        run_cvm(years=2, limit=10, http=_MultiHttp(served))
+        assert bool(RawInventory.scan(tmp_path).files("cvm", "BBAS3.SA")) is kept

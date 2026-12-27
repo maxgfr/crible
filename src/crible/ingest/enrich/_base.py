@@ -15,6 +15,8 @@ __all__ = [
     "update_heartbeat",
     "log",
     "IssuerLog",
+    "about_nothing",
+    "next_due",
     "settle_tasks",
     "ESEF_REFRESH_SECONDS",
     "ESEF_SCHEMA",
@@ -93,9 +95,24 @@ def entry_error(exc: BaseException, refusals: tuple[int, ...] = ()) -> bool:
     return isinstance(exc, json.JSONDecodeError)
 
 
+def about_nothing(exc: BaseException) -> bool:
+    """The source has no such company (404, 410): an answer. A body that
+    cannot be read is none, and says nothing of who the listing is."""
+    return getattr(getattr(exc, "response", None), "status_code", None) in (404, 410)
+
+
+def next_due(due: list, is_moved, limit: int) -> list:
+    """The ``limit`` first of the ``due``. Those of a new issuer come before
+    the others, and take half of the places at most while others are due: the
+    ones that fail are due again on every run."""
+    moved = [task for task in due if is_moved(task)]
+    others = [task for task in due if not is_moved(task)]
+    return (moved[: max(limit // 2, limit - len(others))] + others)[:limit]
+
+
 def settle_tasks(
     con, issuers: IssuerLog, *, provider: str, table: str, key_column: str, keys: dict, history: bool = False
-) -> None:
+) -> dict:
     """Bring an enrichment table, and the raw files it is about, in line with
     today's mapping (``keys``: symbol → lei / cik).
 
@@ -104,18 +121,22 @@ def settle_tasks(
     had fetched and re-downloaded the same newest ~100 filings every night (the
     observed ~115-symbol coverage plateau). The issuer log says when each
     listing was last checked; a ticker that changed hands takes its new
-    issuer, and starts from nothing."""
+    issuer, and is due. Returns the keys to work with (``IssuerLog.settle``)."""
     import pandas as pd
 
     if not keys:
-        return
+        return keys
     known = dict(con.execute(f"SELECT symbol, {key_column} FROM {table}").fetchall())
-    issuers.settle(provider, keys, known)
-    rows = [issuers.rows.get((provider, symbol)) or {} for symbol in keys]
+    keys = issuers.settle(provider, keys, known)
+    if not keys:
+        return keys
+    moved = issuers.moved[provider]
+    rows = [{} if symbol in moved else issuers.rows.get((provider, symbol)) or {} for symbol in keys]
     frame = pd.DataFrame(
         {
             "symbol": list(keys),
             "issuer": list(keys.values()),
+            "moved": [symbol in moved for symbol in keys],
             "checked_at": pd.array([row.get("checked_at") for row in rows], dtype="Float64"),
             "depth": pd.array([row.get("history_depth") for row in rows], dtype="Int64"),
         }
@@ -134,5 +155,12 @@ def settle_tasks(
             f" SELECT symbol, issuer, {', '.join(names.values())} FROM settled_tasks"
             f" ON CONFLICT (symbol) DO UPDATE SET {', '.join(updates)}, {key_column} = excluded.{key_column}"
         )
+        # due until their source has answered for the new issuer, however
+        # often this database has asked since
+        con.execute(
+            f"UPDATE {table} SET {', '.join(f'{name} = NULL' for name in names)}"
+            " WHERE symbol IN (SELECT symbol FROM settled_tasks WHERE moved)"
+        )
     finally:
         con.unregister("settled_tasks")
+    return keys

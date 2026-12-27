@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import zipfile
 
+import pytest
+
 from crible.providers.edgar_fsds import frames_from_fsds, iter_fsds
 
 
@@ -503,3 +505,62 @@ def test_an_amendment_stays_when_its_archive_does_not_come_down(tmp_path, monkey
     for file in tmp_path.glob("raw/provider=edgar-fsds/symbol=X/*"):
         file.unlink()
     assert night([(2024, 2), (2024, 1)], **{"2024q1": first})["2023-12-31"] == 1000.0
+
+
+def _members_zip(**members: str) -> bytes:
+    import io
+
+    body = io.BytesIO()
+    with zipfile.ZipFile(body, "w") as bundle:
+        for name, text in members.items():
+            bundle.writestr(f"{name}.txt", text)
+    return body.getvalue()
+
+
+@pytest.mark.parametrize(
+    "broken",
+    [
+        _members_zip(sub=SUB),
+        _members_zip(num=NUM),
+        _members_zip(sub=SUB, num="<html>maintenance</html>"),
+        _members_zip(sub=SUB, num=""),
+        _members_zip(sub=SUB, num=NUM.splitlines()[0]),
+        _members_zip(sub="adsh\tcik\n1\t2\n", num=NUM),
+        # cut in the middle of a line: the number of that line may be, too
+        _members_zip(
+            sub=SUB, num=NUM + "0000320193-24-000001\tAssets\tus-gaap/2024\t\t20240930\t0\tUSD\t36498"
+        ),
+        # and so may the one of a line in the middle
+        _members_zip(sub=SUB, num=NUM + "0000320193-24-000001\tAssets\tus-gaap/2024\t\t2024\n" + NUM),
+        _members_zip(sub=SUB + "0001652044-25-000001\t1652", num=NUM),
+        _members_zip(sub=SUB, num=NUM).replace(b"391035000000", b"999935000000"),  # its checksum is wrong
+    ],
+)
+def test_a_quarter_that_is_not_whole_is_one_that_did_not_come_down(tmp_path, monkeypatch, broken) -> None:
+    """An archive without its figures passed for a quarter without a report:
+    the older one behind it won back what the newer had corrected, and the
+    broken file served as fresh for a month."""
+    from crible.compute.snapshot import latest_raw_frames
+    from crible.ingest.enrichment import run_fsds
+
+    monkeypatch.setenv("CRIBLE_DATA_DIR", str(tmp_path))
+    _us_universe(tmp_path, ["GOOGL"])
+    quarters = [(2025, 1), (2024, 1)]
+    newer = _fsds_zip(["20241231", "20231231"], revenue0=500.0)
+    older = _fsds_zip(["20231231", "20221231"], revenue0=100.0)
+
+    def night(first: bytes) -> tuple[dict, dict]:
+        for archive in tmp_path.glob("mirror/edgar-fsds/*.meta.json"):
+            archive.unlink()  # a runner has no mirror
+        http = _QuarterHttp({"2025q1": first, "2024q1": older})
+        outcome = run_fsds(quarters, ticker_map={"GOOGL": 1652044}, http=http)
+        income = latest_raw_frames(tmp_path, "GOOGL", provider="edgar-fsds")[("income", "annual")]
+        return outcome, {p[:4]: r for p, r in zip(income["period"], income["TotalRevenue"], strict=True)}
+
+    figures = {"2024": 500.0, "2023": 501.0, "2022": 101.0}
+    outcome, found = night(newer)
+    assert outcome["outage"] is None and found == figures
+    outcome, found = night(broken)
+    assert outcome["outage"].startswith("2025q1") and outcome["quarters"] == ["2024q1 (1)"]
+    assert found == figures
+    assert not (tmp_path / "mirror/edgar-fsds/2025q1.zip").exists()

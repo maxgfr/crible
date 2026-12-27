@@ -23,6 +23,10 @@ on:
         description: "Re-parse every matched ESEF filing with the current concept map (ignores the 90-day freshness gate)"
         type: boolean
         default: false
+      accept_reassigned:
+        description: "Accept the listings a run left out because too many changed issuer at once (the heartbeat says left_out)"
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -54,6 +58,10 @@ jobs:
       CRIBLE_SEC_USER_AGENT: "crible maxgolfier@gmail.com"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # the job may have waited for hours behind another publisher: the code
+          # of the event would then be older than the dataset it restores
+          ref: main
 
       - name: Complete or undo an interrupted publish
         env:
@@ -80,13 +88,6 @@ jobs:
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - run: uv python install 3.12
       - run: uv sync --locked
-
-      - name: Download the GLEIF ISIN→LEI mapping (never committed)
-        continue-on-error: true # the ESEF cycle self-skips without it
-        run: |
-          mkdir -p data
-          curl -fsSL --retry 3 -o data/isin-lei.zip \
-            https://mapping.gleif.org/api/v2/isin-lei/latest/download
 
       # the worldwide price series come from the yfinance crawl below (Europe-
       # first) + the optional Stooq worldwide dump (import-prices workflow); US
@@ -129,11 +130,14 @@ jobs:
         # esef_backfill (workflow_dispatch): one-shot re-parse of the whole
         # matched ESEF gisement after a concept-map widening — freshness gate
         # off, limit lifted; scheduled nightlies keep the 90-day cadence
+        env:
+          CRIBLE_ACCEPT_REASSIGNED: ${{ inputs.accept_reassigned && '1' || '' }}
         run: |
           uv run crible refresh --deadline 7200 --max-minutes 240 --esef-limit ${{ inputs.esef_backfill && '20000 --esef-max-age-days 0' || '1500' }} --edgar-bulk --fsds-quarters 2 --cvm-limit 1000 --twse-limit 3000
 
       - name: Export the static site artifacts (min-symbols gate)
-        run: uv run crible export-site --out site-data --min-symbols 50
+        # the manifest names the commit that was checked out, not the event's
+        run: GITHUB_SHA="$(git rev-parse HEAD)" uv run crible export-site --out site-data --min-symbols 50
 
       - name: Publish the rolling data-latest release assets
         env:

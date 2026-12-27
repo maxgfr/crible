@@ -383,6 +383,16 @@ class EsefClient:
         self._last_request = time.monotonic()
         return response
 
+    def _index(self, url: str, params: dict) -> dict:
+        """An answer of the index. One without its list is an error page, not
+        an index without an entry."""
+        response = self._get(url, params=params)
+        response.raise_for_status()
+        payload = response.json()
+        if not isinstance(payload, dict) or not isinstance(payload.get("data"), list):
+            raise RuntimeError(f"{url} answered without a list of entries")
+        return payload
+
     def filings_index(self, page_size: int = 100, page_number: int = 1) -> tuple[list[dict], int]:
         """One page of the FULL filings index, newest first.
 
@@ -393,11 +403,9 @@ class EsefClient:
             "page[number]": page_number,
             "sort": "-date_added",
         }
-        response = self._get(FILINGS_API, params=params)
-        response.raise_for_status()
-        payload = response.json()
+        payload = self._index(FILINGS_API, params)
         count = int(payload.get("meta", {}).get("count", 0) or 0)
-        return payload.get("data", []), count
+        return payload["data"], count
 
     def entities_index(self, page_size: int = 100, page_number: int = 1) -> tuple[list[tuple[str, str]], int]:
         """One page of the entities index as (LEI, name) pairs.
@@ -406,12 +414,10 @@ class EsefClient:
         listed here even when FinanceDatabase ships its listing without an
         ISIN. Rows without an identifier are dropped."""
         params = {"page[size]": page_size, "page[number]": page_number}
-        response = self._get(ENTITIES_API, params=params)
-        response.raise_for_status()
-        payload = response.json()
+        payload = self._index(ENTITIES_API, params)
         count = int(payload.get("meta", {}).get("count", 0) or 0)
         pairs = []
-        for row in payload.get("data", []):
+        for row in payload["data"]:
             attributes = row.get("attributes", {})
             lei, name = attributes.get("identifier"), attributes.get("name")
             # the live index also carries filers keyed by national codes
@@ -427,9 +433,7 @@ class EsefClient:
             "filter": json.dumps([{"name": "entity.identifier", "op": "eq", "val": lei}]),
             "sort": "-date_added",
         }
-        response = self._get(FILINGS_API, params=params)
-        response.raise_for_status()
-        return response.json().get("data", [])
+        return self._index(FILINGS_API, params)["data"]
 
     def fetch_xbrl_json(self, filing: dict) -> dict | None:
         attributes = filing.get("attributes", {})
