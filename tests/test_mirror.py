@@ -325,11 +325,14 @@ def test_a_ticker_directory_that_lost_its_currencies_replaces_nothing(tmp_path, 
 
     with pytest.raises(MirrorError, match="not the data asked for"):
         night(100, 0)  # nor does it make a first copy
-    assert night(100, 100) == ("downloaded", 100)
-    for lost in ((100, 0), (100, 79), (79, 79)):
+    # and a first copy is held to the same: nothing is there to compare it with
+    with pytest.raises(MirrorError, match="not the data asked for"):
+        night(10_000, 1)
+    assert night(10_000, 10_000) == ("downloaded", 10_000)
+    for lost in ((10_000, 0), (10_000, 7_999), (7_999, 7_999)):
         told, held = night(*lost)
-        assert held == 100 and "not the data asked for" in told["last_good"]
-    assert night(100, 80) == ("downloaded", 80)
+        assert held == 10_000 and "not the data asked for" in told["last_good"]
+    assert night(10_000, 8_000) == ("downloaded", 8_000)
 
 
 def test_the_last_failure_stands_until_the_source_answers(tmp_path) -> None:

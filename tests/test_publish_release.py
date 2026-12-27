@@ -157,6 +157,7 @@ else:
 RAW = "raw/provider=edgar/symbol=AAPL/income-annual-001766000000000.parquet"
 SITE_JSON = ["presets.json", "providers.json", "status.json"]
 # the site's name of a table → where the dataset has it
+REFERENCES = ("mirror/fx/rates.json", "mirror/defeatbeta/company_tickers.json")
 TABLES = {"universe.parquet": "universe.parquet", "snapshot.parquet": "snapshot/snapshot.parquet"}
 
 
@@ -226,8 +227,9 @@ class Release:
         for name in ("universe.parquet", "snapshot.parquet", NEW_SHARD, *SITE_JSON):
             (site / name).write_text(_table(f"{generation} {name}"))
         (site / "manifest.json").write_bytes(_manifest(generation, symbols))
-        (data / RAW).parent.mkdir(parents=True, exist_ok=True)
-        (data / RAW).write_text(_table(f"{generation} {RAW}"))
+        for name in (RAW, *REFERENCES):
+            (data / name).parent.mkdir(parents=True, exist_ok=True)
+            (data / name).write_text(_table(f"{generation} {name}"))
         for name, source in TABLES.items():
             shutil.copy(site / name, data / source)
         (site / "inventory.json").unlink(missing_ok=True)
@@ -594,7 +596,7 @@ EUR = ("cap_eur", "revenue_eur")
         ({"eur_filled": dict.fromkeys(EUR, 90)}, {"eur_filled": dict.fromkeys(EUR, 45)}, None),
         ({"eur_filled": {"revenue_eur": 0}}, {}, None),  # nothing online to lose
         ({"stores": ["issuers.parquet", "raw"]}, {"stores": ["raw"]}, "would lose issuers.parquet, which"),
-        ({"stores": ["mirror/fx/rates.json"]}, {}, "would lose mirror/fx/rates.json"),
+        ({"stores": ["events", "raw"]}, {}, "would lose events, which"),
         ({"stores": ["raw", "snapshot", "universe.parquet"]}, {}, None),
     ],
 )
@@ -617,6 +619,18 @@ def test_a_dataset_that_lost_a_part_is_refused(release, live, new, refusal) -> N
     assert done.returncode == 1 and refusal in done.stderr
     assert release.state["calls"] == 0 and release.generations() == OLD
     assert release.run(CRIBLE_ALLOW_SHRINK="1").returncode == 0
+
+
+@pytest.mark.parametrize("reference", REFERENCES)
+def test_a_dataset_without_a_reference_is_refused(release, reference) -> None:
+    """The live release had neither the mirror nor a list of its stores: a
+    first night without the currencies of the statements went through, with
+    every amount in euros filled, and wrong."""
+    (release.repo / "data" / reference).unlink()
+    done = release.run(CRIBLE_ALLOW_SHRINK="1")
+    assert done.returncode == 1 and f"no {reference} in data" in done.stderr
+    assert release.state["calls"] == 0 and release.generations() == OLD
+    assert release.run(CRIBLE_ALLOW_LOSS="1").returncode == 0
 
 
 def test_an_empty_export_is_refused(release) -> None:

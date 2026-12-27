@@ -81,8 +81,9 @@ from the mirror. This is the "self-hosted at the call level" contract.
 Two small mirrors are published with the dataset: the ECB rates and the filers'
 statement currencies (`mirror/fx/rates.json`, `mirror/defeatbeta/company_tickers.json`).
 Every run asks their source again, and has the last-good copy when it is down.
-Every job that publishes asks for them, and a publish without the amounts in
-euros the live release has is refused (`scripts/publish-data-release.sh`).
+Every job that publishes asks for them, and a publish without them, or without
+the amounts in euros the live release has, is refused
+(`scripts/publish-data-release.sh`).
 
 **A source that comes back with a fraction is a source that is down.** The copy
 held stays, and the next run asks again, when the universe has under 80% of the

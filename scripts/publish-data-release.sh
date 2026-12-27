@@ -43,11 +43,13 @@
 #   - SHRINK: snapshot_symbols may not fall below 90% of the live value — a
 #     run that restored nothing (or crawled into a wall) would otherwise
 #     replace a big dataset with a thin one. Nor may universe_rows fall below
-#     80%, or any *_eur column below half of its live count (`eur_filled`; a
-#     tenth of the companies next to a manifest from before that field): the
-#     exchange rates were missing. And the archive has every store the live one
-#     has (`stores`: issuers.parquet, the reference mirrors...): a run on older
-#     code leaves out the ones it does not know. Override: CRIBLE_ALLOW_SHRINK=1.
+#     80%. Override: CRIBLE_ALLOW_SHRINK=1, for these two alone.
+#   - LOSS: the archive has the exchange rates and the currencies of the
+#     statements, whatever the live one has. Next to a live release, no *_eur
+#     column falls below half of its live count (`eur_filled`; a tenth of the
+#     companies next to a manifest from before that field), and no store of the
+#     live archive is missing (`stores`): a run on older code leaves out the
+#     ones it does not know. Override: CRIBLE_ALLOW_LOSS=1.
 #   No live release (or a legacy one without manifest.json) = first publish:
 #   nothing to protect, the guards are skipped. A dataset without a restore
 #   record (first run after this guard shipped, or a from-scratch local data
@@ -114,6 +116,12 @@ trap 'rm -rf "$workdir"' EXIT
 
 # what the archive will hold: an incomplete dataset stops here
 python3 src/crible/dataset.py data "$data_dir" >"$workdir/data-files"
+for reference in mirror/fx/rates.json mirror/defeatbeta/company_tickers.json; do
+  if ! grep -qx "$reference" "$workdir/data-files" && [ "${CRIBLE_ALLOW_LOSS:-}" != 1 ]; then
+    echo "refusing to release: no $reference in $data_dir — run \`crible ingest --fetch-fx\` and compute again (override: CRIBLE_ALLOW_LOSS=1)" >&2
+    exit 1
+  fi
+done
 
 # ---- pre-publish guards (see header) ----------------------------------------
 live_exists=0

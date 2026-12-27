@@ -613,37 +613,30 @@ def _heal_fx(data):
 
 
 # the directory of 2026-12-27 has a currency for each of its 10,327 filers
-MIN_CURRENCIES_SHARE = 0.8
+MIN_CURRENCIES = 8_000
 
 
 def _heal_statement_currencies(data):
     """Mirror the SEC directory with each filer's financial currency (daily):
     the snapshot prices ADRs in the currency of their statements. One without
-    the currencies, or with a fraction of those held, is no such directory."""
-    import json
-
+    the currencies, or with a fraction of them, is no such directory."""
     from crible.compute.snapshot import STATEMENT_CURRENCIES_FILE, STATEMENT_CURRENCIES_URL
-    from crible.ingest.mirror import fetch_if_stale, mirror_path
+    from crible.ingest.mirror import fetch_if_stale
     from crible.providers.edgar import is_ticker_directory
 
-    def currencies(directory) -> int:
-        if not is_ticker_directory(directory):
-            return 0
-        return sum(bool(str(entry.get("financial_currency") or "").strip()) for entry in directory.values())
+    def has_currencies(directory) -> bool:
+        return is_ticker_directory(directory) and MIN_CURRENCIES <= sum(
+            bool(str(entry.get("financial_currency") or "").strip()) for entry in directory.values()
+        )
 
     source, name = STATEMENT_CURRENCIES_FILE
-    try:
-        held = currencies(json.loads(mirror_path(data, source, name).read_text(encoding="utf-8")))
-    except (OSError, ValueError):
-        held = 0
-    needed = max(1, MIN_CURRENCIES_SHARE * held)
     mirrored = fetch_if_stale(
         data,
         source,
         name,
         STATEMENT_CURRENCIES_URL,
         max_age_seconds=20 * 3600,
-        expects=lambda directory: currencies(directory) >= needed,
+        expects=has_currencies,
     )
     return _served(data, source, name, mirrored.source)
 
