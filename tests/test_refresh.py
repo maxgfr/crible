@@ -423,3 +423,41 @@ def test_a_refresh_whose_crawl_failed_everywhere_reports_the_outage(tmp_path, mo
     )
     assert result["fetched"] == 0 and result["failed"] > 0
     assert json.loads((tmp_path / "status.json").read_text())["providers"]["yfinance"] == "outage"
+
+
+def test_a_rebuild_without_rows_is_a_failure_when_a_snapshot_is_there(refresh_env, monkeypatch) -> None:
+    """compute published nothing and said 0 rows; the export found the
+    snapshot of the day before, and the job sent it out as today's."""
+    from typer.testing import CliRunner
+
+    import crible.ingest.service as service
+    from crible.cli import app
+
+    def night() -> dict:
+        return run_refresh(
+            deadline_seconds=60,
+            fetch_universe=fixture_frame,
+            provider=FakeYfProvider(),
+            price_provider=FakePriceProvider(),
+            edgar_client=FakeEdgarDirectory(),
+        )
+
+    monkeypatch.setattr(service, "publish_incremental", lambda *a, **k: pd.DataFrame())
+    assert "compute_error" not in night()  # nothing online to be mistaken for
+    monkeypatch.undo()
+    monkeypatch.setenv("CRIBLE_DATA_DIR", str(refresh_env))
+    monkeypatch.setenv("CRIBLE_BOOTSTRAP_SAMPLE", "AIR.PA,SAP.DE")
+    assert "compute_error" not in night()
+
+    snapshot = refresh_env / "snapshot" / "snapshot.parquet"
+    before = snapshot.read_bytes()
+    monkeypatch.setattr(service, "publish_incremental", lambda *a, **k: pd.DataFrame())
+    result = night()
+    assert "no row" in result["compute_error"]
+    assert snapshot.read_bytes() == before
+    heartbeat = json.loads((refresh_env / "status.json").read_text())
+    assert heartbeat["last_refresh"]["compute_error"] == result["compute_error"]
+
+    # the job stops there: the steps that export and publish do not run
+    monkeypatch.setattr(service, "run_refresh", lambda **_: result)
+    assert CliRunner().invoke(app, ["refresh"]).exit_code == 1

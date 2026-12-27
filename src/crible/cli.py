@@ -660,6 +660,8 @@ def refresh(
         twse_limit=twse_limit,
     )
     typer.echo(json.dumps(result, indent=2, default=str))
+    if result.get("compute_error"):
+        _fail(f"nothing to publish: {result['compute_error']}")
 
 
 @app.command("mcp")

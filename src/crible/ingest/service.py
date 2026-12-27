@@ -18,7 +18,7 @@ from typing import Callable
 import duckdb
 
 from crible import config
-from crible.compute.snapshot import ComputeBusy, ComputeStopped, publish_incremental
+from crible.compute.snapshot import SNAPSHOT_NAME, ComputeBusy, ComputeStopped, publish_incremental
 from crible.ingest.backoff import BackoffPolicy
 from crible.ingest.budget import TokenBucket
 from crible.ingest.crawler import Crawler, CrawlOutcome
@@ -791,7 +791,13 @@ class _YfPriceAdapter:
         return bars.reset_index() if bars is not None and not bars.empty else None
 
 
+class EmptyRebuildError(RuntimeError):
+    """The compute found nothing to publish where a snapshot is published."""
+
+
 def run_compute(should_stop: Callable[[], bool] | None = None) -> int:
+    """Rows published, 0 when there was nothing to do. A rebuild without a row
+    next to a snapshot raises: who exports it would send out an old one."""
     data = config.data_dir()
     if not (data / "universe.parquet").exists() and config.database_path().exists():
         # self-heal installs bootstrapped before universe export existed
@@ -823,6 +829,8 @@ def run_compute(should_stop: Callable[[], bool] | None = None) -> int:
         log.info("compute: no raw changes since last build — snapshot unchanged")
         return 0
     if snapshot.empty:
+        if (data / "snapshot" / SNAPSHOT_NAME).exists():
+            raise EmptyRebuildError("the rebuild has no row — the previous snapshot stays")
         log.info("compute: no raw data yet — skipping publish")
         return 0
     log.info("compute: published %d rows × %d columns", len(snapshot), len(snapshot.columns))
@@ -958,7 +966,11 @@ def run_refresh(
         save_bucket(crawler.budget, budget_state)  # prices spend the window too
 
     result["pruned"] = prune_raw(data)
-    result["snapshot_rows"] = run_compute()
+    try:
+        result["snapshot_rows"] = run_compute()
+    except EmptyRebuildError as exc:
+        log.error("compute: %s", exc)
+        result.update(snapshot_rows=0, compute_error=str(exc))
     result["took_seconds"] = round(time.monotonic() - started, 1)
     _publish_heartbeat(
         data,
@@ -970,7 +982,16 @@ def run_refresh(
         ),
         last_refresh={
             k: result[k]
-            for k in ("fetched", "failed", "pruned", "snapshot_rows", "universe_restored", "took_seconds")
+            for k in (
+                "fetched",
+                "failed",
+                "pruned",
+                "snapshot_rows",
+                "compute_error",
+                "universe_restored",
+                "took_seconds",
+            )
+            if k in result
         },
         last_cycle={"fetched": result["fetched"], "failed": result["failed"]},
     )
