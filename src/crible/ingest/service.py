@@ -891,9 +891,11 @@ class EmptyRebuildError(RuntimeError):
     """The compute found nothing to publish where a snapshot is published."""
 
 
-def run_compute(should_stop: Callable[[], bool] | None = None) -> int:
+def run_compute(should_stop: Callable[[], bool] | None = None, *, publishing: bool = False) -> int:
     """Rows published, 0 when there was nothing to do. A rebuild without a row
-    next to a snapshot raises: who exports it would send out an old one."""
+    next to a snapshot raises: who exports it would send out an old one. So
+    does, for a run that is ``publishing``, a compute that did not take place
+    (another one at work, or a stop); the loop has its next turn."""
     data = config.data_dir()
     if not (data / "universe.parquet").exists() and config.database_path().exists():
         # self-heal installs bootstrapped before universe export existed
@@ -911,15 +913,17 @@ def run_compute(should_stop: Callable[[], bool] | None = None) -> int:
             con.close()
     try:
         snapshot = publish_incremental(data, should_stop=should_stop)
-    except ComputeStopped:
+    except (ComputeStopped, ComputeBusy) as exc:
+        if publishing:
+            raise
+        if isinstance(exc, ComputeBusy):
+            # the ingest loop and a manual `crible compute` on one data directory:
+            # the other one publishes, this one must not write over it
+            log.warning("compute: %s — skipped", exc)
+            return 0
         # a 38 min rebuild outlives the container's stop grace period: the
         # previous snapshot and base stay, the next start redoes the work
         log.info("compute: stopped before publishing")
-        return 0
-    except ComputeBusy as exc:
-        # the ingest loop and a manual `crible compute` on one data directory:
-        # the other one publishes, this one must not write over it
-        log.warning("compute: %s — skipped", exc)
         return 0
     if snapshot is None:
         log.info("compute: no raw changes since last build — snapshot unchanged")
@@ -1063,10 +1067,10 @@ def run_refresh(
 
     result["pruned"] = prune_raw(data)
     try:
-        result["snapshot_rows"] = run_compute()
-    except EmptyRebuildError as exc:
+        result["snapshot_rows"] = run_compute(publishing=True)
+    except (EmptyRebuildError, ComputeBusy, ComputeStopped) as exc:
         log.error("compute: %s", exc)
-        result.update(snapshot_rows=0, compute_error=str(exc))
+        result.update(snapshot_rows=0, compute_error=str(exc) or "stopped before publishing")
     result["took_seconds"] = round(time.monotonic() - started, 1)
     _publish_heartbeat(
         data,
@@ -1081,11 +1085,11 @@ def run_refresh(
             for k in (
                 "fetched",
                 "failed",
+                "crawl_stopped",
                 "pruned",
                 "snapshot_rows",
                 "compute_error",
                 "universe_restored",
-                "crawl_stopped",
                 "took_seconds",
             )
             if k in result

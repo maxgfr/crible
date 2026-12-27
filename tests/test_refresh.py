@@ -461,3 +461,82 @@ def test_a_rebuild_without_rows_is_a_failure_when_a_snapshot_is_there(refresh_en
     # the job stops there: the steps that export and publish do not run
     monkeypatch.setattr(service, "run_refresh", lambda **_: result)
     assert CliRunner().invoke(app, ["refresh"]).exit_code == 1
+
+
+def test_a_refresh_that_could_not_compute_is_a_failure(refresh_env) -> None:
+    """« Another compute is running » gave 0 rows, like « nothing changed »,
+    and the job went on to publish the snapshot of the day before."""
+    from typer.testing import CliRunner
+
+    import crible.ingest.service as service
+    from crible.cli import app
+    from crible.compute.snapshot import ComputeStopped, compute_lock
+
+    kwargs = dict(
+        deadline_seconds=60,
+        fetch_universe=fixture_frame,
+        price_provider=FakePriceProvider(),
+        edgar_client=FakeEdgarDirectory(),
+    )
+    with compute_lock(refresh_env):
+        result = run_refresh(provider=FakeYfProvider(), **kwargs)
+        assert "another compute is running" in result["compute_error"]
+        assert service.run_compute() == 0  # the loop has its next turn
+    assert not (refresh_env / "snapshot").exists()
+    with pytest.raises(ComputeStopped):
+        service.run_compute(should_stop=lambda: True, publishing=True)
+    assert "compute_error" not in run_refresh(provider=FakeYfProvider(), **kwargs)
+    assert "compute_error" not in run_refresh(provider=FakeYfProvider(), **kwargs)  # nothing changed
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(service, "run_refresh", lambda **_: result)
+        assert CliRunner().invoke(app, ["refresh"]).exit_code == 1
+
+
+def test_the_heartbeat_says_what_the_night_did_not_get(refresh_env, monkeypatch) -> None:
+    """A crawl ended by a 429, prices nobody had a request left for and the
+    rates of the day before: the three read « ok »."""
+    import httpx
+
+    from crible.ingest import service
+    from crible.providers.base import RateLimitedError
+
+    class Refused(FakeYfProvider):
+        def fetch_statements(self, symbol):
+            raise RateLimitedError("429")
+
+    rates = refresh_env / "mirror/fx/rates.json"
+    rates.parent.mkdir(parents=True)
+    rates.write_text('{"rates": {"USD": 1.1}}')
+
+    class Down:
+        def __init__(self, **_) -> None: ...
+
+        def stream(self, *_, **__):
+            raise httpx.ConnectError("no route to host")
+
+        def close(self) -> None: ...
+
+    monkeypatch.setattr("httpx.Client", Down)
+    monkeypatch.setattr(service, "_make_crawler", _one_request(service._make_crawler))
+    run_refresh(
+        deadline_seconds=5,
+        fetch_universe=fixture_frame,
+        fetch_fx=True,
+        provider=Refused(),
+        price_provider=FakePriceProvider(),
+        edgar_client=FakeEdgarDirectory(),
+    )
+    status = json.loads((refresh_env / "status.json").read_text())
+    told = status["last_refresh"]
+    assert told["crawl_stopped"]
+    assert told["stages"]["prices"].startswith("stopped: budget, ")
+    assert told["stages"]["fx"] == "last_good: no route to host"
+    assert told["stages"]["statement_currencies"].startswith("outage: ")
+    assert status["providers"]["fx"] == "outage"
+
+
+def _one_request(make):
+    from crible.ingest.budget import TokenBucket
+
+    return lambda con, **kw: make(con, **{**kw, "budget": TokenBucket(capacity=1)})
