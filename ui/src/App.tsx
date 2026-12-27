@@ -331,17 +331,17 @@ export default function App() {
   // static mode: a column picked AFTER (or while) the screen ran was not read —
   // re-read the same page with it once the engine is idle (the API always
   // returns every column). One attempt per column set: a failing re-read must
-  // not retry forever.
+  // not retry forever. Once nothing is missing the attempt is over: the same
+  // column, removed then added again, is read again.
   const rereadFor = useRef("");
   useEffect(() => {
     if (!STATIC_MODE || running || ranQuery === null || !result?.rows.length) return;
     const have = result.rows[0];
     const missing = visibleColumns.filter((c) => !(c in have) && availableColumns.includes(c));
     const key = missing.join(",");
-    if (missing.length && rereadFor.current !== key) {
-      rereadFor.current = key;
-      runScreen(ranQuery, sort, page);
-    }
+    if (rereadFor.current === key) return;
+    rereadFor.current = key;
+    if (missing.length) runScreen(ranQuery, sort, page);
   }, [visibleColumns, running, result, ranQuery, sort, page, availableColumns, runScreen]);
 
   // an older dataset does not know its main listings: nothing to switch
