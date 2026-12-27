@@ -289,6 +289,15 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [route.q, route.sort, route.mainOnly]);
 
+  // The Screener pill and the wordmark lead to a bare #/ while the rows stay
+  // on screen: put the screen back in the address, or a refresh and a shared
+  // link would lose it. Nothing runs, and a query being typed stays.
+  useEffect(() => {
+    if (route.view !== "screener" || route.q !== null || ranQuery === null) return;
+    handledUrl.current = { q: ranQuery, sort: sort || DEFAULT_SORT, mainOnly };
+    navigate({ ...route, q: ranQuery, sort, mainOnly }, { replace: true });
+  }, [route, ranQuery, sort, mainOnly, navigate]);
+
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement | null;

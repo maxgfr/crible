@@ -93,6 +93,30 @@ describe("screen permalinks", () => {
   });
 });
 
+describe("coming back to the screener", () => {
+  it("keeps the screen in the address, without running it again", async () => {
+    window.location.hash = "#/?q=altman_z%20%3E%202.99&sort=-altman_z&listings=main";
+    mockApi();
+    render(<App />);
+    await waitFor(() => expect(rtl.getAllByText("AIR.PA").length).toBeGreaterThan(0));
+    const address = window.location.hash;
+
+    window.location.hash = "#/status";
+    await rtl.findByRole("heading", { name: "Status" });
+    window.location.hash = "#/"; // the Screener pill, and the wordmark
+    const input = (await rtl.findByLabelText("DSL query")) as HTMLInputElement;
+    expect(rtl.getAllByText("AIR.PA").length).toBeGreaterThan(0);
+    // what is on screen is what a refresh or a shared link brings back
+    await waitFor(() => expect(window.location.hash).toBe(address));
+
+    fireEvent.change(input, { target: { value: "altman_z > 5" } });
+    window.location.hash = "#/";
+    await waitFor(() => expect(window.location.hash).toBe(address));
+    expect(input.value).toBe("altman_z > 5"); // a query being typed stays
+    expect(screenCalls.length).toBe(1);
+  });
+});
+
 // a screen endpoint whose responses resolve only when the test says so —
 // the shape of a slow first load racing a faster follow-up
 function deferredScreenApi() {
