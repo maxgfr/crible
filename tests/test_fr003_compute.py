@@ -1560,6 +1560,15 @@ def test_roic_undefined_on_a_pretax_loss_or_negative_capital() -> None:
     assert compute_extras(canonical)["roic"].isna().all()
 
 
+def test_roic_undefined_when_the_operations_lose_money_and_the_company_does_not() -> None:
+    """Mauna Kea in 2025: a debt written off, and a ROIC of 300 %."""
+    canonical = _new_indicators_canonical()
+    assert canonical.loc["2025", "earnings_before_interest_and_taxes"] > 0
+    canonical["operating_income"] = [10.0] * 4 + [-5.0]
+    out = compute_extras(canonical)["roic"]
+    assert pd.isna(out["2025"]) and pd.notna(out["2024"])
+
+
 def test_roic_undefined_when_cash_nearly_cancels_the_capital() -> None:
     """000858.SZ: cash ≈ equity + debt left a residue of capital and a ROIC
     of 1,219× (banks likewise) — under a tenth of total assets is no base."""

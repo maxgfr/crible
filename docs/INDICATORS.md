@@ -3,12 +3,17 @@
 **EN** — Every score and derived metric crible computes, with its formula (in crible's
 canonical field names), how to read it, and honest caveats. Every value is traceable to
 its inputs, and **a missing input propagates as `NaN` — never imputed**; the snapshot's
-`missing_inputs` column names the absent fields.
+`missing_inputs` column names the absent fields. The columns that describe the listing
+today (`price_asof`, `cap_eur`, `cap_rank_global`, `top10k`, the name, the sector…) are the same
+on every row of a company, whatever the fiscal year; the ratios on the price are on the latest
+row alone.
 
 **FR** — Chaque score et métrique dérivée calculés par crible, avec sa formule (dans les
 noms de champs canoniques de crible), sa lecture et ses limites assumées. Chaque valeur
 est traçable jusqu'à ses entrées, et **une entrée manquante se propage en `NaN` — jamais
-imputée** ; la colonne `missing_inputs` du snapshot nomme les champs absents.
+imputée** ; la colonne `missing_inputs` du snapshot nomme les champs absents. Les colonnes qui
+décrivent la ligne aujourd'hui (`price_asof`, `cap_eur`, `cap_rank_global`, `top10k`, le nom, le
+secteur…) sont les mêmes sur chaque exercice ; les ratios de cours ne sont que sur le dernier.
 
 > All formulas are verified two ways: hand-computed unit tests (`tests/test_fr003_compute.py`,
 > `tests/test_fr015_ranks.py`) and an independent recomputation from the published snapshot.
@@ -856,7 +861,8 @@ en 10 (un recalcul complet les applique) :
 tax_rate         = income_tax_expense / income_before_tax     (clipped to 0–50 %, NaN on a pretax loss)
 NOPAT            = EBIT × (1 − tax_rate)
 invested_capital = total_equity + total_debt − cash_and_equivalents   (averaged over the year)
-roic             = NOPAT / invested_capital                   (NaN when invested capital < 10 % of total assets)
+roic             = NOPAT / invested_capital                   (NaN when invested capital < 10 % of total assets,
+                                                               or when EBIT > 0 on an operating loss)
 ```
 
 **EN** — What the operating business earns, after tax, on the capital shareholders and lenders
@@ -864,7 +870,10 @@ put in. Unlike ROE it cannot be inflated by leverage; unlike ROA it ignores idle
 sustained ROIC above the cost of capital (~8–10 %) is the signature of a moat. The averaged
 capital needs a prior year, so the first period is `NaN`. Capital under a tenth of total assets
 is no denominator: when cash nearly cancels equity + debt (000858.SZ read 1,219×) or deposits
-sit outside « debt » (banks), the quotient is a rounding residue, not a return.
+sit outside « debt » (banks), the quotient is a rounding residue, not a return. Above that,
+**a ROIC over 100 % is what the formula says** of a company whose cash is most of its equity
+(Hermès in 2023, Planisware): it earns a year's capital in a year. An EBIT that is positive on an
+operating loss is a one-off gain, not a return.
 
 **FR** — Ce que l'activité gagne, après impôt, sur le capital apporté par les actionnaires et
 les prêteurs. Contrairement au ROE, le levier ne peut pas le gonfler ; contrairement au ROA, la
@@ -872,7 +881,10 @@ trésorerie dormante n'y pèse pas. Un ROIC durablement au-dessus du coût du ca
 signe un avantage concurrentiel. Le capital moyen exige l'exercice précédent : la première
 période vaut `NaN`. Un capital inférieur au dixième de l'actif n'est pas un dénominateur :
 quand la trésorerie annule presque capitaux propres + dette (000858.SZ affichait 1 219×) ou que
-les dépôts sortent de la « dette » (banques), le quotient est un résidu d'arrondi.
+les dépôts sortent de la « dette » (banques), le quotient est un résidu d'arrondi. Au-delà, **un
+ROIC supérieur à 100 % est bien ce que dit la formule** d'une société dont la trésorerie fait
+l'essentiel des capitaux propres (Hermès en 2023, Planisware). Un EBIT positif sur une perte
+d'exploitation est un gain exceptionnel, pas une rentabilité.
 
 ---
 

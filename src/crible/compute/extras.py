@@ -87,7 +87,10 @@ def compute_extras(canonical: pd.DataFrame, price: pd.Series | None = None) -> p
     capital = c["total_equity"] + c["total_debt"] - c["cash_and_equivalents"]
     invested = average(capital)
     meaningful = invested >= MIN_INVESTED_CAPITAL_SHARE * average(c["total_assets"])
-    out["roic"] = ebit * (1 - tax_rate) / invested.where((invested > 0) & meaningful)
+    # a gain on the side is no return on operations that lose money (Mauna Kea:
+    # a debt written off, 300 % on an operating margin of -63 %)
+    operating = ebit.mask((ebit > 0) & (c["operating_income"] < 0))
+    out["roic"] = operating * (1 - tax_rate) / invested.where((invested > 0) & meaningful)
     # CROIC: the cash version of ROIC — free cash flow over the SAME average
     # invested capital and the same floor, so the two are comparable line by
     # line (a ROIC the cash never follows is an accrual story)
