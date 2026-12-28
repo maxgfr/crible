@@ -308,3 +308,29 @@ def test_the_companies_are_told_apart_once(tmp_path, monkeypatch) -> None:
     rows = _rows(*lines).drop(columns=["isin", "company_group", "name", "country", "primary_listing"])
     assert finalize_snapshot(rows, _universe_of(tmp_path, lines))["main_listing"].tolist() == [True, False]
     assert calls == [1]
+
+
+def test_a_fraction_of_a_share_is_never_the_main_listing(tmp_path) -> None:
+    """Nestlé's Canadian receipt has a broken filing (105 billion of profit), so
+    it joins no company: it was shown as one, next to Nestlé."""
+    broken = {"net_income": 105.0, "total_assets": 846.0, "revenue": 1207.0, "market_cap": None}
+    assert _mains(
+        tmp_path,
+        {"symbol": "ACME.PA"},
+        {"symbol": "ACME.TO", "name": "Acme CDR (CAD Hedged)", "isin": "CA0000000001", **broken},
+        {"symbol": "ACME34.SA", "name": "ACME DRN", "net_income": 3.0, "total_assets": 7.0, "revenue": 5.0},
+    ) == ["ACME.PA"]
+
+
+def test_the_australian_isin_of_a_foreign_company_is_not_its_home(tmp_path) -> None:
+    """Sydney gives its line on a foreign share an ISIN of its own: Glencore's
+    main listing is London, where it trades, not GLC.AX."""
+    (tmp_path / "caps").mkdir()
+    pd.DataFrame(
+        [("ACM.AX", 10.0, 10.0, "EUR"), ("ACME.L", 10.0, 1000.0, "EUR")],
+        columns=["symbol", "close", "volume", "currency"],
+    ).to_parquet(tmp_path / "caps" / "tradingview.parquet")
+    sydney = {"symbol": "ACM.AX", "isin": "AU0000000001", "primary_listing": True}
+    london = {"symbol": "ACME.L", "isin": "JE0000000001", "primary_listing": True}
+    assert _mains(tmp_path, {**sydney, "country": "CH"}, {**london, "country": "CH"}) == ["ACME.L"]
+    assert _mains(tmp_path, {**sydney, "country": "AU"}, {**london, "country": "AU"}) == ["ACM.AX"]

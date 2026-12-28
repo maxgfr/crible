@@ -206,24 +206,38 @@ def main_listing(rows: pd.DataFrame, company: pd.Series, data_dir: Path | str) -
     per company. In order: it has a market value; it is the share, not a
     depositary receipt; it trades in the company's country; in the country of
     its ISIN; it is the ISIN's ``primary_listing``; the largest turnover; the
-    shortest symbol."""
+    shortest symbol. A Brazilian or Canadian receipt is never one: it has no
+    price, and on its own it is a share listed elsewhere, under a filing that
+    does not agree (Nestlé's)."""
     return rows["symbol"].isin(set(_main(_latest(rows), company, data_dir)))
 
 
 def _main(listings: pd.DataFrame, company: pd.Series, data_dir: Path | str) -> list[str]:
     """The main listing of each company."""
+    from crible.compute.snapshot import is_fractional_receipt
+
     venue = venue_country(listings.index)
 
     def column(name: str) -> pd.Series:
         return listings[name] if name in listings else pd.Series(None, index=listings.index, dtype=object)
 
+    # Sydney's line on a foreign share has an Australian ISIN of its own, which
+    # says nothing of the company's home (Glencore)
+    isin_country = column("isin").astype("string").str[:2]
+    foreign = (column("country").astype("string") != "AU").fillna(False)
+    isin_country = isin_country.mask((isin_country == "AU").fillna(False) & foreign)
+    names = column("name")
+    fraction = [
+        is_fractional_receipt(symbol, name if isinstance(name, str) else None)
+        for symbol, name in zip(listings.index, names, strict=True)
+    ]
     order = pd.DataFrame(
         {
             "company": company,
             "priced": column("market_cap").notna(),
             "share": ~_flag(listings, "depositary_receipt"),
             "home": (venue == column("country")).fillna(False).astype(bool),
-            "isin_home": (venue == column("isin").astype("string").str[:2]).fillna(False).astype(bool),
+            "isin_home": (venue == isin_country).fillna(False).astype(bool),
             "primary": _flag(listings, "primary_listing"),
             "turnover": _turnover(data_dir).reindex(listings.index).fillna(0.0),
             "length": listings.index.str.len(),
@@ -231,7 +245,7 @@ def _main(listings: pd.DataFrame, company: pd.Series, data_dir: Path | str) -> l
         }
     )
     best_first = ["priced", "share", "home", "isin_home", "primary", "turnover"]
-    order = order.sort_values(
+    order = order[~pd.Series(fraction, index=listings.index, dtype=bool)].sort_values(
         ["company", *best_first, "length", "symbol"],
         ascending=[True] + [False] * len(best_first) + [True, True],
     )
