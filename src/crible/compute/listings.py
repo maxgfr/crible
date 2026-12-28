@@ -144,8 +144,10 @@ def _flag(listings: pd.DataFrame, column: str) -> pd.Series:
 
 
 def _turnover(data_dir: Path | str) -> pd.Series:
-    """symbol → the last day's turnover in euros (cap census), empty without it."""
-    from crible.providers.fx import load_rates
+    """symbol → the last day's turnover in euros (cap census), empty without it.
+    London, Johannesburg and Tel Aviv are quoted there in the hundredth of their
+    currency, which has no rate of its own."""
+    from crible.providers.fx import MINOR_UNITS, load_rates
 
     try:
         census = pd.read_parquet(
@@ -154,6 +156,7 @@ def _turnover(data_dir: Path | str) -> pd.Series:
     except (OSError, ValueError, KeyError):
         return pd.Series(dtype=float)
     rates = {"EUR": 1.0, **(load_rates(data_dir) or {})}
+    rates |= {unit: rates[major] * per for unit, (major, per) in MINOR_UNITS.items() if major in rates}
     census = census.dropna(subset=["symbol"]).drop_duplicates("symbol").set_index("symbol")
     return census["volume"] * census["close"] / census["currency"].map(rates)
 

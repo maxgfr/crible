@@ -334,3 +334,26 @@ def test_the_australian_isin_of_a_foreign_company_is_not_its_home(tmp_path) -> N
     london = {"symbol": "ACME.L", "isin": "JE0000000001", "primary_listing": True}
     assert _mains(tmp_path, {**sydney, "country": "CH"}, {**london, "country": "CH"}) == ["ACME.L"]
     assert _mains(tmp_path, {**sydney, "country": "AU"}, {**london, "country": "AU"}) == ["ACM.AX"]
+
+
+def test_london_trades_in_pence(tmp_path) -> None:
+    """The census quotes London in GBX, which has no rate: every line there
+    counted as one that does not trade, and Glencore's was Sydney."""
+    from crible.providers.fx import _mirror_file
+
+    (tmp_path / "caps").mkdir()
+    pd.DataFrame(
+        [("GLC.AX", 9.65, 670_706.0, "AUD"), ("GLEN.L", 483.1, 6_318_373.0, "GBX")],
+        columns=["symbol", "close", "volume", "currency"],
+    ).to_parquet(tmp_path / "caps" / "tradingview.parquet")
+    rates = _mirror_file(tmp_path)
+    rates.parent.mkdir(parents=True, exist_ok=True)
+    rates.write_text('{"rates": {"AUD": 1.76, "GBP": 0.87}}')
+    turnover = listings._turnover(tmp_path)
+    assert turnover["GLEN.L"] == pytest.approx(6_318_373 * 4.831 / 0.87)
+    glencore = {"country": "CH", "primary_listing": True}
+    assert _mains(
+        tmp_path,
+        {"symbol": "GLC.AX", "isin": "AU0000489395", **glencore},
+        {"symbol": "GLEN.L", "isin": "JE00B4T3BW64", **glencore},
+    ) == ["GLEN.L"]
