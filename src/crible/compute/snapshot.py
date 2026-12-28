@@ -42,9 +42,15 @@ from crible.compute.canonical import (
 )
 from crible.compute.common_stock import COLUMNS as COMMON_STOCK
 from crible.compute.common_stock import INCOME as COMMON_INCOME
-from crible.compute.common_stock import of_one_class, quarters_income, with_common_stock
+from crible.compute.common_stock import (
+    of_one_class,
+    quarters_income,
+    with_common_stock,
+    with_latest_income,
+)
 from crible.compute.extras import compute_extras
 from crible.compute.filing_errors import as_meant
+from crible.compute.missing_counts import TOLD_AVERAGE, TOLD_INCOME, earning_shares, with_told_average
 from crible.compute.momentum import FEATURE_COLUMNS as MOMENTUM_COLUMNS
 from crible.compute.momentum import bars_features
 from crible.compute.ranks import attach_ranks
@@ -199,6 +205,7 @@ def build_symbol_snapshot(
         split = held.split
         if record is not None:
             record["priced_count"] = json.dumps(asdict(held)) if quoted_price > 0 else None
+        canonical = with_told_average(canonical, audited_frames, frames, held.since_period / held.split)
         if receipts == NOT_A_RECEIPT and quoted_price > 0:
             known = held.splits_known(splits_until)
             settled = settle_share_counts(canonical, held, share_census, class_ratio, known)
@@ -209,6 +216,11 @@ def build_symbol_snapshot(
             price = pd.Series(float("nan"), index=price.index)
         else:
             canonical = counted
+        if TOLD_AVERAGE in canonical:
+            if receipts == NOT_A_RECEIPT:  # the earnings per share had nothing to multiply
+                canonical = with_common_stock(canonical, audited_frames, frames, rate=rate)
+            if pd.notna(canonical[TOLD_INCOME].iloc[-1]):
+                canonical = with_latest_income(canonical, canonical[TOLD_INCOME].iloc[-1])
         # a split after the fiscal year end: the statements still count the
         # old shares, so the price goes back to their basis (BKNG's 25:1 put
         # its market cap at 4 % of the real one)
@@ -566,7 +578,9 @@ def _period_blocks(canonical: pd.DataFrame, price: pd.Series | None) -> pd.DataF
     ratio_growth = yoy_growth(ratios.drop(columns=[c for c in ratios.columns if c in price_cols]))
     ratio_growth.columns = [f"{col}_growth" for col in ratio_growth.columns]
     filler = pd.DataFrame(float("nan"), index=canonical.index, columns=[*MOMENTUM_COLUMNS, *TTM_COLUMNS])
-    published = canonical.drop(columns=[END_COUNTS, *COMMON_STOCK], errors="ignore")
+    published = canonical.drop(
+        columns=[END_COUNTS, TOLD_AVERAGE, TOLD_INCOME, *COMMON_STOCK], errors="ignore"
+    )
     return pd.concat([published, ratios, growth, ratio_growth, scores, extras, filler], axis=1).copy()
 
 
@@ -599,6 +613,8 @@ def _overlay_latest(
     # or that of both, when the part of one is known apart
     in_part = of_one_class(canonical)
     earning = average if one_class and not in_part else shares
+    if TOLD_AVERAGE in canonical and not in_part:
+        earning = earning_shares(canonical, shares)
     earned = ttm.pop(COMMON_INCOME, float("nan"))
     if in_part or pd.isna(earned):
         earned = quarters_income(canonical, ttm.get("ttm_net_income", float("nan")))
@@ -1760,7 +1776,8 @@ BASE_REFERENCE_NAME = "base-reference.parquet"
 # 29: values only — the reported earnings per share against the income they are of, the
 #     dividends of the common stock over its income, nothing of the company that had
 #     the ticker before
-ENGINE_SCHEMA_VERSION = 29
+# 30: values only — the share count of the census where the statements have none
+ENGINE_SCHEMA_VERSION = 30
 
 
 def publish_incremental(

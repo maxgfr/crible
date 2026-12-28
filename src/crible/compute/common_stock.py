@@ -87,7 +87,7 @@ def with_common_stock(
             frame = frame.set_index(frame["period"].astype(str)).reindex(columns=columns)
             row = align_periods(frame, canonical.index)
             row = row[~row.index.duplicated()].reindex(canonical.index)
-            rows.append(row.apply(pd.to_numeric, errors="coerce"))
+            rows.append(row.apply(pd.to_numeric, errors="coerce").astype("float64"))
         return rows
 
     nothing = pd.Series(float("nan"), index=canonical.index)
@@ -264,6 +264,17 @@ def common_income(canonical: pd.DataFrame) -> pd.Series:
     """The income that the average share count divides, NaN where it is disputed."""
     income = canonical["net_income"]
     return canonical[INCOME].fillna(income).mask(canonical[DISPUTED]) if INCOME in canonical else income
+
+
+def with_latest_income(canonical: pd.DataFrame, income: float) -> pd.DataFrame:
+    """``canonical`` whose common stock earned ``income`` in the latest year."""
+    if INCOME not in canonical:
+        unknown = dict.fromkeys((INCOME, DIVIDENDS, PART), float("nan"))
+        canonical = canonical.assign(**unknown, **{DISPUTED: False, PREFERRED: False})
+    out = canonical.copy()
+    out.iloc[-1, out.columns.get_loc(INCOME)] = income
+    out.iloc[-1, out.columns.get_loc(DISPUTED)] = False
+    return out
 
 
 def income_for_all_shares(canonical: pd.DataFrame) -> pd.Series:

@@ -22,6 +22,7 @@ from pathlib import Path
 import pandas as pd
 
 from crible.compute.canonical import price_shares
+from crible.compute.missing_counts import counted_by_the_census
 
 # the ratios banks issue receipts at (and their inverses)
 RATIOS = (2, 3, 4, 5, 6, 8, 10, 15, 20, 25, 30, 40, 50, 60, 80, 100, 200, 250, 500, 1000)
@@ -151,17 +152,28 @@ def in_receipts(
     (NaN when they cannot be compared). Apart, they are not the same security:
     a receipt split since, or the share itself, to which the universe also gives
     the receipt's ISIN (Volkswagen in London). Nothing is converted then, and
-    the row is priced only if that makes the census's market value."""
+    the row is priced only if that makes the census's market value. Statements
+    without any count take that of the census."""
     if receipts == NOT_A_RECEIPT:
         return canonical
     last = canonical.iloc[-1]
     counts = (last["shares_outstanding_end"], last["shares_outstanding"], price_shares(canonical).iloc[-1])
     ratios = receipt_ratios(*map(float, counts), receipts, split, parity)
     if not ratios:
+        if takes_the_census(*map(float, counts), receipts, parity):
+            return counted_by_the_census(canonical, receipts / split, in_shares=False)
         return None if ratios is None else canonical
     return canonical.assign(
         **{field: canonical[field] / (ratio or float("nan")) for field, ratio in ratios.items()}
     )
+
+
+def takes_the_census(
+    end: float, average: float, default: float, receipts: float, parity: float | None
+) -> bool:
+    """No count to bring to receipts, and the census has the price of this line."""
+    counted = any(count > 0 for count in (end, average, default))
+    return not counted and receipts > 0 and parity is not None and _same(parity)
 
 
 def receipt_ratios(

@@ -787,11 +787,17 @@ recompute ships them):
   multiplied by, nothing happens. Further apart, the readings of the statements' own counts are
   tried: the average or the period end, with or without the splits since the period, in thousands,
   in class A shares for Berkshire's B lines, and a whole split nobody recorded when the price broke
-  by as much since the last crawled bar. One that agrees is taken — the census never gives the count
-  itself, which for a company listed in Hong Kong and Shanghai mixes two prices. The price-based
+  by as much since the last crawled bar. One that agrees is taken — the census does not replace the count
+  of the statements, as its own mixes two prices for a company listed in Hong Kong and Shanghai. The price-based
   columns are `NaN` when no reading agrees and the two are more than five times apart, when the
   price broke by a whole number nothing explains, or when the split events are more than ten days
   older than the price and the census is a whole number of times off.
+- **Statements without a share count take the one of the census.** Visa and Constellation Brands
+  file one per class, which the SEC's data leaves out, McDonald's its own in millions, a
+  partnership in units, a European report none. `shares_outstanding_end` of the latest year is then
+  the census's, and `shares_outstanding` the income over the reported earnings per share. Without
+  those, it is also the census's, or `NaN` (and so is the P/E) when minority interests hold more
+  than a tenth of the equity: the profit is not that of every share then, nor of the last four quarters.
 - **Unit and currency sanity.** EDGAR/FSDS share counts below 10,000 are a filer's scale error
   (MCD tags millions as units) and are dropped; a period more than 1,000× off the company's
   median count likewise. When a filing and Yahoo report in different currencies (CVM in BRL,

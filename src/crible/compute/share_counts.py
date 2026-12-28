@@ -16,8 +16,9 @@ nothing in the statements tells them apart:
 The census gives the company's market value and the price of the line, hence the
 number of shares it is worth. It is a second source, not the truth: Chinese
 companies are valued there at two prices, a recent issue is not in the
-statements yet. It never gives the count. It says which of the readings of the
-statements' own count is the right one, when one is.
+statements yet. It does not give the count of statements that have one: it says
+which of the readings of theirs is the right one, when one is. It gives that of
+the statements without any (``compute/missing_counts.py``).
 """
 
 from __future__ import annotations
@@ -37,7 +38,8 @@ from crible.compute.canonical import (
     price_shares,
 )
 from crible.compute.common_stock import of_one_class
-from crible.compute.receipts import NOT_A_RECEIPT, receipt_ratios, whole_ratio
+from crible.compute.missing_counts import counted_by_the_census
+from crible.compute.receipts import NOT_A_RECEIPT, receipt_ratios, takes_the_census, whole_ratio
 from crible.tenure import of_the_company
 
 # as far apart as two dates of one count: buybacks, an average over the year
@@ -253,6 +255,8 @@ class PricedCount:
         count, close = receipts
         if count != NOT_A_RECEIPT:
             held = (self.end, self.average, self.default)
+            if takes_the_census(*held, count, self.parity(close)):
+                return "census", None, count
             return receipt_ratios(*held, count, self.split, self.parity(close))
         return choose_count(self, census, class_ratio, self.splits_known(splits_until))
 
@@ -281,7 +285,10 @@ def choose_count(
     readings = (split, held.since_period, 1.0)
     stands = ("as it is", None, split)
     if not counts:
-        return stands
+        # at another price than the census's, the split of which day is not known
+        if census is None or not price > 0 or abs(math.log(price / census[1])) > SAME:
+            return stands
+        return "census", None, census[0]
     broken = held.held_price / price if held.held_price else None
     if census is None or abs(math.log(price / census[1])) > SAME:
         # a price that fell to a fifth in some weeks, and no other source to ask
@@ -330,6 +337,8 @@ def settle_share_counts(
     if choice is None:
         return None
     how, field, factor = choice
+    if how == "census":
+        return counted_by_the_census(canonical, factor / held.split), held.split
     if how == "split":
         readings = (held.split, held.since_period, 1.0)
         return _counting(canonical, field, readings, class_ratio), factor
