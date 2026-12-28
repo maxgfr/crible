@@ -29,8 +29,8 @@ export function CoverageBanner() {
   const stamp = typeof data.generated_at === "number" ? new Date(data.generated_at * 1000) : null;
   const refreshed = stamp && !Number.isNaN(stamp.getTime()) ? ` · refreshed ${stamp.toISOString().slice(0, 10)}` : "";
   const universe = count(data.universe_rows);
-  const searchable = universe ? ` · all ${universe} listings searchable` : "";
-  const companies = count(data.snapshot_symbols) ?? "the covered";
+  const searchable = universe ? ` · all ${universe} searchable` : "";
+  const listings = count(data.snapshot_symbols) ?? "the covered";
   const priceSymbols = count(data.prices?.symbols);
   const priceCoverage = priceSymbols ? ` · daily prices for ${priceSymbols}` : "";
   const REGION_LABEL: Record<string, string> = { europe: "EU", us: "US", world: "world" };
@@ -42,7 +42,7 @@ export function CoverageBanner() {
     : "";
   return (
     <div className="coverage-banner" role="note">
-      Fundamentals for {companies} companies{byRegion} — audited filings (SEC · ESEF) plus a
+      Fundamentals for {listings} listings{byRegion} — audited filings (SEC · ESEF) plus a
       polite crawl, growing nightly{priceCoverage}{searchable}{refreshed} · runs entirely in
       your browser (DuckDB-WASM) · <a href="#/status">why not everything?</a> ·{" "}
       <a href="about/">about crible</a>
