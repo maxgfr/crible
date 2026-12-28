@@ -145,6 +145,47 @@ def test_fr003_beneish_worked_example_components_are_analytically_exact() -> Non
     assert row["beneish_m"] > -1.78
 
 
+# Enron's 10-K for the year 2000, in millions of dollars: 1999, then 2000. It names
+# no SG&A; its operating expenses are the closest line.
+ENRON = {
+    "income": {
+        "TotalRevenue": [40112.0, 100789.0],
+        "CostOfRevenue": [34761.0, 94517.0],
+        "SellingGeneralAndAdministration": [3045.0, 3184.0],
+        "NetIncome": [893.0, 979.0],
+        "ReconciledDepreciation": [870.0, 855.0],
+    },
+    "balance": {
+        "TotalAssets": [33381.0, 65503.0],
+        "CurrentAssets": [7255.0, 30381.0],
+        "CurrentLiabilities": [6759.0, 28406.0],
+        "AccountsReceivable": [3030.0, 10396.0],
+        "NetPPE": [10681.0, 11743.0],
+        "LongTermDebt": [7151.0, 8550.0],
+    },
+    "cashflow": {"OperatingCashFlow": [1228.0, 4779.0]},
+}
+
+
+def test_fr003_beneish_flags_enron_2000_as_published() -> None:
+    row = beneish_components(canonical_from(ENRON, ["1999", "2000"])).loc["2000"]
+    # The values ShareScope publishes for 1999-2000. SGAI is left out: it finds
+    # 0.378 from an SG&A the filing does not name, against 0.416 here.
+    published = {
+        "beneish_dsri": 1.365,
+        "beneish_gmi": 2.144,
+        "beneish_aqi": 0.771,
+        "beneish_sgi": 2.513,
+        "beneish_depi": 1.11,
+        "beneish_lvgi": 1.354,
+        "beneish_tata": -0.058,
+    }
+    for name, value in published.items():
+        assert row[name] == pytest.approx(value, abs=1e-3), name
+    assert row["beneish_m"] == pytest.approx(-0.55, abs=0.01)
+    assert row["beneish_m"] > -1.78
+
+
 # ------------------------------------------------------------------ piotroski
 
 IMPROVING = {

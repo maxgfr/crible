@@ -43,8 +43,10 @@ le screener aujourd'hui — c'est de la dette de qualité et des extensions.
 
 ## P3 — Dette de test résiduelle (assumée)
 
-- [ ] **Rendu du `CompanyDrawer`** (l'API est testée, le JSX ne l'est pas).
-- [ ] **Beneish sur un cas réel publié** (type Enron 2000) en plus des vecteurs analytiques.
+- [x] **Rendu du `CompanyDrawer`** — résolu : `drawer.test.tsx` et
+  `drawer-tables.test.tsx` (`ui/src/__tests__/`) rendent le composant.
+- [x] **Beneish sur un cas réel publié** — résolu : Enron 2000, chiffres du 10-K,
+  comparé aux composantes publiées (`tests/test_fr003_compute.py`).
 
 ## P4 — Reporté volontairement (décision explicite requise)
 
