@@ -76,6 +76,9 @@ def test_map_tv_symbol_covers_the_venue_table() -> None:
     assert map_tv_symbol("sweden", "OMXSTO", "VOLV_B") == ("VOLV-B.ST",)
     assert map_tv_symbol("korea", "KRX", "005930") == ("005930.KS", "005930.KQ")
     assert map_tv_symbol("hongkong", "HKEX", "700") == ("0700.HK",)
+    # the dot of London's two-letter tickers is no class (BP, BAE, National Grid)
+    assert map_tv_symbol("uk", "LSE", "BP.") == ("BP.L",)
+    assert map_tv_symbol("uk", "LSE", "BT.A") == ("BT-A.L",)
     assert map_tv_symbol("germany", "GETTEX", "SAP") == ()  # deliberately unmapped
 
 

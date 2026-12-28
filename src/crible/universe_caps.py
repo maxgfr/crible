@@ -304,8 +304,10 @@ def _venue_country(caps: pd.DataFrame) -> pd.Series:
 def pick_primary(caps: pd.DataFrame) -> pd.DataFrame:
     """One primary listing per group. Deterministic tie-break: listing venue
     in the company's own country, then the venue of the ISIN's country (an
-    ADR's US line beats its Frankfurt echo), then largest cap, then largest
-    census volume, then symbol ASC.
+    ADR's US line beats its Frankfurt echo), then largest census volume, then
+    largest cap, then symbol ASC. The listings of an ISIN are one share, and
+    their caps differ by the rate of the day: Airbus, of the Netherlands and
+    not listed there, had an OTC line for primary instead of Paris.
 
     A cross-listing nobody can tie to its company — no ISIN, so its own
     ``sym:`` group, on a venue outside the company's country (AXA.BE, the
@@ -318,7 +320,7 @@ def pick_primary(caps: pd.DataFrame) -> pd.DataFrame:
         _isin_home=(venue_iso == isin_iso).fillna(False).astype(int),
     )
     ordered = caps.sort_values(
-        ["company_group", "_home", "_isin_home", "cap_eur", "census_volume", "symbol"],
+        ["company_group", "_home", "_isin_home", "census_volume", "cap_eur", "symbol"],
         ascending=[True, False, False, False, False, True],
         na_position="last",
     )

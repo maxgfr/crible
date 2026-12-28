@@ -237,6 +237,29 @@ def test_primary_listing_tie_breaks() -> None:
     assert caps.groupby("company_group")["primary_listing"].sum().eq(1).all()
 
 
+def test_a_share_not_listed_at_home_is_led_by_the_line_that_trades() -> None:
+    """Airbus is of the Netherlands and not listed there. Its OTC line, worth 0.05 %
+    more at the rate of the day, was its primary listing instead of Paris."""
+    from crible.universe_caps import build_cap_table, pick_primary
+
+    lines = {
+        "AIR.PA": (1.663692e11, 1.1e6, "france"),
+        "AIR.DE": (1.663692e11, 1.4e5, "germany"),
+        "EADSF": (1.664485e11, 900.0, "america"),
+        "AIR.BE": (None, None, None),
+    }
+    universe = _uni([{"symbol": symbol, "isin": "NL0000235190", "country": "NL"} for symbol in lines])
+    census = _census(
+        [
+            {"symbol": symbol, "market_cap": cap, "census_volume": volume, "census_country": country}
+            for symbol, (cap, volume, country) in lines.items()
+            if cap
+        ]
+    )
+    caps = pick_primary(build_cap_table(universe, census, None, None, RATES, NOW))
+    assert caps.loc[caps["primary_listing"], "symbol"].tolist() == ["AIR.PA"]
+
+
 def test_an_untied_cross_listing_is_no_primary() -> None:
     from crible.universe_caps import assign_top10k, build_cap_table, pick_primary
 

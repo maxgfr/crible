@@ -235,14 +235,15 @@ class TradingViewReport(ImportReport):
 def map_tv_symbol(country: str, exchange: str, ticker: str) -> tuple[str, ...]:
     """Candidate universe symbols for one TV listing — () when the venue is
     deliberately unmapped. TV ticker classes ('BRK.B', 'VOLV_B') normalize to
-    Yahoo's dash form; numeric-code markets are zero-padded."""
+    Yahoo's dash form; numeric-code markets are zero-padded; the dot that ends
+    London's two-letter tickers ('BP.', 'BA.') is no class."""
     suffixes = TV_EXCHANGE_SUFFIXES.get((country, exchange))
     if suffixes is None or not ticker:
         return ()
     pad = TV_TICKER_PAD.get((country, exchange))
     if pad and ticker.isdigit():
         ticker = ticker.zfill(pad)
-    ticker = ticker.replace(".", "-").replace("_", "-")
+    ticker = ticker.rstrip(".").replace(".", "-").replace("_", "-")
     return tuple(f"{ticker}{suffix}" for suffix in suffixes)
 
 
